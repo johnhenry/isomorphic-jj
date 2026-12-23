@@ -1060,7 +1060,11 @@ See [ROADMAP.md](./ROADMAP.md) for detailed plans, and [CHANGELOG.md](./CHANGELO
 
 - **Node.js**: 26.0.0 or higher, matching `engines.node` and CI (uses the Web Crypto global, stabilized in Node 20 — the family floor is higher than the functional minimum)
 - **Browsers**: Chrome 90+, Firefox 88+, Safari 14+, Edge 90+
-- **Optional**: Git CLI (for JJ CLI interop testing)
+- **Optional, for development**:
+  - the `jj` CLI on `PATH`, for the two cross-checks in `tests/integration/jj-cli-compatibility.test.js` that run the real `jj`. They skip without it
+  - the `git` CLI, for `examples/08-git-interop.mjs` (run by `npm run examples`), which serves a fixture repository with `git http-backend`. It prints a notice and exits 0 without it
+
+`npm test`, `npm run lint` and `npm run typecheck` need only Node and npm. On NixOS the nixpkgs attributes for the optional tools are `jujutsu git`.
 
 ### Dependencies
 
