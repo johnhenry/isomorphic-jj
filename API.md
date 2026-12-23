@@ -52,11 +52,11 @@ Create a new JJ repository instance. This is the primary entry point for all iso
   git?: GitModule;          // Optional: isomorphic-git module for enhanced Git operations
   http?: HttpClient;        // Optional: HTTP client for remote operations (isomorphic-git/http)
   corsProxy?: string;       // Optional: CORS proxy URL for browser environments
-  author?: {                // Optional: Default author for commits
+  author?: {                // Optional: Default author, used when the repo has no configured user
     name: string;
     email: string;
   };
-  onProgress?: (event) => void;  // Optional: Progress callback for long operations
+  onProgress?: (event) => void;  // Optional: Progress callback for git clone/fetch/push
 }
 ```
 
@@ -550,10 +550,9 @@ Show differences between revisions.
 **Parameters**:
 ```typescript
 {
-  from?: string;         // Source revision (default: "@-")
-  to?: string;           // Target revision (default: "@")
+  from?: string;         // Source change ID (default: first parent of `to`)
+  to?: string;           // Target change ID (default: the working copy)
   paths?: string[];      // Specific paths to diff
-  unified?: number;      // Context lines (default: 3)
 }
 ```
 
@@ -565,9 +564,8 @@ Show differences between revisions.
   files: Array<{
     path: string;
     status: 'added' | 'modified' | 'deleted';
-    diff: string;        // Unified diff format
-    additions: number;
-    deletions: number;
+    fromContent: string; // Whole file before ('' if added)
+    toContent: string;   // Whole file after ('' if deleted)
   }>;
 }
 ```
@@ -577,14 +575,14 @@ Show differences between revisions.
 // Diff working copy against parent
 const diff = await jj.diff();
 
-// Diff between two specific revisions
-const diff = await jj.diff({
-  from: 'main',
-  to: '@'
+// Diff between two specific changes
+const between = await jj.diff({
+  from: olderChangeId,
+  to: newerChangeId
 });
 
 // Diff specific files
-const diff = await jj.diff({
+const some = await jj.diff({
   paths: ['src/index.js', 'README.md']
 });
 ```
@@ -1544,16 +1542,18 @@ Create a new workspace.
 **Parameters**:
 ```typescript
 {
-  name: string;          // Workspace name
-  path: string;          // Filesystem path
+  path: string;          // Filesystem path; a relative path is resolved against
+                         // the process's working directory, not the repository
+  name?: string;         // Workspace name
+  changeId?: string;     // Change to check out (default: the working copy)
 }
 ```
 
-**Returns**: `Promise<{ name: string; path: string }>`
+**Returns**: `Promise<Workspace>`, including its `id`
 
 **Example**:
 ```javascript
-await jj.workspace.add({
+const workspace = await jj.workspace.add({
   name: 'feature-workspace',
   path: '/path/to/workspace'
 });
@@ -1569,10 +1569,11 @@ List all workspaces.
 **Returns**: `Promise<Workspace[]>`
 ```typescript
 {
+  id: string;
   name: string;
   path: string;
-  changeId: string;
-  isCurrent: boolean;
+  changeId: string | null;
+  created: string;
 }
 ```
 
@@ -1587,22 +1588,26 @@ workspaces.forEach(ws => {
 ---
 
 ### `jj.workspace.remove(options)`
-Remove a workspace.
+Remove a workspace and its directory.
 
 **CLI equivalent**: `jj workspace remove`
 
 **Parameters**:
 ```typescript
 {
-  name: string;          // Workspace to remove
+  id: string;            // Workspace ID, as returned by add() or list()
+  force?: boolean;       // Delete even if files were added or changed
 }
 ```
 
-**Returns**: `Promise<{ name: string }>`
+Without `force`, a workspace holding anything other than what `add()` wrote
+there is left alone and `WORKSPACE_NOT_EMPTY` is thrown.
+
+**Returns**: `Promise<{ removed: true }>`
 
 **Example**:
 ```javascript
-await jj.workspace.remove({ name: 'old-workspace' });
+await jj.workspace.remove({ id: workspace.id });
 ```
 
 ---
@@ -2495,35 +2500,41 @@ source.pipe(stream);
 
 ## Event Hooks
 
-isomorphic-jj provides an event system for monitoring and reacting to repository operations.
+A `jj` instance is an `EventTarget`. Listen with `addEventListener()`; details
+are on `event.detail`.
 
 ### Available Events
 
-- `pre-commit` - Before a change is described
-- `post-commit` - After a change is described
-- `pre-merge` - Before a merge operation
-- `post-merge` - After a merge operation
-- `conflict-detected` - When conflicts are detected
-- `operation-recorded` - After an operation is logged
+| Event | Cancelable | `event.detail` includes |
+| --- | --- | --- |
+| `change:creating` | yes | `changeId`, `parents`, `change`, `message` |
+| `change:created` | no | `changeId`, `parents`, `change` |
+| `change:updating` | yes | `changeId`, `change`, `message` |
+| `change:updated` | no | `changeId`, `change` |
+| `change:squashing` | yes | `sourceChangeId`, `destChangeId` |
+| `change:squashed` | no | `sourceChangeId`, `destChangeId` |
+| `change:abandoning` | yes | `changeId`, `change` |
+| `change:abandoned` | no | `changeId`, `change` |
+| `change:unabandoning` | yes | `changeId`, `change` |
+| `change:unabandoned` | no | `changeId`, `change` |
+| `workingcopy:switching` | yes | `fromChangeId`, `toChangeId`, `change` |
+| `workingcopy:switched` | no | `fromChangeId`, `toChangeId`, `change` |
+| `driver:failed` | no | `path`, `pattern`, `error` |
 
-### Hook Registration
+### Listening
 
 ```javascript
-// Add pre-commit validation
-jj.on('pre-commit', async (event) => {
-  if (event.message.length < 10) {
-    throw new Error('Commit message too short');
+// Reject a short description: preventDefault() makes the operation throw
+// EVENT_CANCELLED.
+jj.addEventListener('change:updating', (event) => {
+  const { message } = event.detail;
+  if (message !== undefined && message.length < 10) {
+    event.preventDefault();
   }
 });
 
-// Post-commit notification
-jj.on('post-commit', async (event) => {
-  console.log(`Committed: ${event.changeId}`);
-});
-
-// Monitor conflicts
-jj.on('conflict-detected', async (event) => {
-  console.log(`Conflicts in: ${event.paths.join(', ')}`);
+jj.addEventListener('change:updated', (event) => {
+  console.log(`Updated: ${event.detail.changeId}`);
 });
 ```
 

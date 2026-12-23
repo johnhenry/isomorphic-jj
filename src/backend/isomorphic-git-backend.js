@@ -468,6 +468,7 @@ export class IsomorphicGitBackend {
    * @param {boolean} [opts.relative] - Depth measured from current shallow depth (v0.4)
    * @param {boolean} [opts.singleBranch] - Only fetch single branch (v0.4)
    * @param {boolean} [opts.noTags] - Don't fetch tags (v0.4)
+   * @param {string} [opts.corsProxy] - CORS proxy URL
    * @param {any} [opts.onProgress] - Progress callback
    * @param {any} [opts.onAuth] - Authentication callback
    * @returns {Promise<{fetchedRefs: Array<any>, updatedRefs: Array<any>}>} Fetch result
@@ -498,6 +499,7 @@ export class IsomorphicGitBackend {
           relative: opts.relative, // v0.4: Relative depth
           singleBranch: opts.singleBranch, // v0.4: Single branch only
           tags: opts.noTags === true ? false : undefined, // v0.4: Skip tags
+          corsProxy: opts.corsProxy,
           onProgress: opts.onProgress,
           onAuth: opts.onAuth,
         });
@@ -539,6 +541,7 @@ export class IsomorphicGitBackend {
    * @param {string} opts.remote - Remote name or URL
    * @param {string[]} [opts.refs] - Ref specs to push
    * @param {boolean} [opts.force] - Allow non-fast-forward
+   * @param {string} [opts.corsProxy] - CORS proxy URL
    * @param {any} [opts.onProgress] - Progress callback
    * @param {any} [opts.onAuth] - Authentication callback
    * @returns {Promise<{pushedRefs: Array<{name: string, oid: string}>, rejectedRefs: Array<{name: string, code: string, reason: string, message: string}>}>} Push result.
@@ -571,6 +574,7 @@ export class IsomorphicGitBackend {
             remote: opts.remote,
             ref,
             force: opts.force || false,
+            corsProxy: opts.corsProxy,
             onProgress: opts.onProgress,
             onAuth: opts.onAuth,
           });

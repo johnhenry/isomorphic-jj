@@ -869,41 +869,43 @@ export class RevsetEngine {
 
       case 'descendants': {
         const parts = this.splitTopLevelArgs(raw).map((p) => p.trim());
-        if (!/^[0-9a-f]{32}$/.test(parts[0])) {
-          throw new JJError('INVALID_REVSET', `Invalid revset expression: descendants(${raw})`, {
-            suggestion: this._suggestion(),
-          });
-        }
         const depth = parts[1] !== undefined ? parseInt(parts[1], 10) : undefined;
-        return await this.getDescendants(parts[0], depth);
+        if (/^[0-9a-f]{32}$/.test(parts[0])) {
+          return await this.getDescendants(parts[0], depth);
+        }
+        const found = new Set();
+        for (const id of await this.evaluate(parts[0])) {
+          for (const descendant of await this.getDescendants(id, depth)) {
+            found.add(descendant);
+          }
+        }
+        return Array.from(found);
       }
 
       case 'common_ancestor': {
-        const [rev1, rev2] = this._twoHexArgs(name, raw);
+        const [rev1, rev2] = await this._twoRevisionArgs(name, raw);
         return await this.findCommonAncestor(rev1, rev2);
       }
 
       case 'range': {
-        const rangeParts = raw.split('..');
-        if (
-          rangeParts.length !== 2 ||
-          !/^[0-9a-f]{32}$/.test(rangeParts[0]) ||
-          !/^[0-9a-f]{32}$/.test(rangeParts[1])
-        ) {
+        const rangeParts = raw.split('..').map((p) => p.trim());
+        if (rangeParts.length !== 2 || !rangeParts[0] || !rangeParts[1]) {
           throw new JJError('INVALID_REVSET', `Invalid revset expression: range(${raw})`, {
             suggestion: this._suggestion(),
           });
         }
-        return await this.getRange(rangeParts[0], rangeParts[1]);
+        const base = await this._singleRevision(name, rangeParts[0]);
+        const tip = await this._singleRevision(name, rangeParts[1]);
+        return await this.getRange(base, tip);
       }
 
       case 'diverge_point': {
-        const [rev1, rev2] = this._twoHexArgs(name, raw);
+        const [rev1, rev2] = await this._twoRevisionArgs(name, raw);
         return await this.findDivergePoint(rev1, rev2);
       }
 
       case 'connected': {
-        const [rev1, rev2] = this._twoHexArgs(name, raw);
+        const [rev1, rev2] = await this._twoRevisionArgs(name, raw);
         return /** @type {any} */ (await this.checkConnected(rev1, rev2));
       }
 
@@ -969,26 +971,44 @@ export class RevsetEngine {
   }
 
   /**
-   * Parse and validate exactly two comma-separated 32-hex-char arguments for
-   * functions like common_ancestor/diverge_point/connected.
+   * Resolve a function argument that must name exactly one revision: a change
+   * ID, or any revset expression with a single result.
+   *
+   * @private
+   * @param {string} name - Function name (for the error message)
+   * @param {string} text - Argument text
+   * @returns {Promise<string>}
+   */
+  async _singleRevision(name, text) {
+    if (/^[0-9a-f]{32}$/.test(text)) return text;
+    const ids = await this.evaluate(text);
+    if (ids.length !== 1) {
+      throw new JJError(
+        'INVALID_REVSET',
+        `Invalid revset expression: ${name}() needs "${text}" to be one change, got ${ids.length}`,
+        { suggestion: this._suggestion() }
+      );
+    }
+    return ids[0];
+  }
+
+  /**
+   * Parse exactly two comma-separated revision arguments for functions like
+   * common_ancestor/diverge_point/connected.
    *
    * @private
    * @param {string} name - Function name (for the error message)
    * @param {string} raw - Raw argument text
-   * @returns {[string, string]}
+   * @returns {Promise<[string, string]>}
    */
-  _twoHexArgs(name, raw) {
+  async _twoRevisionArgs(name, raw) {
     const parts = this.splitTopLevelArgs(raw).map((p) => p.trim());
-    if (
-      parts.length !== 2 ||
-      !/^[0-9a-f]{32}$/.test(parts[0]) ||
-      !/^[0-9a-f]{32}$/.test(parts[1])
-    ) {
+    if (parts.length !== 2) {
       throw new JJError('INVALID_REVSET', `Invalid revset expression: ${name}(${raw})`, {
         suggestion: this._suggestion(),
       });
     }
-    return [parts[0], parts[1]];
+    return [await this._singleRevision(name, parts[0]), await this._singleRevision(name, parts[1])];
   }
 
   /**

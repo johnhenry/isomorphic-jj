@@ -194,7 +194,11 @@ export const serviceWorker = {
  * @returns {Object} Capability detection results
  */
 export function detectCapabilities() {
-  if (typeof window === 'undefined') {
+  // Web Workers have no `window` but are still a browser.
+  const scope = /** @type {any} */ (globalThis);
+  const isWorker =
+    typeof scope.WorkerGlobalScope === 'function' && scope.self instanceof scope.WorkerGlobalScope;
+  if (typeof window === 'undefined' && !isWorker) {
     return {
       environment: 'node',
       indexedDB: false,

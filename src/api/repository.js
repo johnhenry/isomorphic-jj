@@ -28,6 +28,11 @@ import { mkdirp } from '../utils/mkdirp.js';
  * @param {string} options.dir - Repository directory path
  * @param {any} [options.git] - isomorphic-git instance (enables Git backend)
  * @param {any} [options.http] - HTTP client for network operations
+ * @param {string} [options.corsProxy] - CORS proxy used by git.clone/fetch/push
+ * @param {{ name?: string, email?: string }} [options.author] - Default author, used when
+ *   the repository has no configured user
+ * @param {(event: any) => void} [options.onProgress] - Default progress callback for
+ *   git.clone/fetch/push
  * @param {string|any} [options.backend] - Backend name ('isomorphic-git', 'memory') or backend instance
  * @param {boolean} [options.autoSnapshot] - Auto-snapshot the working dir before read/commit ops (default true)
  *
@@ -73,7 +78,7 @@ export async function createJJ(options) {
   const mergeDrivers = new MergeDriverRegistry(); // v0.5: merge drivers
   const conflicts = new ConflictModel(storage, fs, mergeDrivers); // v0.5: pass registry
   const workspaces = new WorkspaceManager(storage, fs, dir);
-  const userConfig = new UserConfig(storage);
+  const userConfig = new UserConfig(storage, options.author);
 
   /**
    * Helper to get user info for oplog operations
@@ -829,6 +834,52 @@ export async function createJJ(options) {
         });
     }
   }
+
+  /**
+   * Whether a workspace directory holds only what workspace.add() put there:
+   * the `.git`/`.jj` pointer files and unmodified checked-out files.
+   *
+   * @param {any} workspace
+   * @returns {Promise<boolean>}
+   */
+  const isUntouched = async (workspace) => {
+    await graph.load();
+    const change = workspace.changeId ? await graph.getChange(workspace.changeId) : null;
+    const expected = new Map(Object.entries((change && change.fileSnapshot) || {}));
+    expected.set('.git', `gitdir: ${path.resolve(dir, '.git')}\n`);
+    expected.set('.jj', `jjdir: ${path.resolve(dir, '.jj')}\n`);
+    const encoder = new TextEncoder();
+    const lstat = (fs.promises.lstat || fs.promises.stat).bind(fs.promises);
+
+    const check = async (/** @type {string} */ current, /** @type {string} */ prefix) => {
+      for (const name of await fs.promises.readdir(current)) {
+        const full = `${current}/${name}`;
+        const rel = prefix ? `${prefix}/${name}` : name;
+        const stats = await lstat(full);
+        if (stats.isDirectory()) {
+          if (!(await check(full, rel))) return false;
+          continue;
+        }
+        const want = expected.get(rel);
+        if (!stats.isFile() || want === undefined) return false;
+        // Compare bytes, so a binary file never matches by lossy decoding.
+        const data = await fs.promises.readFile(full);
+        const have = typeof data === 'string' ? encoder.encode(data) : data;
+        const bytes = encoder.encode(/** @type {string} */ (want));
+        if (have.length !== bytes.length || !bytes.every((byte, i) => byte === have[i])) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    try {
+      return await check(workspace.path, '');
+    } catch (error) {
+      if (error.code === 'ENOENT') return false; // remove() handles a missing directory
+      throw error;
+    }
+  };
 
   // Create JJ instance (backgroundOps will be initialized after jj object is created)
   const jj = /** @type {any} */ ({
@@ -2212,13 +2263,22 @@ export async function createJJ(options) {
 
       const currentChangeId = workingCopy.getCurrentChangeId();
       const change = await graph.getChange(currentChangeId);
+      // Files written through write() are already tracked, so the disk walk
+      // does not flag them; compare content with what the change records.
+      const changed = new Set(modified);
+      const added = new Set(snap ? snap.added : []);
+      const recorded = (change && change.fileSnapshot) || {};
+      for (const [filePath, content] of Object.entries(await snapshotFilesystem())) {
+        if (!(filePath in recorded)) added.add(filePath);
+        else if (recorded[filePath] !== content) changed.add(filePath);
+      }
       // Only show unresolved conflicts in status
       const activeConflicts = conflicts.listConflicts({ resolved: false });
 
       return {
         workingCopy: change,
-        modified,
-        added: snap ? snap.added : [],
+        modified: [...changed].filter((filePath) => !added.has(filePath)),
+        added: [...added],
         removed: snap ? snap.deleted : [],
         conflicts: activeConflicts,
       };
@@ -3799,8 +3859,9 @@ export async function createJJ(options) {
       await workingCopy.load();
       await userConfig.load();
 
-      // Default to @ (working copy) if changeId not provided
-      const changeId = args.changeId || workingCopy.getCurrentChangeId();
+      // Default to @ (working copy) if no target is provided
+      const target = args.changeId || args.revision || args.change;
+      const changeId = !target || target === '@' ? workingCopy.getCurrentChangeId() : target;
 
       const change = await graph.getChange(changeId);
       const user = /** @type {any} */ (userConfig.getUser());
@@ -5573,7 +5634,8 @@ export async function createJJ(options) {
           relative: args.relative, // v0.4: Relative depth
           singleBranch: args.singleBranch, // v0.4: Single branch only
           noTags: args.noTags, // v0.4: Skip tags
-          onProgress: args.onProgress,
+          corsProxy: options.corsProxy,
+          onProgress: args.onProgress || options.onProgress,
           onAuth: args.onAuth,
         });
 
@@ -5610,7 +5672,8 @@ export async function createJJ(options) {
           remote: args.remote,
           refs: args.refs,
           force: args.force,
-          onProgress: args.onProgress,
+          corsProxy: options.corsProxy,
+          onProgress: args.onProgress || options.onProgress,
           onAuth: args.onAuth,
         });
 
@@ -5667,18 +5730,33 @@ export async function createJJ(options) {
         const fullCloneDir = path.join(dir, cloneDir);
 
         // Clone using isomorphic-git
-        await git.clone({
-          fs,
-          http,
-          dir: fullCloneDir,
-          url: args.url,
-          ref: args.ref,
-          depth: args.depth,
-          singleBranch: args.singleBranch,
-          noTags: args.noTags,
-          onProgress: args.onProgress,
-          onAuth: args.onAuth,
-        });
+        try {
+          await git.clone({
+            fs,
+            http,
+            dir: fullCloneDir,
+            url: args.url,
+            ref: args.ref,
+            depth: args.depth,
+            singleBranch: args.singleBranch,
+            noTags: args.noTags,
+            corsProxy: options.corsProxy,
+            onProgress: args.onProgress || options.onProgress,
+            onAuth: args.onAuth,
+          });
+        } catch (error) {
+          const networkCodes = [
+            'HttpError',
+            'NetworkError',
+            'ECONNREFUSED',
+            'ECONNRESET',
+            'ENOTFOUND',
+            'ETIMEDOUT',
+            'EAI_AGAIN',
+          ];
+          const code = networkCodes.includes(error.code) ? 'NETWORK_ERROR' : 'CLONE_FAILED';
+          throw new JJError(code, `Clone failed: ${error.message}`, { originalError: error });
+        }
 
         // Initialize JJ repository structure in cloned directory
         const clonedBackend = /** @type {any} */ (
@@ -6908,7 +6986,13 @@ export async function createJJ(options) {
         }
 
         await workspaces.load();
-        await workspaces.remove(args.id, args.force);
+        const workspace = workspaces.get(args.id);
+        // add() itself writes files into the workspace, so "empty" cannot be
+        // the test: removal is safe when nothing there differs from what add()
+        // wrote.
+        const force =
+          args.force || (args.id !== 'default' && !!workspace && (await isUntouched(workspace)));
+        await workspaces.remove(args.id, force);
 
         // Record operation
         await oplog.recordOperation({
@@ -7730,7 +7814,7 @@ export async function createJJ(options) {
         }
 
         let changeId = args.changeId || args.change || args.revision;
-        if (!changeId) {
+        if (!changeId || changeId === '@') {
           await workingCopy.load();
           changeId = workingCopy.getCurrentChangeId();
         }
@@ -8563,7 +8647,11 @@ export async function createJJ(options) {
       const fromChange = fromChangeId ? await graph.getChange(fromChangeId) : null;
 
       const fromFiles = fromChange?.fileSnapshot || {};
-      const toFiles = toChange.fileSnapshot || {};
+      // Diffing the working copy includes writes not yet recorded on the change.
+      // Reading them here records nothing, so undo history is unaffected.
+      const toFiles = args.to
+        ? toChange.fileSnapshot || {}
+        : { ...toChange.fileSnapshot, ...(await snapshotFilesystem()) };
 
       // Find all paths that changed
       const allPaths = new Set([...Object.keys(fromFiles), ...Object.keys(toFiles)]);
