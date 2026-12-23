@@ -1,5 +1,5 @@
 /**
- * TypeScript type definitions for isomorphic-jj/browser
+ * TypeScript type definitions for @johnhenry/isomorphic-jj/browser
  *
  * Browser-specific utilities for isomorphic-jj
  */
@@ -8,7 +8,7 @@
  * Browser filesystem creation options
  */
 export interface BrowserFSOptions {
-  /** Storage backend ('idb' for IndexedDB or 'memory') */
+  /** Currently ignored: the default filesystem always uses IndexedDB. */
   backend?: 'idb' | 'memory';
   /** Database name for IndexedDB */
   name?: string;
@@ -41,20 +41,22 @@ export interface StorageQuota {
  * Browser capabilities detection result
  */
 export interface BrowserCapabilities {
+  /** Where the check ran; Web Workers report 'browser' */
+  environment: 'node' | 'browser';
   /** IndexedDB is available */
   indexedDB: boolean;
-  /** Storage Manager API is available */
-  storageManager: boolean;
   /** Persistent storage is available */
   persistentStorage: boolean;
   /** Service Workers are supported */
   serviceWorker: boolean;
-  /** Origin Private File System (OPFS) is available */
-  opfs: boolean;
   /** SharedArrayBuffer is available */
   sharedArrayBuffer: boolean;
   /** Web Workers are supported */
   webWorker: boolean;
+  /** @deprecated Never returned. */
+  storageManager?: boolean;
+  /** @deprecated Never returned. */
+  opfs?: boolean;
 }
 
 /**
@@ -74,21 +76,9 @@ export interface ServiceWorkerUtils {
   unregister(): Promise<boolean>;
 
   /**
-   * Get the active service worker registration
+   * Check whether a service worker is registered
    */
-  getRegistration(): Promise<ServiceWorkerRegistration | undefined>;
-
-  /**
-   * Post a message to the service worker
-   * @param message - Message to send
-   */
-  postMessage(message: any): void;
-
-  /**
-   * Listen for messages from the service worker
-   * @param handler - Message handler function
-   */
-  onMessage(handler: (event: MessageEvent) => void): void;
+  isRegistered(): Promise<boolean>;
 }
 
 /**
@@ -101,8 +91,8 @@ export interface ServiceWorkerUtils {
  *
  * @example
  * ```typescript
- * import { createBrowserFS } from 'isomorphic-jj/browser';
- * import { createJJ } from 'isomorphic-jj';
+ * import { createBrowserFS } from '@johnhenry/isomorphic-jj/browser';
+ * import { createJJ } from '@johnhenry/isomorphic-jj';
  * import git from 'isomorphic-git';
  * import http from 'isomorphic-git/http/web';
  *

@@ -315,6 +315,12 @@ export interface CreateJJOptions {
   git?: any;
   /** HTTP client for network operations */
   http?: HttpClient;
+  /** CORS proxy used by git.clone/fetch/push */
+  corsProxy?: string;
+  /** Default author, used when the repository has no configured user */
+  author?: { name?: string; email?: string };
+  /** Default progress callback for git.clone/fetch/push */
+  onProgress?: (event: any) => void;
   /** Backend name or instance */
   backend?: string | any;
   /** Event hooks */
@@ -378,6 +384,7 @@ export interface MoveChangeArgs {
   to?: ChangeID;
   /** Destination change ID (alias for newParent) */
   destination?: ChangeID;
+  paths?: string[];
 }
 
 /**
@@ -479,15 +486,6 @@ export interface SplitArgs {
 }
 
 /**
- * Move change arguments
- */
-export interface MoveChangeArgs {
-  from: Revset;
-  to: Revset;
-  paths?: string[];
-}
-
-/**
  * Rebase change arguments (matches `jj rebase`)
  */
 export interface RebaseArgs {
@@ -500,7 +498,12 @@ export interface RebaseArgs {
  * Abandon change arguments
  */
 export interface AbandonArgs {
+  /** Change to abandon (default: the working-copy change); '@' is accepted. */
   changeId?: ChangeID;
+  /** Alias for `changeId`. */
+  revision?: ChangeID;
+  /** Alias for `changeId`. */
+  change?: ChangeID;
 }
 
 /**
@@ -578,6 +581,10 @@ export interface MergeArgs {
   source: Revset;
   dest?: Revset;
   message?: string;
+  /** Report what would happen without writing files. */
+  dryRun?: boolean;
+  /** Per-merge drivers, pattern -> driver. */
+  drivers?: MergeDrivers;
 }
 
 /**
@@ -1021,28 +1028,40 @@ export interface SparseRemoveArgs {
 /**
  * Merge driver for custom file merging
  */
-export interface MergeDriver {
-  /** Driver name */
-  name: string;
-  /** Detect if this driver should handle a file */
-  detect(path: string, content: string): boolean;
-  /** Merge three versions of a file */
-  merge(args: { path: string; base: string; ours: string; theirs: string }): {
-    merged: string;
-    conflicts?: Array<{ line: number; message: string }>;
-  };
+export type MergeDriver = (context: {
+  path?: string;
+  content: { base?: string; ours?: string; theirs?: string };
+}) => Promise<MergeDriverResult> | MergeDriverResult;
+
+export interface MergeDriverResult {
+  content?: string;
+  hasConflict: boolean;
+  conflicts?: Array<Record<string, any>>;
 }
+
+export interface MergeDriverConfig {
+  driver?: MergeDriver;
+  merge?: MergeDriver;
+  accepts?: { text?: boolean; binary?: boolean };
+  timeout?: number;
+  strict?: boolean;
+}
+
+/** File pattern -> driver */
+export type MergeDrivers = Record<string, MergeDriver | MergeDriverConfig>;
 
 /**
  * Merge driver registry
  */
 export interface MergeDriverRegistry {
-  /** Register a custom merge driver */
-  register(driver: MergeDriver): void;
-  /** Get driver for a file path */
-  getDriver(path: string, content: string): MergeDriver | null;
+  /** Register custom merge drivers */
+  register(drivers: MergeDrivers): void;
+  /** Remove the driver registered for a pattern */
+  unregister(pattern: string): void;
+  /** Get the driver registered for a pattern */
+  get(pattern: string): MergeDriver | undefined;
   /** List all registered drivers */
-  list(): MergeDriver[];
+  list(): Array<{ pattern: string; accepts: { text?: boolean; binary?: boolean } }>;
 }
 
 // ============================================================================
@@ -1052,13 +1071,27 @@ export interface MergeDriverRegistry {
 /**
  * Main JJ repository instance
  */
-export interface JJ {
+export interface JJ extends EventTarget {
   // Core components (exposed for advanced usage)
   graph: any;
   workingCopy: any;
   oplog: any;
   bookmarks: any;
-  conflicts: any;
+  conflicts: {
+    list(opts?: { includeResolved?: boolean }): Promise<Conflict[]>;
+    resolve(args: {
+      conflictId: string;
+      resolution?: string | Uint8Array;
+      driver?: string;
+      strategy?: 'ours' | 'theirs' | 'union';
+    }): Promise<any>;
+    resolveAll(args: {
+      strategy: 'ours' | 'theirs' | 'union';
+      filter?: { path?: string };
+    }): Promise<{ resolved: number; total: number }>;
+    markers(args: { conflictId: string }): Promise<string>;
+    markResolved(args: { conflictId: string }): Promise<{ resolved: boolean }>;
+  };
   workspaces: any;
   userConfig: any;
   revset: any;
@@ -1086,6 +1119,17 @@ export interface JJ {
 
   // Change operations
   describe(args?: DescribeArgs): Promise<Change>;
+  /** Edit change metadata without modifying content (matches `jj metaedit`). */
+  metaedit(args: {
+    revision?: ChangeID;
+    change?: ChangeID;
+    changeId?: ChangeID;
+    author?: Partial<User>;
+    committer?: Partial<User>;
+    description?: string;
+    message?: string;
+    resetChangeId?: boolean;
+  }): Promise<Change>;
   new (args?: NewArgs): Promise<Change>;
   amend(args?: AmendArgs): Promise<Change>;
   commit(args?: CommitArgs): Promise<Change>;
@@ -1173,7 +1217,7 @@ export interface JJ {
   }>;
 
   // Queries
-  log(opts?: LogOptions & { count?: false }): Promise<LogEntry[]>;
+  log(opts?: LogOptions & { count?: false }): Promise<Change[]>;
   log(opts: LogOptions & { count: true }): Promise<number>;
   show(args: ShowArgs): Promise<Change>;
   obslog(opts?: ObslogOptions): Promise<Operation[]>;
@@ -1298,7 +1342,17 @@ export interface JJ {
       change?: ChangeID;
       kind?: 'regex' | 'substring';
       path?: string;
+      nameOnly?: false;
     }): Promise<Array<{ path: string; lineNumber: number; line: string }>>;
+    /** With `nameOnly`, only the matching file paths. */
+    search(args: {
+      pattern: string;
+      changeId?: ChangeID;
+      change?: ChangeID;
+      kind?: 'regex' | 'substring';
+      path?: string;
+      nameOnly: true;
+    }): Promise<string[]>;
     write(args: WriteArgs): Promise<WriteResult>;
     move(args: MoveFileArgs): Promise<MoveResult>;
     remove(args: RemoveArgs): Promise<RemoveResult>;
@@ -1366,6 +1420,11 @@ export interface JJ {
     get(args: ConfigGetArgs): Promise<any>;
     set(args: ConfigSetArgs): Promise<{ name: string; value: any }>;
     list(): Promise<Record<string, any>>;
+    /** Reload configuration, optionally merging programmatic overrides. */
+    load(opts?: {
+      workspace?: Record<string, any>;
+      override?: Record<string, any>;
+    }): Promise<void>;
   };
 
   // Diff operation
@@ -1437,6 +1496,14 @@ export interface JJ {
     }): Promise<{ name: string; changeId: ChangeID; updated: boolean }>;
     list(args?: { pattern?: string }): Promise<Array<{ name: string; changeId: ChangeID }>>;
     delete(args: { name: string }): Promise<{ deleted: string }>;
+    /** Track a remote tag (matches `jj tag track`). */
+    track(args: {
+      name: string;
+      remote?: string;
+    }): Promise<{ name: string; remote: string; tracking: boolean }>;
+    untrack(args: {
+      name: string;
+    }): Promise<{ name: string; tracking: boolean; wasTracking: boolean }>;
   };
 }
 
@@ -1451,6 +1518,16 @@ export interface JJ {
  * @returns Initialized JJ repository instance
  */
 export function createJJ(options: CreateJJOptions): Promise<JJ>;
+
+// ============================================================================
+// Built-in merge drivers
+// ============================================================================
+
+export const jsonDriver: MergeDriver;
+export const packageJsonDriver: MergeDriver;
+export const yamlDriver: MergeDriver;
+export const markdownDriver: MergeDriver;
+export function getBuiltInDrivers(): Record<string, MergeDriver>;
 
 /**
  * JJ error class

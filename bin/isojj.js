@@ -391,6 +391,35 @@ export async function run(argv, io = {}) {
       }
     }
 
+    // Flags listed in HELP_TEXT that the API methods spell differently.
+    const takesRevision = ['abandon', 'edit', 'diff', 'tag.set'];
+    if (takesRevision.includes(command) || command.startsWith('bookmark.')) {
+      // '@', '@-', ... name a change; store/pass its ID, not the text.
+      for (const key of ['revision', 'changeId', 'to']) {
+        if (typeof apiOpts[key] === 'string' && apiOpts[key].startsWith('@')) {
+          await jj.workingCopy.load();
+          const ids = await jj.revset.evaluate(apiOpts[key]);
+          if (ids.length !== 1) {
+            throw new Error(`${apiOpts[key]} does not name exactly one change`);
+          }
+          apiOpts[key] = ids[0];
+        }
+      }
+    }
+    if (command === 'edit' && !apiOpts.changeId) {
+      apiOpts.changeId = apiOpts.revision;
+    }
+    if ((command === 'bookmark.set' || command === 'bookmark.create') && !apiOpts.changeId) {
+      apiOpts.changeId = apiOpts.to;
+    }
+    if (command === 'diff' && !apiOpts.to && apiOpts.revision) {
+      // diff() only snapshots the working copy when `to` is left unset.
+      await jj.workingCopy.load();
+      if (apiOpts.revision !== jj.workingCopy.getCurrentChangeId()) {
+        apiOpts.to = apiOpts.revision;
+      }
+    }
+
     // Execute the command
     const result = await method.call(jj, apiOpts);
 
@@ -426,8 +455,21 @@ export async function run(argv, io = {}) {
 // e.g. "file:///C:/repo/bin/isojj.js" on Windows) against the raw
 // `process.argv[1]` string (a native path, e.g. "C:\repo\bin\isojj.js") is
 // never equal on Windows — convert the URL to a native path first.
-const isMainModule =
-  !!process.argv[1] && fileURLToPath(import.meta.url) === nodePath.resolve(process.argv[1]);
+//
+// Both sides are realpath'd: npm installs `bin` entries as symlinks, so
+// `process.argv[1]` is the link while `import.meta.url` is the real file.
+function isExecutedDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    return (
+      nodeFs.realpathSync(fileURLToPath(import.meta.url)) ===
+      nodeFs.realpathSync(nodePath.resolve(process.argv[1]))
+    );
+  } catch {
+    return false;
+  }
+}
+const isMainModule = isExecutedDirectly();
 if (isMainModule) {
   run(process.argv).then((code) => process.exit(code));
 }

@@ -818,8 +818,9 @@ await jj.background.queue(async () => {
 ```javascript
 // JJ extends EventTarget - listen to repository events
 jj.addEventListener('change:creating', (event) => {
-  console.log('Creating change:', event.detail.description);
-  // event.preventDefault() to cancel operation
+  console.log('Creating change:', event.detail.message);
+  // event.preventDefault() to cancel operation, e.g. as a gate:
+  if (event.detail.message?.includes('WIP')) event.preventDefault();
 });
 
 jj.addEventListener('change:created', (event) => {
@@ -1001,7 +1002,7 @@ isomorphic-jj follows a three-layer architecture:
 - Emulate JJ semantics, not implementation
 - Backend agnostic with pluggable adapters
 - Isomorphic by design (Node + browser)
-- JSON storage for JJ metadata (`.jj/graph.json`, `.jj/oplog.jsonl`)
+- JSON storage for JJ metadata (`.jj/repo/store/graph.json`, `.jj/repo/op_log/oplog.jsonl`)
 - Operation-first, not commit-first
 
 **Storage:**
@@ -1009,11 +1010,18 @@ isomorphic-jj follows a three-layer architecture:
 repo/
 ├── .git/                    # Git objects (via backend)
 └── .jj/
-    ├── graph.json           # Change graph with stable IDs
-    ├── oplog.jsonl          # Append-only operation log
-    ├── bookmarks.json       # Bookmarks
-    ├── conflicts/           # Conflict descriptors
-    └── working-copy.json    # Working copy state
+    ├── config.json          # User configuration
+    ├── repo/
+    │   ├── store/
+    │   │   ├── graph.json       # Change graph with stable IDs
+    │   │   └── bookmarks.json   # Bookmarks
+    │   ├── op_log/
+    │   │   └── oplog.jsonl      # Append-only operation log
+    │   └── conflicts/           # Conflict descriptors
+    ├── store/
+    │   └── tags.json            # Tags
+    └── working_copy/
+        └── default/state.json   # Working copy state
 ```
 
 ---
@@ -1167,7 +1175,7 @@ A: Comparable to isomorphic-git for Git operations. JJ metadata (JSON) is fast i
 A: Broad semantic parity (tracks Jujutsu through v0.45.1), not every CLI/UX detail — it's a library, not a terminal UI. See [ROADMAP.md](./ROADMAP.md) for what's planned and what's deliberately out of scope.
 
 **Q: Can I migrate my Git repo?**
-A: Yes! `jj.git.init()` works on existing Git repositories.
+A: Not in place, for now. `jj.git.init()` on an existing Git repository does not import its history: it starts a new root commit and moves the default branch (`main`) to it, so the earlier commits are no longer reachable from that branch. Back up the repository, or note the branch's commit ID, before running it on one.
 
 **Q: Why not just use Git?**
 A: JJ's model genuinely improves common workflows—stable change IDs, fearless undo, no staging confusion, conflicts as data instead of blockers.

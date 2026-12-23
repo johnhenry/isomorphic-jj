@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `isojj` did nothing when run through `npx` or an npm `bin` symlink.
+- CLI: `bookmark.set --to`, `edit --revision`, `diff --revision` and
+  `tag.set --changeId @` now do what the help text says; `@`, `@-`, ... are
+  accepted by those commands, `abandon` and the `bookmark.*` commands.
+- `abandon({ revision })` (and `{ change }`) abandoned the working-copy change
+  instead of the one named. `tag.set({ changeId: '@' })` stored the string `@`.
+- `status()` and `diff()` did not report files written with `write()`.
+- `createJJ()` ignored `corsProxy`, `author` and `onProgress`. **Behavior
+  change:** git clone/fetch/push now go through `corsProxy` when it is set.
+- `git.clone()` failures are now `JJError`s (`NETWORK_ERROR` or
+  `CLONE_FAILED`), with the underlying error in `context.originalError`.
+- `workspace.remove()` refused to remove an untouched workspace without
+  `force`.
+- Revsets: `descendants()`, `range()`, `common_ancestor()`, `diverge_point()`
+  and `connected()` accept revset expressions, not only 32-character IDs.
+- `detectCapabilities()` reported Web Workers as Node without IndexedDB.
+- Types: `types.d.ts` compiles with `skipLibCheck: false`; merge drivers,
+  `metaedit`, `conflicts.*`, `config.load`, `tag.track`/`untrack` and event
+  methods are declared; `log()` returns `Change[]`. The browser declarations no
+  longer list `serviceWorker.getRegistration`/`postMessage`/`onMessage`, which
+  never existed.
+- Docs: on-disk layout, event names, `diff()` result shape, workspace
+  parameters, the event-gate example, and `git.init()` on an existing
+  repository.
+
 ## 1.14.1 — 2026-10-14 — createBrowserFS works in Web Workers
 
 Fixes [#58](https://github.com/johnhenry/isomorphic-jj/issues/58).

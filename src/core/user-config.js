@@ -12,9 +12,14 @@
 export class UserConfig {
   /**
    * @param {Storage} storage - Storage manager instance
+   * @param {{ name?: string, email?: string }} [author] - Default author, used
+   *   when the repository has no configured user
    */
-  constructor(storage) {
+  constructor(storage, author) {
     this.storage = storage;
+    this.defaultUser = author
+      ? { name: author.name || 'User', email: author.email || 'user@example.com' }
+      : null;
     this.config = null;
   }
 
@@ -28,8 +33,8 @@ export class UserConfig {
   async init(opts = {}) {
     this.config = {
       user: {
-        name: opts.userName || 'User',
-        email: opts.userEmail || 'user@example.com',
+        name: opts.userName || this.defaultUser?.name || 'User',
+        email: opts.userEmail || this.defaultUser?.email || 'user@example.com',
       },
     };
 
@@ -111,10 +116,12 @@ export class UserConfig {
    * @returns {Object} User info { name, email }
    */
   getUser() {
-    if (!this.config) {
-      return { name: 'User', email: 'user@example.com' };
+    const user = this.config?.user;
+    const unset = !user || (user.name === 'User' && user.email === 'user@example.com');
+    if (unset && this.defaultUser) {
+      return this.defaultUser;
     }
-    return this.config.user;
+    return this.config ? this.config.user : { name: 'User', email: 'user@example.com' };
   }
 
   /**
