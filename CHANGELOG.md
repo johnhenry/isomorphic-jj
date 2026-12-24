@@ -12,6 +12,9 @@
 - `protobufjs` range raised to `^7.6.6`, which fixes GHSA-vr58-973w-rrxh and
   GHSA-85hq-9rm8-3w8q
   ([#61](https://github.com/johnhenry/isomorphic-jj/issues/61)).
+- Development only: linting moved from eslint 8 to 10 with a flat config
+  (`eslint.config.js`), enforcing the same rules as before
+  ([#65](https://github.com/johnhenry/isomorphic-jj/issues/65)).
 
 ### Deprecated
 
