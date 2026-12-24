@@ -43,6 +43,9 @@ export async function consumer(fs: any) {
   await jj.move({ from: id, to: id, paths: ['a'] });
   jj.addEventListener('change:creating', (event) => event.preventDefault());
 
+  // Internal components stay declared; `gitBackend` is a deprecated alias.
+  void [jj.backend, jj.conflictModel, jj.backgroundOps, jj.gitBackend];
+
   const browserFs = await createBrowserFS({ backend: 'idb', name: 'x' });
   const environment: 'node' | 'browser' = detectCapabilities().environment;
   await serviceWorker.isRegistered();

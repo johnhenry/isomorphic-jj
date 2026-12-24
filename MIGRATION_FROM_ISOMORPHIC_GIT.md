@@ -311,7 +311,7 @@ await jj.new({ message: 'Feature X' });
 // Make changes - part 1
 await jj.write({ path: 'file.txt', data: 'part 1' });
 await jj.describe({ message: 'Part 1' });
-const part1 = jj.workingCopy.getCurrentChangeId();
+const part1 = (await jj.status()).workingCopy.changeId;
 
 // Make changes - part 2
 await jj.new({ message: 'Part 2' });
