@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Changed
+
+- The raw components on the instance (`graph`, `workingCopy`, `oplog`,
+  `bookmarks`, `workspaces`, `userConfig`, `revset`, `conflictModel`, `backend`,
+  `backgroundOps`) are documented as internal: `@internal` in `types.d.ts`, not
+  covered by semver. Nothing changes at runtime
+  ([#51](https://github.com/johnhenry/isomorphic-jj/issues/51)).
+- `protobufjs` range raised to `^7.6.6`, which fixes GHSA-vr58-973w-rrxh and
+  GHSA-85hq-9rm8-3w8q
+  ([#61](https://github.com/johnhenry/isomorphic-jj/issues/61)).
+
+### Deprecated
+
+- Types: `JJ.gitBackend`. The instance never had that property; it is `backend`,
+  which is now declared, as is `conflictModel`.
+
 ### Fixed
 
 - `isojj` did nothing when run through `npx` or an npm `bin` symlink.

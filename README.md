@@ -939,6 +939,18 @@ const jj: JJ = await createJJ(options: CreateJJOptions);
 
 See [complete API documentation](./src/types.d.ts) for detailed signatures and options.
 
+### Internal Components
+
+The instance also carries the raw objects the methods above are built on:
+`graph`, `workingCopy`, `oplog`, `bookmarks`, `workspaces`, `userConfig`,
+`revset`, `conflictModel`, `backend` and `backgroundOps`. They are internal:
+marked `@internal` and typed `any` in the definitions, not covered by semver,
+and may change or go away in any release. Writing through them (for example
+`graph.updateChange()`) fires no events and records no operation, so `undo()`
+does not know about it. Use the public methods and namespaces instead
+(`bookmark`, not `bookmarks`; `workspace`, not `workspaces`), and open an issue
+if something you need is only reachable this way.
+
 ---
 
 ## Why isomorphic-jj?

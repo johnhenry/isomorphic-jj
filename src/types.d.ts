@@ -1072,11 +1072,37 @@ export interface MergeDriverRegistry {
  * Main JJ repository instance
  */
 export interface JJ extends EventTarget {
-  // Core components (exposed for advanced usage)
+  // Internal components. Present at runtime, but unstable: not covered by
+  // semver, and may change or go away in any release. Writing through them skips
+  // the events and operation log entries (so `undo()`) of the public methods.
+  /** @internal Unstable. Use `log()`, `show()` and the change methods. */
   graph: any;
+  /** @internal Unstable. Use `status()` and the file methods. */
   workingCopy: any;
+  /** @internal Unstable. Use `operations`, `undo()` and `redo()`. */
   oplog: any;
+  /** @internal Unstable. Use `bookmark`. */
   bookmarks: any;
+  /** @internal Unstable. Use `workspace`. */
+  workspaces: any;
+  /** @internal Unstable. Use `config`. */
+  userConfig: any;
+  /** @internal Unstable. Use `log({ revset })`. */
+  revset: any;
+  /** @internal Unstable. Use `conflicts`. */
+  conflictModel?: any;
+  /** @internal Unstable. Use `git` and `remote`. `null` without a Git backend. */
+  backend?: any;
+  /** @internal Unstable. Use `background`. `null` until `background.start()`. */
+  backgroundOps?: any;
+  /**
+   * @internal
+   * @deprecated Never existed at runtime (always `undefined`); the property is
+   * `backend`. Will be removed from the types in a later release.
+   */
+  gitBackend?: any;
+
+  // Public API
   conflicts: {
     list(opts?: { includeResolved?: boolean }): Promise<Conflict[]>;
     resolve(args: {
@@ -1092,11 +1118,6 @@ export interface JJ extends EventTarget {
     markers(args: { conflictId: string }): Promise<string>;
     markResolved(args: { conflictId: string }): Promise<{ resolved: boolean }>;
   };
-  workspaces: any;
-  userConfig: any;
-  revset: any;
-  gitBackend?: any;
-  backgroundOps?: any;
   mergeDrivers: MergeDriverRegistry;
 
   // Repository lifecycle
