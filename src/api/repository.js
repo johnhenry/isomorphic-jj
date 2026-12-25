@@ -44,6 +44,8 @@ const WORKING_COPY_PATH = 'working_copy/default/state.json';
 const TAGS_PATH = 'store/tags.json';
 // Not a file under .jj/: the remotes in Git's own configuration.
 const REMOTES_KEY = 'git/remotes';
+// Option of new() for abandon(): what else its operation does.
+const JOINED = Symbol('joined');
 
 /**
  * Create and initialize a JJ repository instance
@@ -3213,6 +3215,9 @@ export async function createJJ(options) {
 
       await workingCopy.setCurrentChange(newChangeId);
 
+      const joined = /** @type {any} */ (args)[JOINED];
+      if (joined) await joined.apply(changeSnapshot);
+
       // Record operation with filesystem snapshot
       await oplog.recordOperation({
         timestamp: new Date().toISOString(),
@@ -3221,7 +3226,7 @@ export async function createJJ(options) {
           email: user.email,
           hostname: 'localhost',
         },
-        description: `new change ${newChangeId.slice(0, 8)}`,
+        description: joined?.description || `new change ${newChangeId.slice(0, 8)}`,
         parents: [],
         // See issue #29: lets undo()/redo()/operations.restore() reverse
         // the existing records this op updated in place (the old
@@ -3233,7 +3238,7 @@ export async function createJJ(options) {
         view: {
           bookmarks: {},
           remoteBookmarks: {},
-          heads: [newChangeId],
+          heads: joined ? await computeCurrentHeads() : [newChangeId],
           workingCopy: newChangeId,
           fileSnapshot, // Store filesystem state before operation
         },
@@ -4984,44 +4989,59 @@ export async function createJJ(options) {
         timestamp: new Date().toISOString(),
       });
 
-      // Snapshot BEFORE mutating so undo()/redo()/operations.restore() can
-      // reverse the abandon (un-abandon this change, un-reparent children)
-      // — see issue #29.
-      /** @type {Record<string, any>} */
-      const changeSnapshot = { [changeId]: structuredClone(change) };
+      const description = `abandon change ${changeId.slice(0, 8)}`;
+      const apply = async (/** @type {Record<string, any>} */ changeSnapshot) => {
+        // Snapshot BEFORE mutating so undo()/redo()/operations.restore() can
+        // reverse the abandon (un-abandon this change, un-reparent children)
+        // — see issue #29.
+        changeSnapshot[changeId] ??= structuredClone(change);
+        change.abandoned = true;
+        await graph.updateChange(change);
 
-      change.abandoned = true;
-      await graph.updateChange(change);
+        // Re-parent children onto the abandoned change's own parent(s)
+        // (issue #30: this used to leave children pointing at the now-
+        // abandoned commit). Matches real `jj abandon`: the abandoned
+        // change is elided from the graph and its children attach directly
+        // to whatever it was attached to.
+        await reparentChildrenOnto(changeId, change.parents, changeSnapshot);
+      };
 
-      // Re-parent children onto the abandoned change's own parent(s)
-      // (issue #30: this used to leave children pointing at the now-
-      // abandoned commit). Matches real `jj abandon`: the abandoned
-      // change is elided from the graph and its children attach directly
-      // to whatever it was attached to.
-      await reparentChildrenOnto(changeId, change.parents, changeSnapshot);
+      // If @ is the change to abandon, it can't stay there — real jj moves @ to
+      // a new empty change on the abandoned change's own parent(s) (issue #38).
+      // That is one operation, so that one undo() reverts it (issue #80).
+      let newWorkingCopyChange;
+      if (wasWorkingCopy) {
+        newWorkingCopyChange = await jj.new({
+          parents: change.parents || [],
+          [JOINED]: { description, apply },
+        });
+      } else {
+        /** @type {Record<string, any>} */
+        const changeSnapshot = {};
+        await apply(changeSnapshot);
 
-      // Record operation
-      await oplog.recordOperation({
-        timestamp: new Date().toISOString(),
-        user: { name: user.name, email: user.email, hostname: 'localhost' },
-        description: `abandon change ${changeId.slice(0, 8)}`,
-        parents: [],
-        changeSnapshot,
-        view: {
-          bookmarks: {},
-          remoteBookmarks: {},
-          // issue #43(1): this used to hard-code `[]`, dropping every live
-          // head from the recorded operation (including any untouched
-          // sibling branch — "two sibling changes report only one head
-          // between them"). computeCurrentHeads() reflects the actual
-          // repo-wide head set right after this abandon (and its
-          // reparenting) ran, before the compensating jj.new() below (if
-          // any) records its own separate operation.
-          heads: await computeCurrentHeads(),
-          workingCopy: workingCopy.getCurrentChangeId(),
-          fileSnapshot: fileSnapshotBefore,
-        },
-      });
+        // Record operation
+        await oplog.recordOperation({
+          timestamp: new Date().toISOString(),
+          user: { name: user.name, email: user.email, hostname: 'localhost' },
+          description,
+          parents: [],
+          changeSnapshot,
+          view: {
+            bookmarks: {},
+            remoteBookmarks: {},
+            // issue #43(1): this used to hard-code `[]`, dropping every live
+            // head from the recorded operation (including any untouched
+            // sibling branch — "two sibling changes report only one head
+            // between them"). computeCurrentHeads() reflects the actual
+            // repo-wide head set right after this abandon (and its
+            // reparenting) ran.
+            heads: await computeCurrentHeads(),
+            workingCopy: workingCopy.getCurrentChangeId(),
+            fileSnapshot: fileSnapshotBefore,
+          },
+        });
+      }
 
       // Dispatch change:abandoned event (informational)
       await dispatchEventAsync(
@@ -5036,14 +5056,7 @@ export async function createJJ(options) {
         { cancelable: false }
       );
 
-      // If @ was pointing at the change we just abandoned, it can't stay
-      // there — real jj moves @ to a new empty change on the abandoned
-      // change's own parent(s) (issue #38). Reuse new()'s own "create an
-      // empty change with given parents" logic rather than duplicating it
-      // — this is exactly the workaround callers had to reach for
-      // themselves (`new({ parents: [parentOfAt] })` before abandoning).
-      if (wasWorkingCopy) {
-        const newWorkingCopyChange = await jj.new({ parents: change.parents || [] });
+      if (newWorkingCopyChange) {
         return { ...change, newWorkingCopyChangeId: newWorkingCopyChange.changeId };
       }
 
