@@ -85,6 +85,16 @@
 
 ### Fixed
 
+- Data loss: `squash()`, `rebase()` and `moveChange()` of the working copy took back
+  changes that no `describe()` or `commit()` had recorded yet: edited files got their
+  old content, and files made with `write()` were deleted. They record the working copy
+  first now, as an operation of its own. All earlier versions do it. `undo()` as the
+  next operation brings the files back, and later on `operations.restore()` to the
+  operation before does
+  ([#105](https://github.com/johnhenry/isomorphic-jj/issues/105)).
+- `squash()` into the change that is checked out writes the files of the source to disk.
+  The next `describe()` dropped them from the change
+  ([#105](https://github.com/johnhenry/isomorphic-jj/issues/105)).
 - `rebase()` and `moveChange()` throw `INVALID_OPERATION` when the new parent is a
   descendant of the change. They made two changes ancestors of each other
   ([#101](https://github.com/johnhenry/isomorphic-jj/issues/101)).

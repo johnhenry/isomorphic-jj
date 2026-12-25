@@ -1372,6 +1372,24 @@ export async function createJJ(options) {
   };
 
   /**
+   * Record what is on disk in the working-copy change, as an operation of its own. For
+   * operations that replace files: what no change has would be gone. autoSnapshotWorkingCopy()
+   * is not enough, because it does not see what write() wrote.
+   *
+   * @returns {Promise<Record<string, string>>} The files
+   */
+  const recordWorkingCopy = async () => {
+    await autoSnapshotWorkingCopy();
+    const files = await snapshotFilesystem();
+    const change = await graph.getChange(workingCopy.getCurrentChangeId());
+    if (!change) return files;
+    const recorded = await filesOf(change);
+    const names = new Set([...Object.keys(files), ...Object.keys(recorded)]);
+    if ([...names].some((name) => files[name] !== recorded[name])) await jj.snapshot();
+    return files;
+  };
+
+  /**
    * Helper to dispatch events with async listener support and error handling
    * Store listener errors in detail so we can check them after dispatch
    * @param {any} eventTarget
@@ -2494,6 +2512,7 @@ export async function createJJ(options) {
      */
     async moveChange(args) {
       await graph.load();
+      await workingCopy.load();
 
       // Capture disk state right before this rebase mutates anything, so
       // undo()/redo()/operations.restore() can rewind past it — see issue
@@ -2502,7 +2521,7 @@ export async function createJJ(options) {
       // rebase ran had no on-disk state to fall back to and would instead
       // pick up whatever a LATER operation happened to record (the wrong
       // point in time).
-      const fileSnapshotBefore = await snapshotFilesystem();
+      const fileSnapshotBefore = await recordWorkingCopy();
 
       // Support multiple parameter names for flexibility
       const changeId = args.changeId || args.from || args.source;
@@ -4704,7 +4723,7 @@ export async function createJJ(options) {
       // recorded on-disk state and would fall through to whatever a LATER
       // operation happened to record instead (the repro: a forward
       // restore to "edit tip" lost `style.css`).
-      const fileSnapshotBefore = await snapshotFilesystem();
+      const fileSnapshotBefore = await recordWorkingCopy();
 
       // Support 'into' as alias for 'dest' (matches JJ CLI)
       const dest = args.into || args.dest;
@@ -4862,6 +4881,8 @@ export async function createJJ(options) {
         newChangeToCheckOut = newChange;
         await workingCopy.setCurrentChange(newChangeId);
         newWorkingCopyId = newChangeId;
+      } else if (destChangeId === currentWorkingCopyId) {
+        newChangeToCheckOut = destChange;
       }
 
       // Record operation
@@ -4892,7 +4913,8 @@ export async function createJJ(options) {
       // Sync the working directory to match (issue #30's fix for
       // new()/edit(); squash()'s own synthetic post-squash change never
       // did this) — a no-op when source's parent was already dest (the
-      // common case), but necessary whenever source/dest aren't adjacent.
+      // common case), but necessary whenever source/dest aren't adjacent. Also
+      // when dest is checked out: the next snapshot would drop what it got.
       if (newChangeToCheckOut) {
         const { fileSnapshot, legacySnapshot, executables } = newChangeToCheckOut;
         warnKept(await syncWorkingCopyFiles(fileSnapshot, legacySnapshot, {}, executables));
@@ -5523,13 +5545,10 @@ export async function createJJ(options) {
         };
       }
 
-      // Record what is on disk now, as an operation of its own: nothing may be left
-      // to absorb. This is safe even in dry-run mode since we're just syncing the
-      // graph with reality.
-      if (JSON.stringify(workingChange.fileSnapshot) !== JSON.stringify(currentSnapshot)) {
-        await jj.snapshot();
-        workingChange = await graph.getChange(workingChangeId);
-      }
+      // Nothing may be left to absorb. This is safe even in dry-run mode since we're
+      // just syncing the graph with reality.
+      await recordWorkingCopy();
+      workingChange = await graph.getChange(workingChangeId);
 
       // Get parent snapshot to determine what's modified
       /** @type {Record<string, any>} */
