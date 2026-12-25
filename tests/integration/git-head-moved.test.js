@@ -3,6 +3,7 @@
  * branch (issue #103).
  */
 
+import { jest } from '@jest/globals';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -35,6 +36,7 @@ const commit = (name) => {
   run('commit', '-q', '-m', `git ${name}`);
 };
 const head = () => run('rev-parse', 'HEAD');
+const current = () => jj.workingCopy.getCurrentChangeId();
 const reaches = (oid) => run('log', '--format=%H', 'HEAD').split('\n').includes(oid);
 /** Everything in .jj, by name. */
 const metadata = () => {
@@ -53,6 +55,8 @@ const describeMine = async () => {
   await jj.write({ path: 'mine', data: 'm' });
   await jj.describe({ message: 'mine' });
 };
+const newest = (operations) =>
+  [...operations].sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1))[0];
 const refused = { code: 'GIT_HEAD_MOVED' };
 
 beforeEach(async () => {
@@ -184,14 +188,33 @@ describe.each(cases)('%s with Git, %s', (name, when) => {
     expect(run('log', '-2', '--format=%s')).toBe('mine again\nother words');
   });
 
-  it('is left behind when edit() goes somewhere else', async () => {
+  it.each([
+    ['edit()', (changeId) => jj.edit({ changeId })],
+    ['new()', (changeId) => jj.new({ parents: [changeId] })],
+    ['rebase()', (newParent) => jj.rebase({ changeId: current(), newParent })],
+  ])('is left behind, with a warning, when %s goes somewhere else', async (_, move) => {
     await jj.git.import();
-    const mine = jj.workingCopy.getCurrentChangeId();
+    const mine = current();
     const { changeId } = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === made);
     await jj.new({ parents: [changeId] });
-    await jj.edit({ changeId: mine });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await move(mine);
+    expect(warn.mock.calls.flat().join()).toContain(`git branch <name> ${made.slice(0, 7)}`);
+    warn.mockRestore();
     await jj.describe({ message: 'back here' });
     expect(run('log', '-1', '--format=%s')).toBe('back here');
+  });
+
+  it('comes back into log() with git.import() after operations.restore()', async () => {
+    const operations = await jj.operations.list();
+    await jj.git.import();
+    const all = () => jj.log({ revset: 'all()' });
+    const { changeId } = (await all()).find((c) => c.commitId === made);
+    await jj.new({ parents: [changeId] });
+    await jj.operations.restore({ operation: newest(operations).id });
+    await expect(jj.describe({ message: 'x' })).rejects.toMatchObject(refused);
+    await jj.git.import();
+    expect((await all()).map((c) => c.commitId)).toContain(made);
   });
 });
 
