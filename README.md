@@ -437,8 +437,10 @@ console.log(status.modified, status.added, status.removed);
 
 #### History Editing
 ```javascript
+// change2, experimental, feature and updatedMain are change IDs, e.g. (await jj.log())[0].changeId
+
 // ✨ NEW in v1.0: Enhanced squash with 'into' parameter and smart defaults
-await jj.squash({ into: 'change2' });  // Squashes @ into change2
+await jj.squash({ into: change2 });  // Squashes @ into change2
 await jj.squash();  // Smart default: squashes @ into parent(@)
 
 // ✨ NEW in v1.0: Enhanced new() with precise placement
@@ -458,22 +460,22 @@ await jj.split({
 
 // ✨ NEW in v1.0: abandon() defaults to working copy
 await jj.abandon();  // Abandons @ (no changeId needed)
-await jj.abandon({ changeId: 'experimental' });  // Or specify explicit change
+await jj.abandon({ changeId: experimental });  // Or specify explicit change
 
 // ✨ RENAMED in v1.0: unabandon() (was restore() - correct JJ semantics)
-await jj.unabandon({ changeId: 'experimental' });
+await jj.unabandon({ changeId: experimental });
 
 // ✨ NEW in v1.0: rebase() - Proper JJ CLI semantics for history operations
 await jj.rebase({
-  changeId: 'feature',
-  newParent: 'updated-main',
+  changeId: feature,
+  newParent: updatedMain,
   paths: ['file.js']  // Optional: only rebase specific files
 });
 
 // DEPRECATED: move() for history operations (use rebase() instead)
 // move() still works but shows deprecation warning for history operations
 // move() will be file-only in v2.0
-await jj.move({ changeId: 'feature', newParent: 'updated-main' });  // Works but deprecated
+await jj.move({ changeId: feature, newParent: updatedMain });  // Works but deprecated
 ```
 
 #### Revsets - Powerful Queries
@@ -482,7 +484,7 @@ await jj.move({ changeId: 'feature', newParent: 'updated-main' });  // Works but
 await jj.log({ revset: '@' });                    // working copy
 await jj.log({ revset: 'all()' });                // all commits
 await jj.log({ revset: 'none()' });               // empty set (v1.0)
-await jj.log({ revset: 'roots()' });              // root commits
+await jj.log({ revset: 'root()' });               // root commit
 
 // ✨ NEW in v1.0: bookmark(name) for exact bookmark lookup
 await jj.log({ revset: 'bookmark(main)' });       // single bookmark by exact name
@@ -520,7 +522,7 @@ await jj.log({ revset: 'descendants(abc123, 2)' }); // max 2 levels deep
 await jj.log({ revset: 'common_ancestor(rev1, rev2)' }); // merge base
 await jj.log({ revset: 'range(base..tip)' });      // commits in range
 await jj.log({ revset: 'diverge_point(rev1, rev2)' }); // where branches split
-await jj.log({ revset: 'connected(rev1, rev2)' }); // check if path exists
+await jj.revset.evaluate('connected(rev1, rev2)'); // [true] or [false]: does a path exist?
 
 // ✨ NEW in v0.5: Set operations
 await jj.log({ revset: 'last(7d) & file(*.js)' }); // recent JS changes
@@ -542,14 +544,15 @@ console.log(`Total: ${stats.changes.total}, Mine: ${stats.changes.mine}`);
 // View operation history
 const ops = await jj.obslog({ limit: 20 });
 
-// Undo last operation (works for ANY operation)
+// Undo last operation. Bookmark and tag changes are not undone yet:
+// https://github.com/johnhenry/isomorphic-jj/issues/71
 await jj.undo();
 
-// Undo multiple operations
-await jj.undo({ count: 3 });
+// Undo again to go back one more operation
+await jj.undo();
 
-// Time travel to any past state
-const historical = await jj.operations.at({ operation: ops[5].id });
+// Time travel to any past state (ops is oldest first)
+const historical = await jj.operations.at({ operation: ops[0].operation });
 const oldLog = await historical.log({ revset: 'all()' });
 ```
 
@@ -588,11 +591,9 @@ git status                 # .jj directory is ignored
 ### First-Class Conflicts
 
 ```javascript
-// Merge creates conflicts but doesn't fail
-const result = await jj.merge({
-  source: 'feature-branch',
-  dest: 'main'
-});
+// Merge into the working copy. Conflicts are recorded; the merge doesn't fail.
+// source is a bookmark name, a change ID or a revset for one change.
+const result = await jj.merge({ source: 'feature-branch' });
 console.log(`Detected ${result.conflicts.length} conflicts`);
 
 // Continue working on something else
@@ -603,7 +604,7 @@ const conflicts = await jj.conflicts.list();
 for (const conflict of conflicts) {
   await jj.conflicts.resolve({
     conflictId: conflict.conflictId,
-    resolution: { side: 'ours' }  // or provide custom content
+    strategy: 'ours'  // or 'theirs', 'union', or resolution: 'your own content'
   });
 }
 
@@ -630,6 +631,13 @@ jj.mergeDrivers.register({
 await jj.merge({ source: 'feature' });
 // Drivers automatically merge files when possible
 
+// A custom driver is a function. content.base, .ours and .theirs are the three versions.
+const customDriver = ({ path, content }) => {
+  if (content.ours === content.base) return { content: content.theirs, hasConflict: false };
+  // Leave it as a conflict to resolve later
+  return { content: content.ours, hasConflict: true };
+};
+
 // Per-merge driver override
 await jj.merge({
   source: 'feature',
@@ -637,19 +645,6 @@ await jj.merge({
     'config.json': customDriver,
   }
 });
-
-// Create custom merge driver
-const customDriver = {
-  name: 'my-custom-driver',
-  canMerge: (base, ours, theirs) => {
-    // Return true if driver can handle this merge
-    return true;
-  },
-  merge: (base, ours, theirs) => {
-    // Return merged content or null if conflict
-    return mergedContent;
-  }
-};
 
 // Built-in drivers:
 // - packageJsonDriver: Smart merge for package.json (union merge for dependencies)
@@ -672,6 +667,9 @@ console.log(`Would create ${preview.conflicts.length} conflicts`);
 preview.conflicts.forEach(c => {
   console.log(`  ${c.path}: ${c.type}`);
 });
+
+// Merge for real; conflicts stay until you resolve them
+await jj.merge({ source: 'feature' });
 
 // ✨ Bulk resolution with strategies
 await jj.conflicts.resolveAll({
@@ -735,9 +733,10 @@ In JJ, bookmarks are for remote sync, not local navigation:
 // Most work doesn't need bookmarks
 await jj.new();
 await jj.describe({ message: 'Anonymous change' });
+const status = await jj.status();
 
 // Bookmarks when pushing to remotes
-await jj.bookmark.set({ name: 'feature-x', target: '@' });
+await jj.bookmark.set({ name: 'feature-x', target: status.workingCopy.changeId });
 await jj.remote.push({ remote: 'origin', refs: ['feature-x'] });
 
 // List bookmarks
@@ -765,7 +764,9 @@ if (caps.indexedDB && caps.serviceWorker) {
 // Get storage quota
 import { getStorageQuota } from '@johnhenry/isomorphic-jj/browser';
 const quota = await getStorageQuota();
-console.log(`Using ${quota.percentage}% of available storage`);
+if (quota) {  // null where the browser does not report it
+  console.log(`Using ${quota.percentage}% of available storage`);
+}
 ```
 
 ### Advanced Features
@@ -796,8 +797,7 @@ console.log(`Workspace path: ${root}`);
 const staleResult = await jj.workspace.updateStale();
 console.log(`Updated ${staleResult.updated} stale workspace(s)`);
 
-// Update specific workspace only
-await jj.workspace.updateStale({ workspace: 'feature-work' });
+// Or one workspace: updateStale({ workspace: 'renamed-feature' }), which throws if it is not stale
 
 await jj.workspace.remove({ id: workspace.id });
 ```
@@ -896,10 +896,10 @@ await jj.new({ message: 'Better approach' });
 
 ```javascript
 // Changes have stable IDs across iterations
-const changeId = await jj.describe({ message: 'Initial implementation' });
+const { changeId } = await jj.describe({ message: 'Initial implementation' });
 
 // Reviewer comments applied
-await jj.edit({ changeId: changeId });
+await jj.edit({ changeId });
 await jj.amend({ message: 'Address review comments' });
 // Same changeId, different commitId
 

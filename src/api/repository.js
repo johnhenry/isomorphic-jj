@@ -809,6 +809,28 @@ export async function createJJ(options) {
   const revset = new RevsetEngine(graph, workingCopy, userConfig, bookmarks, tags, oplog);
 
   /**
+   * The one change a caller named: a change ID, a bookmark name, or a revset
+   * with a single result. A bookmark wins over a revset of the same text
+   * (`a-b` is a valid bookmark name).
+   *
+   * @param {string} name
+   * @returns {Promise<string>} Change ID
+   */
+  async function resolveOneChange(name) {
+    if (/^[0-9a-f]{32}$/.test(name)) return name;
+    await bookmarks.load();
+    const bookmarked = await bookmarks.get(name);
+    if (bookmarked) return bookmarked;
+    const ids = await revset.evaluate(name);
+    if (ids.length !== 1) {
+      throw new JJError('INVALID_REVSET', `"${name}" has to be one change, got ${ids.length}`, {
+        suggestion: 'Give a change ID, a bookmark name, or a revset for one change',
+      });
+    }
+    return ids[0];
+  }
+
+  /**
    * Helper to resolve conflicts with different strategies (v0.5)
    *
    * @param {any} conflict - Conflict object
@@ -6157,6 +6179,21 @@ export async function createJJ(options) {
         });
       }
 
+      const currentChangeId = workingCopy.getCurrentChangeId();
+      const sourceId = await resolveOneChange(args.source);
+      // The merge goes into the working copy. Say so, rather than ignore a
+      // `dest` that names another change.
+      if (args.dest && (await resolveOneChange(args.dest)) !== currentChangeId) {
+        throw new JJError(
+          'INVALID_ARGUMENT',
+          `merge() merges into the working copy, and "${args.dest}" is another change`,
+          {
+            dest: args.dest,
+            suggestion: 'Leave out dest, or make that change the working copy first with edit()',
+          }
+        );
+      }
+
       // Snapshot conflicts state before merge (for undo)
       await conflicts.load();
       const conflictsSnapshot = {
@@ -6164,9 +6201,7 @@ export async function createJJ(options) {
         fileConflicts: Object.fromEntries(conflicts.fileConflicts),
       };
 
-      const currentChangeId = workingCopy.getCurrentChangeId();
-      const _currentChange = await graph.getChange(currentChangeId);
-      const sourceChange = await graph.getChange(args.source);
+      const sourceChange = await graph.getChange(sourceId);
 
       if (!sourceChange) {
         throw new JJError('NOT_FOUND', `Source change ${args.source} not found`);
@@ -6174,7 +6209,7 @@ export async function createJJ(options) {
 
       // Find common ancestor
       const ancestors = graph.getAncestors(currentChangeId);
-      const sourceAncestors = graph.getAncestors(args.source);
+      const sourceAncestors = graph.getAncestors(sourceId);
 
       // Simple merge base detection (first common ancestor)
       let baseChangeId = null;
@@ -6234,7 +6269,7 @@ export async function createJJ(options) {
         workingCopyDir: /** @type {any} */ (args.dryRun ? null : dir), // v0.5: skip file writes in dry-run
         baseChange: baseChangeId, // v0.5: metadata for drivers
         leftChange: currentChangeId,
-        rightChange: args.source,
+        rightChange: sourceId,
       });
 
       // v0.5: Dry-run mode - return preview without applying changes
@@ -6245,7 +6280,7 @@ export async function createJJ(options) {
           conflicts: detectedConflicts,
           base: baseChangeId,
           left: currentChangeId,
-          right: args.source,
+          right: sourceId,
         };
       }
 
@@ -6271,7 +6306,7 @@ export async function createJJ(options) {
         view: {
           bookmarks: {},
           remoteBookmarks: {},
-          heads: [currentChangeId, args.source],
+          heads: [currentChangeId, sourceId],
           workingCopy: currentChangeId,
         },
         conflictsSnapshot, // Store conflicts state before merge for undo
@@ -6283,7 +6318,7 @@ export async function createJJ(options) {
         conflicts: detectedConflicts,
         base: baseChangeId,
         left: currentChangeId,
-        right: args.source,
+        right: sourceId,
       };
     },
 

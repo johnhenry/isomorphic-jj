@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `merge()` throws `INVALID_ARGUMENT` when `dest` names a change other than the
+  working copy. It always merged into the working copy and ignored `dest`
+  ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
+
+### Added
+
+- `merge({ source })` accepts a bookmark name or a revset for one change, not only
+  a change ID ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
+
+### Fixed
+
+- Types: Node's `fs` is accepted as the `fs` option
+  ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
+- The README's JavaScript examples run as written, and the tests now run them
+  ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
+
 ## 1.15.0 — 2026-12-25 — CLI and `abandon()` act on the change you name
 
 ### Changed
