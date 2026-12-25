@@ -138,6 +138,8 @@ export class FileContents {
      * @type {Map<string, { stamp: string, entry: string }>}
      */
     this.known = new Map();
+    /** Set once an entry other than plain text was made, which 1.15.0 cannot read. */
+    this.madeReference = false;
   }
 
   /**
@@ -222,6 +224,7 @@ export class FileContents {
     const hash = await this.hash(bytes);
     const entry = `${STORED}${hash}:${bytes.length}`;
     if (canInline && inline && like !== entry) return text;
+    this.madeReference = true;
 
     if (!(await this.readStored({ hash, size: bytes.length }))) {
       const target = this.storedPath(hash);
@@ -260,6 +263,7 @@ export class FileContents {
       // A directory in its place means that the file is gone.
       if (!stats || stats.isDirectory()) return null;
       if (stats.isSymbolicLink?.()) {
+        this.madeReference = true;
         return { entry: LINK + (await promises.readlink(fullPath)), stats };
       }
 
@@ -284,6 +288,7 @@ export class FileContents {
     } catch (error) {
       if (error.code === 'ENOENT') return null;
       if (error.code === STORE_WRITE_FAILED) throw error;
+      this.madeReference = true;
       return { entry: UNREADABLE, stats, error };
     }
   }

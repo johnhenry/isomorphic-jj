@@ -101,6 +101,7 @@ export async function createJJ(options) {
   const tags = new TagStore(fs, `${dir}/.jj`, () => storage.keepBeforeImage(TAGS_PATH));
   const mergeDrivers = new MergeDriverRegistry(); // v0.5: merge drivers
   const contents = new FileContents(fs, dir);
+  baseGraph.hasReferences = () => contents.madeReference;
   const conflicts = new ConflictModel(storage, fs, mergeDrivers, contents); // v0.5: pass registry
   const workspaces = new WorkspaceManager(storage, fs, dir);
   const userConfig = new UserConfig(storage, options.author);
@@ -192,6 +193,7 @@ export async function createJJ(options) {
   const appendOperation = oplog.recordOperation.bind(oplog);
   oplog.recordOperation = async (/** @type {any} */ operation) => {
     if (isPartOfOperation) return operation;
+    await baseGraph.updateVersion();
     const { changeSnapshot, createdChanges, stateBefore } = await describeStateChange();
     return appendOperation({
       ...operation,

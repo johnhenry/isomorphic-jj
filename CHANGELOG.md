@@ -22,8 +22,11 @@
   `.jj/repo/store/files/` when an operation is recorded, one copy per distinct
   content. In `change.fileSnapshot` and in conflict sides, such a file is a
   reference that starts with a NUL character; `read({ path, changeId })` returns
-  its content. Do not open a repository with 1.15.0 or earlier after this version
-  has written to it: those versions write the reference into the file
+  its content. From the first such file on, `graph.json` has `"version": 2`, and
+  1.15.0 and earlier throw `STORAGE_VERSION_MISMATCH` for the repository, because
+  they would write the reference into the file. There is no way back to those
+  versions then. Their `write()` and `remove()` still change the file on disk.
+  A repository with only text files of up to 1 MB stays at version 1
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - `undo()`, `redo()` and `operations.restore()` throw `CANNOT_UNDO`, list the
   `files`, and change nothing when the content to put back is not there: an

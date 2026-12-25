@@ -582,6 +582,7 @@ describe('issue #77 — file contents survive every operation', () => {
       const graphFile = at('.jj/repo/store/graph.json');
       const graph = JSON.parse(await fs.promises.readFile(graphFile, 'utf8'));
       delete graph.snapshotFormat;
+      graph.version = 1;
       Object.values(graph.changes).forEach(change);
       await fs.promises.writeFile(graphFile, JSON.stringify(graph));
       const logFile = at('.jj/repo/op_log/oplog.jsonl');

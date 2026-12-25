@@ -97,6 +97,40 @@ describe('issue #77 — files are safe when something goes wrong', () => {
 
   afterEach(() => fs.promises.rm(base, { recursive: true, force: true }));
 
+  // 1.14.1 and 1.15.0 throw STORAGE_VERSION_MISMATCH for any version but 1.
+  describe('the version in graph.json', () => {
+    const version = async () => JSON.parse(await read('.jj/repo/store/graph.json')).version;
+
+    it('stays 1 while every snapshot is plain text', async () => {
+      await jj.write({ path: 'a.txt', data: 'a' });
+      await jj.commit({ message: 'first' });
+      await jj.undo();
+      await jj.redo();
+      expect(await version()).toBe(1);
+    });
+
+    it.each([
+      ['a large file', () => put('x', noise(MB + 1))],
+      ['a binary file', () => put('x', Buffer.from([0xff, 0]))],
+      ['text that looks like a reference', () => put('x', '\0isomorphic-jj:link:y')],
+    ])('is 2 from the first record of %s on', async (name, create) => {
+      await jj.write({ path: 'a.txt', data: 'a' });
+      await create();
+      fault = async (call, file) => {
+        // Never a reference in the log while older versions would still read it.
+        if (call === 'rename' && file.endsWith('oplog.jsonl')) seen.push(await version());
+      };
+      const seen = [];
+      await jj.remove({ path: 'x' }); // only the operation has the content
+      expect(seen).toEqual([2]);
+      await reopen();
+      await jj.undo();
+      await jj.undo();
+      await jj.commit({ message: 'text only' });
+      expect(await version()).toBe(2);
+    });
+  });
+
   describe('a path with a leading slash', () => {
     it('undo() of a second write() returns', async () => {
       await jj.write({ path: '/a.txt', data: '1' });
@@ -493,6 +527,7 @@ describe('issue #77 — files are safe when something goes wrong', () => {
       };
       await editJson('.jj/repo/store/graph.json', (graph) => {
         delete graph.snapshotFormat;
+        graph.version = 1;
         for (const change of Object.values(graph.changes)) old(change.fileSnapshot);
       });
       await editLog((operations) => {
