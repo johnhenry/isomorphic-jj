@@ -1731,8 +1731,8 @@ export async function createJJ(options) {
       `commitId ${commitId}`;
     throw new JJError(
       'GIT_HEAD_MOVED',
-      `The Git branch is at or above commit ${commitId.slice(0, 7)}, which Git made and which ` +
-        'the working copy is not on top of. The next commit would take it off the branch, so ' +
+      `Commit ${commitId.slice(0, 7)}, which Git made, belongs to the Git branch, and the ` +
+        'working copy is not on top of it. The next commit would take it off the branch, so ' +
         `nothing was changed. ${steps}`,
       { commitId, suggestion: steps }
     );
