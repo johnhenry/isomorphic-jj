@@ -1658,7 +1658,8 @@ export async function createJJ(options) {
    * @returns {Promise<boolean>} Whether a new commit of the change keeps that one
    */
   const isOnTopOf = async (change, commitId) => {
-    if (change.commitId === commitId) return true;
+    // Also when it is that commit, or was before it was edited here.
+    if (change.commitId === commitId || change.importedCommit === commitId) return true;
     for (const parent of commitParents(change)) {
       if (parent === commitId || (await gitBackend.descendsFrom(parent, commitId))) return true;
     }
@@ -1844,7 +1845,8 @@ export async function createJJ(options) {
     if (mark?.commit !== head && isFromGit && !(await wasMadeHere(head))) {
       gitCommit = newest.get(head) || head;
     }
-    await storage.write(GIT_HEAD_PATH, { commit: commitId, ...(gitCommit && { gitCommit }) });
+    const isAbove = gitCommit && (await isOnTopOf(baseGraph.nodes.get(checkedOut), gitCommit));
+    await storage.write(GIT_HEAD_PATH, { commit: commitId, ...(isAbove && { gitCommit }) });
   };
 
   /**
