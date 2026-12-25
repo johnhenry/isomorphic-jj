@@ -296,6 +296,39 @@ describe('revset functions take sub-expressions', () => {
   });
 });
 
+describe('time revsets read the timestamps the library writes', () => {
+  // Changes made through the API carry ISO strings, not milliseconds.
+  const day = (offset) =>
+    new Date(Date.now() + offset * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  test.each([
+    ['last(1d)'],
+    ['last(2h)'],
+    [`since(${day(-1)})`],
+    [`between(${day(-1)}, ${day(2)})`],
+  ])('%s finds changes made just now', async (expr) => {
+    const jj = await freshRepo();
+    await jj.new({ message: 'a' });
+    expect(await jj.revset.evaluate(expr)).toHaveLength(2);
+  });
+
+  test('since() and between() leave out changes outside the range', async () => {
+    const jj = await freshRepo();
+    expect(await jj.revset.evaluate(`since(${day(2)})`)).toEqual([]);
+    expect(await jj.revset.evaluate(`between(${day(-3)}, ${day(-1)})`)).toEqual([]);
+  });
+
+  test('last(N) returns the newest changes', async () => {
+    const jj = await freshRepo();
+    let newest;
+    for (const message of ['a', 'b']) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      newest = (await jj.new({ message })).changeId;
+    }
+    expect(await jj.revset.evaluate('last(1)')).toEqual([newest]);
+  });
+});
+
 describe('detectCapabilities() in a Web Worker', () => {
   test('is not reported as node', () => {
     class WorkerGlobalScope {}
