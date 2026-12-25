@@ -228,6 +228,19 @@
   took the edit back. An edit in the second parent of a merge reaches the merge too,
   also from `snapshot()` and `edit()`
   ([#93](https://github.com/johnhenry/isomorphic-jj/issues/93)).
+- No command gives a change a file and a directory with the same name. When one change
+  makes a file or a link out of a directory that another change works in, or the other
+  way round, each change keeps its own, and a conflict of type `path` has the other side.
+  `rebase()` and `squash()` could leave a change with both, and 1.15.0 reported success
+  for it. Such a repository opens now: the directory is kept, the file is in a conflict,
+  and a warning says so
+  ([#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).
+- `edit()`, `new()`, `abandon()`, `undo()`, `redo()`, `restore()` and
+  `operations.restore()` can replace a directory by a file and a file by a directory.
+  They threw `EISDIR` or `ENOTDIR`, some of them halfway. `undo()` also brings back files
+  that nothing tracked. `status()` works after a directory was replaced by a file
+  ([#88](https://github.com/johnhenry/isomorphic-jj/issues/88),
+  [#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).
 - `duplicate()` of a change that has its files only in its Git commit, as older versions
   imported them, gave the copy the files of the parent. `describe()` of the working copy
   by its change ID records deleted files, and one that throws `SNAPSHOT_FILE_FAILED` no

@@ -346,6 +346,50 @@ export class FileContents {
   }
 
   /**
+   * The files that have to go before a file can be written: those in a directory with its
+   * name, or a file or link with the name of a directory that it is in.
+   *
+   * @param {string} filePath - Path relative to the repository
+   * @param {Set<string>} [directories] - Those found, to look at each one only once
+   * @returns {Promise<string[]>}
+   */
+  async inTheWay(filePath, directories = new Set()) {
+    for (let end = filePath.indexOf('/'); end > 0; end = filePath.indexOf('/', end + 1)) {
+      const parent = filePath.slice(0, end);
+      if (directories.has(parent)) continue;
+      const stats = await this.lstat(path.join(this.dir, parent));
+      if (!stats) return [];
+      if (!stats.isDirectory()) return [parent];
+      directories.add(parent);
+    }
+    const listFiles = async (/** @type {string} */ name) => {
+      const stats = await this.lstat(path.join(this.dir, name));
+      if (!stats?.isDirectory()) return [name];
+      /** @type {string[]} */
+      const found = [];
+      for (const child of await this.fs.promises.readdir(path.join(this.dir, name))) {
+        found.push(...(await listFiles(`${name}/${child}`)));
+      }
+      return found;
+    };
+    const stats = await this.lstat(path.join(this.dir, filePath));
+    return stats?.isDirectory() ? await listFiles(filePath) : [];
+  }
+
+  /**
+   * @param {string} fullPath - A directory. It stays when there is a file in it
+   * @returns {Promise<void>}
+   */
+  async removeEmptyDirectory(fullPath) {
+    const { promises } = this.fs;
+    for (const name of await promises.readdir(fullPath)) {
+      const child = path.join(fullPath, name);
+      if ((await this.lstat(child))?.isDirectory()) await this.removeEmptyDirectory(child);
+    }
+    await promises.rmdir(fullPath);
+  }
+
+  /**
    * @param {string} filePath - Path relative to the repository
    * @returns {Promise<string[]>} The path itself and, when it is a symbolic link,
    *   what that leads to inside the repository
@@ -378,7 +422,11 @@ export class FileContents {
     const data = isInlineText(entry) || target !== null ? entry : await this.bytes(entry);
     await mkdirp(this.fs, path.dirname(fullPath));
 
-    const there = await this.lstat(fullPath);
+    let there = await this.lstat(fullPath);
+    if (there?.isDirectory()) {
+      await this.removeEmptyDirectory(fullPath);
+      there = null;
+    }
     const isLink = Boolean(there?.isSymbolicLink?.());
     if (target !== null) {
       if (there) await promises.unlink(fullPath);
