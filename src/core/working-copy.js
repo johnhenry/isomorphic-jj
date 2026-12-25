@@ -5,6 +5,7 @@
  */
 
 import { JJError } from '../utils/errors.js';
+import { lstat } from '../utils/lstat.js';
 import { isWorkingCopyPath, validateChangeId, validatePath } from '../utils/validation.js';
 
 /** Size of a tracked file that no snapshot has seen: snapshot() reports it as added. */
@@ -259,7 +260,7 @@ export class WorkingCopy {
       const fullPath = `${this.dir}/${path}`;
 
       try {
-        const stats = await this.fs.promises.stat(fullPath);
+        const stats = await lstat(this.fs, fullPath);
 
         // Fast path: check mtime and size. Compare by VALUE (see mtimeMs
         // above) — comparing the raw stat()/stored values with !== is
@@ -268,7 +269,7 @@ export class WorkingCopy {
           modified.push(path);
         }
       } catch (error) {
-        if (error.code === 'ENOENT') {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
           // File was deleted
           modified.push(path);
         } else {
@@ -291,6 +292,10 @@ export class WorkingCopy {
    * only returns files already tracked in state), this discovers files created
    * out-of-band (editors, shell, git checkout). The .git and .jj metadata dirs
    * and node_modules are always excluded.
+   *
+   * A symbolic link is a file here, wherever it leads, as in Git. Following one to
+   * a directory would take in files that are not part of the repository, or never
+   * end.
    *
    * @param {object} [opts]
    * @param {string[]} [opts.exclude] - Additional top-level directory/file names to skip
@@ -319,7 +324,7 @@ export class WorkingCopy {
         const rel = prefix ? `${prefix}/${name}` : name;
         let stats;
         try {
-          stats = await this.fs.promises.stat(full);
+          stats = await lstat(this.fs, full);
         } catch {
           // Some in-memory filesystems don't materialize directory entries;
           // treat an unstattable name as a possible directory and recurse.
@@ -328,7 +333,7 @@ export class WorkingCopy {
         }
         if (stats.isDirectory()) {
           await recurse(full, rel);
-        } else if (stats.isFile()) {
+        } else if (stats.isFile() || stats.isSymbolicLink?.()) {
           results.push(rel);
         }
       }
@@ -376,7 +381,7 @@ export class WorkingCopy {
 
       let stats;
       try {
-        stats = await this.fs.promises.stat(`${this.dir}/${rel}`);
+        stats = await lstat(this.fs, `${this.dir}/${rel}`);
       } catch {
         continue;
       }

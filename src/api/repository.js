@@ -31,6 +31,7 @@ import { JJError } from '../utils/errors.js';
 import { validatePath, isWorkingCopyPath } from '../utils/validation.js';
 import { generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
+import { lstat } from '../utils/lstat.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
 // Files under .jj/ whose previous content every operation records, so undo()
@@ -183,15 +184,11 @@ export async function createJJ(options) {
     return { changeSnapshot, createdChanges, stateBefore };
   };
 
-  /** Set while the steps of an operation run that is recorded already. */
-  let isPartOfOperation = false;
-
   // Every operation records what it changed here, in one place, instead of
   // each method remembering to: a method that forgot used to make undo()
   // report success and revert nothing (issue #71).
   const appendOperation = oplog.recordOperation.bind(oplog);
   oplog.recordOperation = async (/** @type {any} */ operation) => {
-    if (isPartOfOperation) return operation;
     await baseGraph.updateVersion();
     const { changeSnapshot, createdChanges, stateBefore } = await describeStateChange();
     return appendOperation({
@@ -341,8 +338,21 @@ export async function createJJ(options) {
     /** @type {Map<string, any>} */
     const inodes = new Map();
     let inlineSize = 0;
-    for (const filePath of new Set([...trackedFiles, ...Object.keys(alsoFiles)])) {
+    const linkAbove = contents.linkFinder();
+    /** @type {string[]} */
+    const links = [];
+    const names = new Set([...trackedFiles, ...Object.keys(alsoFiles)]);
+    for (const filePath of names) {
       if (!isWorkingCopyPath(filePath)) continue;
+      const link = await linkAbove(filePath);
+      if (link) {
+        // The link took the place of a directory, or 1.15.0 followed it.
+        if (trackedFiles.includes(filePath) && !names.has(link)) {
+          names.add(link); // visited later in this loop
+          links.push(link);
+        }
+        continue;
+      }
       const captured = await contents.capture(filePath, {
         like: entryOf(earlier, filePath),
         inline: inlineSize < MAX_INLINE_TOTAL,
@@ -362,6 +372,7 @@ export async function createJJ(options) {
       if (isInlineText(entry)) inlineSize += entry.length;
       if (stats) executables.set(filePath, (stats.mode & 0o111) !== 0 && !linkTarget(entry));
     }
+    await workingCopy.expectFiles(links);
     await workingCopy.rememberExecutables(executables);
     return fileSnapshot;
   };
@@ -390,7 +401,9 @@ export async function createJJ(options) {
    *   - `unreadable`: the file cannot be read now, so it could not be brought back;
    *   - `unknown`: it could not be read when the snapshot was made;
    *   - `untracked`: nothing has recorded the file that is in the way;
-   *   - `outside`: it is behind a linked directory, so not in this repository.
+   *   - `outside`: it is behind a linked directory, so not in this repository;
+   *   - `link`: the snapshot comes from a version that left out links or recorded
+   *     what they lead to, so it does not say that the link was not there.
    *
    * @param {Record<string, string>} snapshot - path -> entry, from checkPaths()
    * @param {boolean} legacy - The snapshot was made by 1.15.0 or earlier
@@ -407,19 +420,7 @@ export async function createJJ(options) {
     /** @type {Array<{ path: string, reason: string }>} */
     const kept = [];
 
-    /** @type {Map<string, boolean>} */
-    const linked = new Map([
-      ['.', false],
-      ['/', false],
-    ]);
-    const isOutside = async (/** @type {string} */ filePath) => {
-      const parent = path.dirname(filePath);
-      if (!linked.has(parent)) {
-        const stats = await contents.lstat(path.join(dir, parent));
-        linked.set(parent, Boolean(stats?.isSymbolicLink?.()) || (await isOutside(parent)));
-      }
-      return /** @type {boolean} */ (linked.get(parent));
-    };
+    const linkAbove = contents.linkFinder();
 
     // The older versions stopped at 1 MB per file and 10 MB in total.
     const legacySize = legacy
@@ -430,11 +431,12 @@ export async function createJJ(options) {
     const trackedNames = new Set([...tracked].map(fold));
     for (const filePath of tracked) {
       if (entryOf(snapshot, filePath) !== undefined) continue;
-      const captured = await contents.capture(filePath);
+      const captured = (await linkAbove(filePath)) ? null : await contents.capture(filePath);
       const size = captured?.stats?.size;
       if (!captured) deletes.push(filePath);
-      else if (await isOutside(filePath)) kept.push({ path: filePath, reason: 'outside' });
-      else if (captured.error) kept.push({ path: filePath, reason: 'unreadable' });
+      else if (legacy && linkTarget(captured.entry) !== null) {
+        kept.push({ path: filePath, reason: 'link' });
+      } else if (captured.error) kept.push({ path: filePath, reason: 'unreadable' });
       else if (
         legacy &&
         (leftOut.has(filePath) || size > 1024 * 1024 || legacySize + size > 10 * 1024 * 1024)
@@ -444,12 +446,19 @@ export async function createJJ(options) {
     }
 
     for (const [filePath, entry] of Object.entries(snapshot)) {
-      const captured = await contents.capture(filePath, { like: entry });
+      const link = await linkAbove(filePath);
+      // A link that the snapshot does not have makes room for the directory.
+      if (link && (legacy || !tracked.has(link) || entryOf(snapshot, link) !== undefined)) {
+        kept.push({ path: filePath, reason: 'outside' });
+        continue;
+      }
+      const captured = link ? null : await contents.capture(filePath, { like: entry });
       if (captured?.entry === entry && !captured.error) continue;
       if (isUnreadable(entry)) {
         if (!captured?.error) kept.push({ path: filePath, reason: 'unknown' });
-      } else if (await isOutside(filePath)) kept.push({ path: filePath, reason: 'outside' });
-      else if (captured?.error) kept.push({ path: filePath, reason: 'unreadable' });
+      } else if (legacy && captured && linkTarget(captured.entry) !== null) {
+        kept.push({ path: filePath, reason: 'link' });
+      } else if (captured?.error) kept.push({ path: filePath, reason: 'unreadable' });
       else if (legacy && entry.includes('\ufffd')) {
         // What those versions made of a byte that is not UTF-8.
         const fullPath = path.join(dir, filePath);
@@ -496,13 +505,14 @@ export async function createJJ(options) {
 
     const write = async (/** @type {string} */ filePath) => {
       // Again, because a link may have been written just before.
-      if (await contents.isBehindLink(filePath)) {
+      if (await contents.linkAbove(filePath)) {
         kept.push({ path: filePath, reason: 'outside' });
         return;
       }
       const fullPath = path.join(dir, filePath);
       const isNew = !(await contents.lstat(fullPath));
       await contents.write(fullPath, snapshot[filePath]);
+      if (linkTarget(snapshot[filePath]) !== null) return;
       if (isNew && workingCopy.wasExecutable(filePath) && fs.promises.chmod) {
         const { mode } = await fs.promises.stat(fullPath);
         await fs.promises.chmod(fullPath, mode | ((mode & 0o444) >> 2));
@@ -528,6 +538,11 @@ export async function createJJ(options) {
 
     for (const filePath of writes) {
       if (blocked.includes(filePath)) continue;
+      const link = await contents.linkAbove(filePath);
+      if (link && deletes.includes(link)) {
+        blocked.push(filePath);
+        continue;
+      }
       try {
         await write(filePath);
       } catch (error) {
@@ -537,16 +552,21 @@ export async function createJJ(options) {
     }
     for (const filePath of deletes) {
       if (kept.some((file) => file.path === filePath)) continue;
-      if (await contents.isBehindLink(filePath)) continue;
       try {
-        await fs.promises.unlink(path.join(dir, filePath));
+        if (!(await contents.linkAbove(filePath))) {
+          await fs.promises.unlink(path.join(dir, filePath));
+        }
       } catch (error) {
         // Already gone / inaccessible — fine, we just want it absent.
       }
       await workingCopy.untrackFile(filePath);
     }
     for (const filePath of blocked) {
-      await fs.promises.rmdir?.(path.join(dir, filePath)).catch(() => {});
+      await contents.removeEmptyDirectories(path.join(dir, filePath));
+      if ((await contents.lstat(path.join(dir, filePath)))?.isDirectory()) {
+        kept.push({ path: filePath, reason: 'untracked' }); // files that nothing else holds
+        continue;
+      }
       await write(filePath);
     }
 
@@ -554,8 +574,8 @@ export async function createJJ(options) {
     for (const filePath of Object.keys(snapshot)) {
       if (outside.has(filePath)) continue;
       const fullPath = path.join(dir, filePath);
-      const stats = await fs.promises.stat(fullPath).catch(() => contents.lstat(fullPath));
-      if (!stats) continue; // kept
+      const stats = await contents.lstat(fullPath);
+      if (!stats || stats.isDirectory()) continue; // kept
       await workingCopy.trackFile(filePath, {
         mtime: stats.mtime,
         size: stats.size,
@@ -563,6 +583,25 @@ export async function createJJ(options) {
       });
     }
     return kept.map((file) => file.path);
+  };
+
+  /**
+   * Throw for a path that a symbolic link takes out of the repository.
+   *
+   * @param {string} filePath - From the caller of an API method
+   * @param {boolean} [follow] - Also look at where the file itself leads to
+   * @returns {Promise<string[]>} The files that writing to the path changes
+   */
+  const resolveInRepository = async (filePath, follow = false) => {
+    const name = path.join(withoutLeadingSlash(filePath));
+    const paths = follow
+      ? await contents.followLinks(name)
+      : (await contents.linkAbove(name)) === null && [name];
+    if (paths) return paths;
+    throw new JJError('INVALID_PATH', `A symbolic link leads out of the repository: ${filePath}`, {
+      path: filePath,
+      suggestion: 'Use the path of the file itself, or replace the link',
+    });
   };
 
   /**
@@ -1451,7 +1490,7 @@ export async function createJJ(options) {
    * @returns {Promise<string>} The entry of the written file, see FileContents
    */
   async function writeResolution(filePath, content) {
-    if (!isWorkingCopyPath(filePath) || (await contents.isBehindLink(filePath))) {
+    if (!isWorkingCopyPath(filePath) || (await contents.linkAbove(filePath))) {
       throw new JJError('INVALID_PATH', `Not a file of the working copy: ${filePath}`, {
         path: filePath,
       });
@@ -1647,7 +1686,8 @@ export async function createJJ(options) {
       // of which op you targeted — the change kept its post-edit content
       // forever. Mirrors the "snapshot before, record after" pattern every
       // other mutator in this file uses (see describe(), moveChange()).
-      const written = await contents.followLinks(withoutLeadingSlash(args.path));
+      const isInRepository = isWorkingCopyPath(withoutLeadingSlash(args.path));
+      const written = isInRepository ? await resolveInRepository(args.path, true) : [args.path];
       const fileSnapshotBefore = await snapshotFilesystem({
         also: Object.fromEntries(written.map((name) => [name, ''])),
       });
@@ -1663,7 +1703,7 @@ export async function createJJ(options) {
       }
 
       // Recorded first: what the file holds now may be nowhere else.
-      if (!(await contents.lstat(fullPath))?.isDirectory()) {
+      if (!(await contents.lstat(`${dir}/${written.at(-1)}`))?.isDirectory()) {
         await workingCopy.expectFiles(written);
         await oplog.recordOperation({
           timestamp: new Date().toISOString(),
@@ -1683,10 +1723,11 @@ export async function createJJ(options) {
 
       // Track the file in working copy
       const stats = await fs.promises.stat(fullPath);
+      const tracked = await contents.lstat(fullPath);
       await workingCopy.trackFile(args.path, {
-        mtime: stats.mtime,
-        size: stats.size,
-        mode: stats.mode,
+        mtime: tracked.mtime,
+        size: tracked.size,
+        mode: tracked.mode,
       });
 
       // Return useful information about the written file
@@ -1947,6 +1988,7 @@ export async function createJJ(options) {
       }
 
       const fullPath = path.join(dir, args.path);
+      await resolveInRepository(args.path, true);
 
       // Ensure directory exists
       const pathParts = args.path.split('/');
@@ -1966,7 +2008,7 @@ export async function createJJ(options) {
       stream.on('finish', async () => {
         try {
           await workingCopy.load();
-          const stats = await fs.promises.stat(fullPath);
+          const stats = await contents.lstat(fullPath);
           await workingCopy.trackFile(args.path, {
             mtime: stats.mtime,
             size: stats.size,
@@ -2056,10 +2098,11 @@ export async function createJJ(options) {
       const fromPath = `${dir}/${args.from}`;
       const toPath = `${dir}/${args.to}`;
 
+      await resolveInRepository(args.from);
+      await resolveInRepository(args.to);
+
       // Check if source file exists
-      try {
-        await fs.promises.stat(fromPath);
-      } catch (error) {
+      if (!(await contents.lstat(fromPath))) {
         throw new JJError('FILE_NOT_FOUND', `Source file not found: ${args.from}`, {
           path: args.from,
           suggestion: 'Check that the source file exists',
@@ -2114,7 +2157,7 @@ export async function createJJ(options) {
       // Update working copy tracking
       await workingCopy.load();
       await workingCopy.untrackFile(args.from);
-      const stats = await fs.promises.stat(toPath);
+      const stats = await contents.lstat(toPath);
       await workingCopy.trackFile(args.to, {
         mtime: stats.mtime,
         size: stats.size,
@@ -2423,8 +2466,10 @@ export async function createJJ(options) {
       validatePath(args.path);
       const fullPath = `${dir}/${args.path}`;
 
+      await resolveInRepository(args.path);
+
       // Get file stats before removing
-      const stats = await fs.promises.stat(fullPath);
+      const stats = await lstat(fs, fullPath);
 
       const fileSnapshotBefore = await snapshotFilesystem({
         also: { [withoutLeadingSlash(args.path)]: '' },
@@ -7061,7 +7106,7 @@ export async function createJJ(options) {
         // write()/syncWorkingCopyFiles already do this for every OTHER
         // direct-to-disk write in this file; this was a gap.
         {
-          const resolvedStats = await fs.promises.stat(path.join(dir, conflict.path));
+          const resolvedStats = await lstat(fs, path.join(dir, conflict.path));
           await workingCopy.trackFile(conflict.path, {
             mtime: resolvedStats.mtime,
             size: resolvedStats.size,
@@ -7166,7 +7211,7 @@ export async function createJJ(options) {
             await writeResolution(conflict.path, resolvedContent);
             // Keep the working-copy tracker in sync — see resolve()'s
             // matching comment (issue #48).
-            const resolvedStats = await fs.promises.stat(resolvedPath);
+            const resolvedStats = await lstat(fs, resolvedPath);
             await workingCopy.trackFile(conflict.path, {
               mtime: resolvedStats.mtime,
               size: resolvedStats.size,
@@ -7538,6 +7583,7 @@ export async function createJJ(options) {
         // Convert string mode to number if needed
         const mode = typeof args.mode === 'string' ? parseInt(args.mode, 8) : args.mode;
 
+        await resolveInRepository(args.path, true);
         await fs.promises.chmod(fullPath, mode);
 
         // Get updated file stats
@@ -7645,10 +7691,11 @@ export async function createJJ(options) {
             const { files } = checkPaths(change.fileSnapshot);
             for (const [filePath, content] of Object.entries(files)) {
               try {
-                if (await contents.isBehindLink(filePath, args.path)) continue;
+                if (await contents.linkAbove(filePath, args.path)) continue;
                 const fullPath = path.join(args.path, filePath);
                 await contents.write(fullPath, content);
-                if (workingCopy.wasExecutable(filePath) && fs.promises.chmod) {
+                const isLink = linkTarget(content) !== null;
+                if (!isLink && workingCopy.wasExecutable(filePath) && fs.promises.chmod) {
                   await fs.promises.chmod(fullPath, 0o755);
                 }
               } catch (error) {
@@ -9577,20 +9624,16 @@ export async function createJJ(options) {
         (/** @type {string} */ name) => entryOf(fromChange.fileSnapshot, name) !== undefined
       );
 
-      // The writes are part of this operation, not operations of their own:
-      // one undo() has to revert all of them.
-      const restoreEntry = async (/** @type {string} */ filePath, /** @type {string} */ entry) => {
-        if (linkTarget(entry) === null) {
-          await jj.write({ path: filePath, data: await contents.value(entry) });
-          return;
-        }
-        if (!isWorkingCopyPath(filePath) || (await contents.isBehindLink(filePath))) {
+      for (const filePath of restoredPaths) {
+        if (!isWorkingCopyPath(withoutLeadingSlash(filePath))) {
           throw new JJError('INVALID_PATH', `Not a file of the working copy: ${filePath}`, {
             path: filePath,
           });
         }
-        await contents.write(path.join(dir, filePath), entry);
-      };
+        await resolveInRepository(filePath);
+        await contents.bytes(fromChange.fileSnapshot[filePath]); // throws when it is not held
+      }
+
       const fileSnapshot = await snapshotFilesystem({
         also: Object.fromEntries(
           restoredPaths.map((/** @type {string} */ name) => [withoutLeadingSlash(name), ''])
@@ -9610,13 +9653,12 @@ export async function createJJ(options) {
         },
       });
 
-      isPartOfOperation = true;
-      try {
-        for (const filePath of restoredPaths) {
-          await restoreEntry(filePath, fromChange.fileSnapshot[filePath]);
-        }
-      } finally {
-        isPartOfOperation = false;
+      for (const filePath of restoredPaths) {
+        // Not through a link that has the name now, but in its place.
+        const fullPath = path.join(dir, filePath);
+        await contents.write(fullPath, fromChange.fileSnapshot[filePath]);
+        const { mtime, size, mode } = await contents.lstat(fullPath);
+        await workingCopy.trackFile(withoutLeadingSlash(filePath), { mtime, size, mode });
       }
 
       return {

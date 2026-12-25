@@ -51,6 +51,19 @@
   such a file, the snapshot prints a warning and `status()` lists it in
   `notRecorded`
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- A symbolic link is recorded and committed as a link, as Git does, also when it
+  leads to a directory or to nothing. Links to directories were followed, and the
+  files behind them recorded and committed as files of the repository. In a
+  repository where that happened, the next snapshot of the working copy records the
+  link instead. Earlier changes and commits keep the files: look for them with
+  `git log --all -- <link>/`, and for links that lead out of the repository also in
+  what you have pushed.
+- `write()`, `writeStream()`, `moveFile()`, `remove()`, `restore()` and
+  `file.chmod()` throw `INVALID_PATH` for a path behind a linked directory, and
+  `write()`, `writeStream()` and `file.chmod()` also for a link that leads out of
+  the repository. `edit()`, `undo()`, `redo()` and `merge()` do not write or delete
+  there. `write()` to a link to a file in the repository still changes that file,
+  and `restore()` replaces the link itself.
 - `moveFile()`, `remove()`, `conflicts.resolveAll()` and
   `conflicts.markResolved()` record an operation, so `undo()` reverts them and not
   the operation before. `restore()` records one operation and not one per file

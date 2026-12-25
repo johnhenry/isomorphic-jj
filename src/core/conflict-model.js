@@ -600,6 +600,7 @@ export class ConflictModel {
 
     const dir = path.dirname(fullPath);
     await mkdirp(this.fs, dir);
+    await this._removeLink(fullPath);
 
     if (isBytes(content)) {
       await this.fs.promises.writeFile(fullPath, content);
@@ -613,7 +614,17 @@ export class ConflictModel {
    * @returns {Promise<boolean>}
    */
   async _isInWorkingCopy(filePath) {
-    return isWorkingCopyPath(filePath) && !(await this.contents?.isBehindLink(filePath));
+    return isWorkingCopyPath(filePath) && !(await this.contents?.linkAbove(filePath));
+  }
+
+  /**
+   * Make sure that writing to a path does not change the file a symbolic link leads to.
+   *
+   * @param {string} fullPath
+   */
+  async _removeLink(fullPath) {
+    const stats = await this.contents?.lstat(fullPath);
+    if (stats?.isSymbolicLink?.()) await this.fs.promises.unlink(fullPath);
   }
 
   /**
@@ -633,6 +644,7 @@ export class ConflictModel {
 
     // Write main file
     if (result.content !== null && result.content !== undefined) {
+      await this._removeLink(fullPath);
       if (isBytes(result.content)) {
         await this.fs.promises.writeFile(fullPath, result.content);
       } else {
@@ -643,9 +655,11 @@ export class ConflictModel {
     // Write additional files if driver provided them
     if (result.additionalFiles) {
       for (const [additionalPath, additionalContent] of Object.entries(result.additionalFiles)) {
+        if (!(await this._isInWorkingCopy(additionalPath))) continue;
         const additionalFullPath = path.join(workingCopyDir, additionalPath);
         const additionalDir = path.dirname(additionalFullPath);
         await mkdirp(this.fs, additionalDir);
+        await this._removeLink(additionalFullPath);
 
         if (isBytes(additionalContent)) {
           await this.fs.promises.writeFile(additionalFullPath, additionalContent);

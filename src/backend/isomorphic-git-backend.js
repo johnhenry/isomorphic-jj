@@ -7,6 +7,7 @@
 
 import git from 'isomorphic-git';
 import { JJError } from '../utils/errors.js';
+import { lstat } from '../utils/lstat.js';
 import { JJCheckout } from '../core/jj-checkout.js';
 import { JJTreeState } from '../core/jj-tree-state.js';
 import { JJOperationStore } from '../core/jj-operation-store.js';
@@ -375,6 +376,7 @@ export class IsomorphicGitBackend {
     try {
       // Get all files in the directory
       const files = await this._getAllFiles(this.dir);
+      await this._removeReplaced(files);
 
       // Add each file to the index
       for (const filepath of files) {
@@ -410,6 +412,28 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * Remove index entries that cannot exist next to the files on disk: those below a
+   * path that is a file or a link now, and those that are a directory now.
+   *
+   * @private
+   * @param {string[]} files - Paths on disk
+   */
+  async _removeReplaced(files) {
+    const present = new Set(files);
+    const directories = new Set();
+    const parentsOf = (/** @type {string} */ filepath) => {
+      const parts = filepath.split('/');
+      return parts.slice(1).map((_, index) => parts.slice(0, index + 1).join('/'));
+    };
+    for (const filepath of files) for (const parent of parentsOf(filepath)) directories.add(parent);
+    for (const filepath of await git.listFiles({ fs: this.fs, dir: this.dir })) {
+      if (directories.has(filepath) || parentsOf(filepath).some((parent) => present.has(parent))) {
+        await git.remove({ fs: this.fs, dir: this.dir, filepath });
+      }
+    }
+  }
+
+  /**
    * Get all files in a directory recursively (helper method)
    *
    * @private
@@ -432,8 +456,11 @@ export class IsomorphicGitBackend {
       }
 
       try {
-        const stats = await this.fs.promises.stat(fullPath);
-        if (stats.isDirectory && stats.isDirectory()) {
+        const stats = await lstat(this.fs, fullPath);
+        if (stats.isSymbolicLink?.()) {
+          // Committed as the link it is. Its target may be outside the repository.
+          files.push(relativePath);
+        } else if (stats.isDirectory && stats.isDirectory()) {
           // Recurse into subdirectories
           const subFiles = await this._getAllFiles(fullPath, relativePath);
           files.push(...subFiles);
@@ -787,6 +814,9 @@ export class IsomorphicGitBackend {
     const hasJJ = lines.some((line) => line.trim() === '.jj' || line.trim() === '.jj/');
 
     if (!hasJJ) {
+      // Not through a link. `.jj/.gitignore` keeps Git from seeing .jj as well.
+      const stats = await lstat(this.fs, gitignorePath).catch(() => null);
+      if (stats?.isSymbolicLink?.()) return;
       // Add .jj to .gitignore
       const newContent = content + (content && !content.endsWith('\n') ? '\n' : '') + '.jj/\n';
       await this.fs.promises.writeFile(gitignorePath, newContent);

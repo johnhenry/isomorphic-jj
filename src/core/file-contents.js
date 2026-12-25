@@ -18,6 +18,7 @@
 import * as path from '../utils/posix-path.js';
 import { JJError } from '../utils/errors.js';
 import { bytesToHex, utf8Encode } from '../utils/bytes.js';
+import { lstat } from '../utils/lstat.js';
 import { mkdirp } from '../utils/mkdirp.js';
 import { isWorkingCopyPath } from '../utils/validation.js';
 
@@ -128,9 +129,8 @@ export class FileContents {
    * @returns {Promise<any>} stat() of the path itself, null when there is nothing
    */
   async lstat(fullPath) {
-    const { promises } = this.fs;
     try {
-      return await (promises.lstat ? promises.lstat(fullPath) : promises.stat(fullPath));
+      return await lstat(this.fs, fullPath);
     } catch (error) {
       if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
       throw error;
@@ -326,33 +326,74 @@ export class FileContents {
   }
 
   /**
-   * @param {string} filePath - Path relative to the repository
+   * Look for a linked directory above files. What is behind one is not part of the
+   * repository, only the link is.
+   *
    * @param {string} [dir] - Checked out here instead
-   * @returns {Promise<boolean>} True when it is behind a linked directory
+   * @returns {(filePath: string) => Promise<string|null>} The first link on the way
+   *   to a file. It remembers what it saw, so ask for a new one after a change
    */
-  async isBehindLink(filePath, dir = this.dir) {
-    for (let at = path.dirname(filePath); at !== '.' && at !== '/'; at = path.dirname(at)) {
-      if ((await this.lstat(path.join(dir, at)))?.isSymbolicLink?.()) return true;
-    }
-    return false;
+  linkFinder(dir = this.dir) {
+    /** @type {Map<string, string|null>} */
+    const seen = new Map([
+      ['.', null],
+      ['/', null],
+    ]);
+    /** @type {(filePath: string) => Promise<string|null>} */
+    const find = async (filePath) => {
+      const parent = path.dirname(filePath);
+      const known = seen.get(parent);
+      if (known !== undefined) return known;
+      let link = await find(parent);
+      if (!link && (await this.lstat(path.join(dir, parent)))?.isSymbolicLink?.()) link = parent;
+      seen.set(parent, link);
+      return link;
+    };
+    return find;
   }
 
   /**
    * @param {string} filePath - Path relative to the repository
-   * @returns {Promise<string[]>} The path itself and, when it is a symbolic link,
-   *   what that leads to inside the repository
+   * @param {string} [dir] - Checked out here instead
+   * @returns {Promise<string|null>} See linkFinder()
+   */
+  async linkAbove(filePath, dir) {
+    return this.linkFinder(dir)(filePath);
+  }
+
+  /**
+   * @param {string} filePath - Path relative to the repository
+   * @returns {Promise<string[]|null>} The path itself and, when it is a symbolic
+   *   link, what that leads to. null when a link on the way leads elsewhere, or to a
+   *   place outside the repository
    */
   async followLinks(filePath) {
-    const paths = [filePath];
-    for (let at = filePath; paths.length < 40; paths.push(at)) {
-      const stats = await this.lstat(path.join(this.dir, at)).catch(() => null);
-      if (!stats?.isSymbolicLink?.()) break;
-      const target = await this.fs.promises.readlink(path.join(this.dir, at));
-      if (target.startsWith('/')) break;
-      at = path.join(path.dirname(at), target);
-      if (!isWorkingCopyPath(at) || paths.includes(at)) break;
+    /** @type {string[]} */
+    const paths = [];
+    for (let at = filePath; ;) {
+      if (!isWorkingCopyPath(at) || paths.includes(at) || (await this.linkAbove(at))) return null;
+      paths.push(at);
+      const fullPath = path.join(this.dir, at);
+      if (!(await this.lstat(fullPath))?.isSymbolicLink?.()) return paths;
+      const target = (await this.fs.promises.readlink(fullPath)).replaceAll('\\', '/');
+      if (target.startsWith(`${this.dir}/`)) at = path.join(target.slice(this.dir.length + 1));
+      else if (target.startsWith('/')) return null;
+      else at = path.join(path.dirname(at), target);
     }
-    return paths;
+  }
+
+  /**
+   * Remove a directory that holds nothing but directories.
+   *
+   * @param {string} fullPath
+   */
+  async removeEmptyDirectories(fullPath) {
+    const { promises } = this.fs;
+    if (!(await this.lstat(fullPath))?.isDirectory()) return;
+    for (const name of await promises.readdir(fullPath)) {
+      await this.removeEmptyDirectories(`${fullPath}/${name}`);
+    }
+    await promises.rmdir?.(fullPath).catch(() => {});
   }
 
   /**
@@ -374,7 +415,11 @@ export class FileContents {
     const isLink = Boolean(there?.isSymbolicLink?.());
     if (target !== null) {
       if (there) await promises.unlink(fullPath);
-      await promises.symlink(target, fullPath);
+      await promises.symlink(target, fullPath).catch(async (/** @type {any} */ error) => {
+        // Windows: a junction needs no special right, and is what this one may be.
+        if (error.code !== 'EPERM' || !/^[a-z]:|^\\\\/i.test(target)) throw error;
+        await promises.symlink(target, fullPath, 'junction');
+      });
       return;
     }
 
