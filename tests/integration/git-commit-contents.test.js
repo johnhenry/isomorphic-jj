@@ -397,6 +397,39 @@ describe('issue #82 — .gitignore, sparse patterns, the index', () => {
     expect((await status()).map(([name]) => name)).toEqual(['forced.env', 'staged-only.txt']);
   });
 
+  it('a copy of a change without recorded files has the files of its commit', async () => {
+    await put('a.txt', 'a');
+    await jj.describe({ message: 'one' });
+    const one = current();
+    await jj.new();
+    await put('b.txt', 'b');
+    await jj.describe({ message: 'two' });
+    // As in a repository of an older version.
+    delete (await change(one)).fileSnapshot;
+    delete (await change(one)).executables;
+    (await change(one)).parents = [current()];
+    (await change(current())).parents = [];
+    const { changeIds } = await jj.duplicate({ changeId: one });
+    expect(Object.keys(await treeOf((await change(changeIds[0])).commitId))).toEqual(['a.txt']);
+  });
+
+  it('describe() of the working copy by its ID records a deleted file, and fails clean', async () => {
+    await put('a.txt', 'a');
+    await put('b.txt', 'b');
+    await jj.describe({ message: 'one' });
+    await fs.promises.rm(at('b.txt'));
+    await jj.describe({ changeId: current(), message: 'without b' });
+    expect(await names(current())).toEqual(['a.txt']);
+
+    const manual = await createJJ({ fs, dir, git, http: httpClient, autoSnapshot: false });
+    await fs.promises.rm(at('a.txt'));
+    await expect(manual.describe({ message: 'fails' })).rejects.toMatchObject({
+      code: 'SNAPSHOT_FILE_FAILED',
+    });
+    const id = manual.workingCopy.getCurrentChangeId();
+    expect((await manual.graph.getChange(id)).description).toBe('without b');
+  });
+
   it('makes a missing index again', async () => {
     await put('a.txt', 'a');
     await put('dir/b.txt', 'b');

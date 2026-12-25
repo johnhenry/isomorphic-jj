@@ -162,6 +162,11 @@
   `mismatched`; `describe({ changeId })` of the oldest one makes it and the later
   ones again. That does not remove anything from a remote
   ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- `duplicate()` of a change that has its files only in its Git commit, as older versions
+  imported them, gave the copy the files of the parent. `describe()` of the working copy
+  by its change ID records deleted files, and one that throws `SNAPSHOT_FILE_FAILED` no
+  longer changes the description
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
 - Types: Node's `fs` is accepted as the `fs` option
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
 - `simplifyParents()` removed every parent of a change with more than one. It
