@@ -7,6 +7,9 @@
 import { JJError } from '../utils/errors.js';
 import { validateChangeId, validatePath } from '../utils/validation.js';
 
+/** Size of a tracked file that no snapshot has seen: snapshot() reports it as added. */
+export const NOT_RECORDED = -1;
+
 /**
  * Normalize an mtime value to a millisecond epoch number so two stat()
  * results (or a stat() result and a stored value) can be compared by VALUE
@@ -197,6 +200,33 @@ export class WorkingCopy {
   }
 
   /**
+   * Remember which files are executable, also after they are untracked, so that
+   * bringing one back can make it executable again.
+   *
+   * @param {Map<string, boolean>} seen - path -> executable; other paths keep
+   *   what is known about them
+   */
+  async rememberExecutables(seen) {
+    const before = this.state.executables || [];
+    const now = new Set(before);
+    for (const [path, executable] of seen) {
+      if (executable) now.add(path);
+      else now.delete(path);
+    }
+    if (now.size === before.length && before.every((/** @type {string} */ p) => now.has(p))) return;
+    this.state.executables = [...now];
+    await this.save();
+  }
+
+  /**
+   * @param {string} path
+   * @returns {boolean}
+   */
+  wasExecutable(path) {
+    return (this.state.executables || []).includes(path);
+  }
+
+  /**
    * Get list of modified files
    *
    * Uses mtime + size comparison for fast detection.
@@ -339,7 +369,7 @@ export class WorkingCopy {
       // mtimeMs above and issue #41).
       const next = { mtime: mtimeMs(stats.mtime), size: stats.size, mode: stats.mode };
 
-      if (!prev) {
+      if (!prev || prev.size === NOT_RECORDED) {
         this.state.fileStates[rel] = next;
         added.push(rel);
       } else if (mtimeMs(stats.mtime) !== mtimeMs(prev.mtime) || prev.size !== stats.size) {

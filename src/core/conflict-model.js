@@ -14,6 +14,7 @@ import * as path from '../utils/posix-path.js';
 import { JJError } from '../utils/errors.js';
 import { isBytes } from '../utils/bytes.js';
 import { generateId } from '../utils/id-generation.js';
+import { isInlineText } from './file-contents.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
 /**
@@ -35,12 +36,15 @@ export class ConflictModel {
    * @param {any} storage
    * @param {any} fs
    * @param {any} [mergeDriverRegistry]
+   * @param {import('./file-contents.js').FileContents|null} [contents] - Needed for
+   *   snapshot entries that are not plain text
    */
-  constructor(storage, fs, mergeDriverRegistry = null) {
+  constructor(storage, fs, mergeDriverRegistry = null, contents = null) {
     this.storage = storage;
     this.fs = fs;
     /** @type {any} */
     this.mergeDriverRegistry = mergeDriverRegistry; // v0.5: merge drivers
+    this.contents = contents;
     this.conflicts = new Map(); // conflictId -> Conflict
     this.fileConflicts = new Map(); // path -> conflictId
   }
@@ -514,6 +518,27 @@ export class ConflictModel {
       return null; // No registry available
     }
 
+    // Drivers get the content itself, not a reference to it. Load it only for
+    // a file that has a driver: it can be large.
+    const registry = this.mergeDriverRegistry;
+    const isReference = (/** @type {any} */ side) =>
+      typeof side === 'string' && !isInlineText(side);
+    if (this.contents && Object.values(content).some(isReference)) {
+      const drivers = [true, false].map((isBinary) =>
+        registry.findDriver(path, customDrivers, isBinary)
+      );
+      if (drivers.every((driver) => driver === registry.defaultDriver)) return null;
+      const values = new Map();
+      for (const side of Object.values(content).filter(isReference)) {
+        if (!values.has(side)) values.set(side, await this.contents.value(side));
+      }
+      content = /** @type {any} */ (
+        Object.fromEntries(
+          Object.entries(content).map(([name, side]) => [name, values.get(side) ?? side])
+        )
+      );
+    }
+
     // Check if file is binary
     const isBinary = this.mergeDriverRegistry.isBinaryFile(
       path,
@@ -556,6 +581,11 @@ export class ConflictModel {
 
     if (content === undefined) {
       await this.fs.promises.unlink(fullPath).catch(() => {});
+      return;
+    }
+
+    if (this.contents && typeof content === 'string') {
+      await this.contents.write(fullPath, content);
       return;
     }
 

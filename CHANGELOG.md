@@ -4,6 +4,19 @@
 
 ### Changed
 
+- The working copy's large and binary files are copied to
+  `.jj/repo/store/files/` when an operation is recorded, one copy per distinct
+  content. In `change.fileSnapshot` and in conflict sides, such a file is a
+  reference that starts with a NUL character; `read({ path, changeId })` returns
+  its content. Do not open a repository with 1.15.0 or earlier after this version
+  has written to it: those versions write the reference into the file
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- `undo()`, `redo()` and `operations.restore()` throw `CANNOT_UNDO`, list the
+  `files`, and change nothing when the content to put back is not there: an
+  operation recorded by 1.15.0 or earlier with a file over 1 MB or a binary file,
+  or a stored copy that is missing or damaged. `edit()` leaves such files alone and
+  returns them as `notRestored`
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - `merge()` throws `INVALID_ARGUMENT` when `dest` names a change other than the
   working copy. It always merged into the working copy and ignored `dest`
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
@@ -30,6 +43,18 @@
 
 ### Fixed
 
+- Data loss: `undo()`, `redo()`, `operations.restore()`, `edit()`, `new()`,
+  `squash()`, `rebase()` and `workspace.add()` deleted or left out every file over
+  1 MB, and every file past 10 MB in total, and rewrote files that are not valid
+  UTF-8 with replacement characters. They now restore the exact bytes, symbolic
+  links and the executable bit, and never change a file whose content is not
+  recorded ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- `merge()`, conflict resolution, `restore()`, `absorb()` and `backout()` had the
+  same problem with large and binary files. `undo()` of a `merge()` reverts the
+  files it changed ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- `read({ path, changeId })` returns an empty file as empty; `absorb()` no longer
+  takes an emptied file for a deleted one
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - `undo()` and `redo()` of bookmark and tag operations, tracking included,
   reported success and changed nothing. The same was true of `metaedit()`,
   `unabandon()`, `split()`, `backout()`, `duplicate()`, `parallelize()`, `sign()`,

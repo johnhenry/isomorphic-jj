@@ -7,6 +7,31 @@
 import { JJError } from '../utils/errors.js';
 import { validateChangeId } from '../utils/validation.js';
 import { randomHex } from '../utils/id-generation.js';
+import { SNAPSHOT_FORMAT } from './file-contents.js';
+
+/**
+ * Mark a change whose file snapshot comes from a version that left files out
+ * of it (see FileContents). The mark goes when the snapshot is taken again.
+ *
+ * @param {Record<string, any>} change
+ * @returns {Record<string, any>} The same change
+ */
+export function markLegacySnapshot(change) {
+  if (Object.keys(change.fileSnapshot || {}).length > 0) change.legacySnapshot = true;
+  return change;
+}
+
+/**
+ * @param {any} data - Content of graph.json; its changes are marked in place
+ * @returns {any} The same data
+ */
+export function upgradeGraphData(data) {
+  if (data.snapshotFormat !== SNAPSHOT_FORMAT) {
+    Object.values(data.changes).forEach(markLegacySnapshot);
+    data.snapshotFormat = SNAPSHOT_FORMAT;
+  }
+  return data;
+}
 
 export class ChangeGraph {
   /**
@@ -27,6 +52,7 @@ export class ChangeGraph {
 
     await this.storage.write('repo/store/graph.json', {
       version: 1,
+      snapshotFormat: SNAPSHOT_FORMAT,
       changes: {},
     });
   }
@@ -53,7 +79,7 @@ export class ChangeGraph {
     this.nodes.clear();
     this.commitIndex.clear();
 
-    for (const [changeId, change] of Object.entries(data.changes)) {
+    for (const [changeId, change] of Object.entries(upgradeGraphData(data).changes)) {
       this.nodes.set(changeId, change);
       this.commitIndex.set(change.commitId, changeId);
     }
@@ -71,6 +97,7 @@ export class ChangeGraph {
 
     await this.storage.write('repo/store/graph.json', {
       version: 1,
+      snapshotFormat: SNAPSHOT_FORMAT,
       changes,
     });
   }
@@ -88,6 +115,11 @@ export class ChangeGraph {
         changeId: change.changeId,
         suggestion: 'Use evolveChange() to update an existing change',
       });
+    }
+
+    // It starts from its parent's files, so what those leave out it does too.
+    if (change.parents?.some((/** @type {string} */ id) => this.nodes.get(id)?.legacySnapshot)) {
+      markLegacySnapshot(change);
     }
 
     this.nodes.set(change.changeId, change);
