@@ -114,6 +114,9 @@
   `mismatched`; `describe({ changeId })` of the oldest one makes it and the later
   ones again. That does not remove anything from a remote
   ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- `describe()`, `commit()` and `new()` carry an edit in a change to the changes above
+  it, as `snapshot()` does. Those kept the old content, so they looked as if they
+  took the edit back ([#93](https://github.com/johnhenry/isomorphic-jj/issues/93)).
 - Types: Node's `fs` is accepted as the `fs` option
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
 - `simplifyParents()` removed every parent of a change with more than one. It

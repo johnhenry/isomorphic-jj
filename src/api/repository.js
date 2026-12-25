@@ -427,6 +427,24 @@ export async function createJJ(options) {
   };
 
   /**
+   * After a command recorded other files in a change: carry the difference to the
+   * changes above it.
+   *
+   * @param {string} changeId
+   * @param {Record<string, any>} changeSnapshot - Has the change as it was before.
+   *   Gets the changes above it as they were
+   * @returns {Promise<void>}
+   */
+  const rebaseChangesAbove = async (changeId, changeSnapshot) => {
+    const before = changeSnapshot[changeId].fileSnapshot || {};
+    const now = (await graph.getChange(changeId)).fileSnapshot || {};
+    const names = Object.keys({ ...before, ...now });
+    if (names.every((name) => entryOf(before, name) === entryOf(now, name))) return;
+    if ((await jj._findDescendants(changeId, null)).length === 0) return;
+    await jj._rebuildDescendants(changeId, null, before, changeSnapshot);
+  };
+
+  /**
    * Work out how to make the tracked files on disk match a snapshot, without
    * changing anything.
    *
@@ -2727,7 +2745,7 @@ export async function createJJ(options) {
       // Snapshot the change record itself from BEFORE this operation mutates
       // it in place, so undo() can restore ChangeGraph content (not just
       // on-disk files/working-copy pointer) — mirrors fileSnapshotBefore above.
-      const changeSnapshotBefore = structuredClone(change);
+      const changeSnapshot = { [targetChangeId]: structuredClone(change) };
 
       // Dispatch change:updating event (preventable)
       await dispatchEventAsync(jj, 'change:updating', {
@@ -2772,6 +2790,7 @@ export async function createJJ(options) {
 
       // Save the updated change (middleware will sync to Git)
       await graph.updateChange(change);
+      await rebaseChangesAbove(targetChangeId, changeSnapshot);
 
       // Record operation with filesystem snapshot from BEFORE operation
       await oplog.recordOperation({
@@ -2786,7 +2805,7 @@ export async function createJJ(options) {
         // Snapshot of the affected ChangeGraph node from BEFORE this
         // operation ran, so undo() can restore in-place content mutations
         // (e.g. the description change below) — not just files/pointers.
-        changeSnapshot: { [targetChangeId]: changeSnapshotBefore },
+        changeSnapshot,
         view: {
           bookmarks: {},
           remoteBookmarks: {},
@@ -2969,6 +2988,7 @@ export async function createJJ(options) {
           changeSnapshot[currentChangeId] = structuredClone(currentChange);
           recordFiles(currentChange, fileSnapshot);
           await graph.updateChange(currentChange);
+          await rebaseChangesAbove(currentChangeId, changeSnapshot);
         }
       }
 
