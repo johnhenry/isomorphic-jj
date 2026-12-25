@@ -12,7 +12,7 @@ import os from 'os';
 import path from 'path';
 import { createJJ } from '../../src/index.js';
 import { FileContents } from '../../src/core/file-contents.js';
-import { tracksMetadata } from '../../src/utils/git-index.js';
+import { findMetadata } from '../../src/utils/git-index.js';
 import { isWorkingCopyPath } from '../../src/utils/validation.js';
 
 const user = { userName: 'T', userEmail: 't@example.com' };
@@ -149,6 +149,33 @@ describe('a link in .jj', () => {
     await (await createJJ({ fs, dir })).status();
   });
 
+  it.each([false, true])('workspace.remove() deletes only its own, force: %s', async (force) => {
+    const jj = await createJJ({ fs, dir });
+    await jj.init(user);
+    await jj.write({ path: 'a.txt', data: 'a' });
+    const { id, path: own } = await jj.workspace.add({ path: path.join(base, 'new') });
+    const list = at('.jj/repo/store/workspaces.json');
+    const text = fs.readFileSync(list, 'utf8');
+    const other = path.join(base, 'server');
+    fs.mkdirSync(path.join(other, '.jj'), { recursive: true });
+    for (const place of [path.join(base, 'out'), other, dir, base]) {
+      const data = JSON.parse(text);
+      data.workspaces[id].path = place;
+      fs.writeFileSync(list, JSON.stringify(data));
+      const removed = (await createJJ({ fs, dir })).workspace.remove({ id, force });
+      await expect(removed).rejects.toMatchObject({
+        code: expect.stringMatching(/^(NOT_A_WORKSPACE|WORKSPACE_NOT_EMPTY)$/),
+      });
+      expect(fs.existsSync(place)).toBe(true);
+    }
+    fs.writeFileSync(list, text);
+    // Also when the repository was opened under another name.
+    const again = await createJJ({ fs, dir: `${dir}/../repo` });
+    await again.status();
+    await again.workspace.remove({ id, force });
+    expect(fs.existsSync(own)).toBe(false);
+  });
+
   itPosix('at the place of a new workspace is refused', async () => {
     const jj = await createJJ({ fs, dir });
     await jj.init(user);
@@ -208,6 +235,63 @@ describe('a .jj that Git tracks', () => {
     await createJJ({ fs, dir });
   });
 
+  it.each([
+    ['SHA-256', ['--object-format=sha256'], []],
+    ['a split index', [], ['update-index', '--split-index']],
+    ['SHA-256 and a split index', ['--object-format=sha256'], ['update-index', '--split-index']],
+  ])('is refused with %s', async (_, init, after) => {
+    fs.rmSync(at('.git'), { recursive: true });
+    run('init', '-q', '-b', 'main', ...init);
+    for (let i = 0; i < 40; i++) put(`${'-'.repeat(i)}x`, 'x');
+    run('add', '-A');
+    await createJJ({ fs, dir });
+    put('.jj/repo/store/graph.json', '{}');
+    put('sub/.jj/repo/store/graph.json', '{}');
+    put('sub/a', '');
+    put('other/a', '');
+    track('.jj', 'sub', 'other');
+    if (after.length > 0) run(...after);
+    // Now the names are only in the shared index, and one more in the other.
+    put('later.txt', 'x');
+    run('add', 'later.txt');
+    for (const name of ['', 'sub']) {
+      await expect(createJJ({ fs, dir: at(name) })).rejects.toMatchObject(refused);
+    }
+    await createJJ({ fs, dir: at('other') });
+  });
+
+  it('is refused when the index cannot be read to its end', async () => {
+    run('add', '-A');
+    const index = fs.readFileSync(at('.git/index'));
+    const unknown = Buffer.from('abcd\0\0\0\0', 'latin1');
+    for (const bytes of [
+      index.subarray(0, index.length - 3),
+      Buffer.concat([index, Buffer.from('x')]),
+      Buffer.concat([index.subarray(0, -20), unknown, index.subarray(-20)]),
+      Buffer.from(''),
+    ]) {
+      fs.writeFileSync(at('.git/index'), bytes);
+      await expect(createJJ({ fs, dir })).rejects.toMatchObject({
+        ...refused,
+        message: expect.stringContaining('Cannot tell'),
+      });
+    }
+    fs.writeFileSync(at('.git/index'), index);
+    run('update-index', '--split-index');
+    const shared = fs.readdirSync(at('.git')).find((name) => name.startsWith('sharedindex.'));
+    fs.unlinkSync(at(`.git/${shared}`));
+    await expect(createJJ({ fs, dir })).rejects.toMatchObject(refused);
+  });
+
+  it('is refused in a directory below that is already open', async () => {
+    put('sub/a.txt', 'a');
+    track('sub');
+    const jj = await createJJ({ fs, dir: at('sub') });
+    await jj.init(user);
+    track('sub/.jj/repo/store/graph.json');
+    await expect(jj.describe({ message: 'one' })).rejects.toMatchObject(refused);
+  });
+
   it('is refused by init() and git.init()', async () => {
     const jj = await createJJ({ fs, dir, git, http });
     put('.jj/repo/store/graph.json', '{}');
@@ -253,15 +337,17 @@ describe('a .jj that Git tracks', () => {
       return data;
     };
     for (const name of ['.jj', '.JJ/x', '.j\u200cj/x', '\ufeff.jj/x']) {
-      expect(tracksMetadata(index('.a', 'z', name))).toBe(true);
+      expect(findMetadata(index('.a', 'z', name))).toMatchObject({ tracked: true });
     }
-    expect(tracksMetadata(index('.jjx', 'x.jj/y', '.jj-/a', 'sub/.jj/x', 'jj/.j', '.j/j'))).toBe(
-      false
-    );
-    expect(tracksMetadata(index('sub/.jj/x'), 'sub')).toBe(true);
-    expect(tracksMetadata(index('sub/.jj/x', '.jj'), 'su')).toBe(false);
+    const tracked = (names, directory) => findMetadata(index(...names), directory).tracked;
+    expect(tracked(['.jjx', 'x.jj/y', '.jj-/a', 'sub/.jj/x', 'jj/.j', '.j/j'])).toBe(false);
+    expect(tracked(['sub/.jj/x'], 'sub')).toBe(true);
+    expect(tracked(['sub/.jj/x', '.jj'], 'su')).toBe(false);
+    expect(tracked(['SUB/a', 'sub/.jj/x'], 'SUB')).toBe(true);
+    expect(tracked(['e\u0301/b/.jj/x'], '\u00e9/B')).toBe(true);
+    expect(tracked(['a/b/.jj/x', 'b/.jj'], 'a')).toBe(false);
     for (const data of [Buffer.alloc(0), Buffer.from('DIRC'), Buffer.alloc(200)]) {
-      expect(tracksMetadata(data)).toBe(false);
+      expect(findMetadata(data)).toBe(null);
     }
   });
 });

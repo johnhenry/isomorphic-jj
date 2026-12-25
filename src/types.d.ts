@@ -1466,10 +1466,7 @@ export interface JJ extends EventTarget {
     set(args: ConfigSetArgs): Promise<{ name: string; value: any }>;
     list(): Promise<Record<string, any>>;
     /** Reload configuration, optionally merging programmatic overrides. */
-    load(opts?: {
-      workspace?: Record<string, any>;
-      override?: Record<string, any>;
-    }): Promise<void>;
+    load(opts?: { workspace?: Record<string, any>; override?: Record<string, any> }): Promise<void>;
   };
 
   // Diff operation

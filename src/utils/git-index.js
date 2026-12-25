@@ -3,62 +3,143 @@
  * that it takes no time in a large repository.
  */
 
-import { isMetadataName } from './validation.js';
+import { foldedName, isMetadataName } from './validation.js';
+
+/** Bytes of a hash: SHA-1, SHA-256. */
+const HASH_SIZES = [20, 32];
+/** Extensions that change what the entries mean. Others may be skipped. */
+const KNOWN_REQUIRED = ['link', 'sdir'];
 
 /**
- * Whether a `.jj` directly in `directory` is tracked, in any spelling that macOS or
- * Windows take for it.
- *
- * @param {Uint8Array} index - A Git index, version 2 to 4
- * @param {string} [directory] - Relative to the top of the repository, '' for the top
- * @returns {boolean} False also for something that is not an index
+ * @typedef {object} IndexResult
+ * @property {boolean} tracked - Whether a `.jj` directly in the directory is tracked, in
+ *   any spelling that macOS or Windows take for it, or may be
+ * @property {string|null} shared - Hash of the shared index that has more names, in the
+ *   file `sharedindex.<hash>` next to this one
  */
-export function tracksMetadata(index, directory = '') {
-  const view = new DataView(index.buffer, index.byteOffset, index.byteLength);
-  if (index.length < 12 || view.getUint32(0) !== 0x44495243) return false; // DIRC
-  const version = view.getUint32(4);
-  const above = new TextEncoder().encode(directory && `${directory}/`);
-  const decoder = new TextDecoder();
-  /** Of the entry before, in version 4. */
-  let name = new Uint8Array(0);
 
-  let at = 12;
-  for (let left = view.getUint32(8); left > 0 && at + 62 < index.length; left--) {
-    const start = at;
-    at += view.getUint16(at + 60) & 0x4000 ? 64 : 62;
-    let kept = 0;
-    if (version === 4) {
-      let byte = index[at++];
-      let removed = byte & 0x7f;
-      while (byte & 0x80) {
-        byte = index[at++];
-        removed = ((removed + 1) << 7) | (byte & 0x7f);
-      }
-      kept = name.length - removed;
-    }
-    const end = index.indexOf(0, at);
-    if (end < 0) return false;
-    if (version === 4) {
-      const whole = new Uint8Array(kept + end - at);
-      whole.set(name.subarray(0, kept));
-      whole.set(index.subarray(at, end), kept);
-      name = whole;
-      at = end + 1;
-    } else {
-      name = index.subarray(at, end);
-      at = start + ((end - start + 8) & ~7);
-    }
-
-    if (above.some((byte, i) => name[i] !== byte)) continue;
-    // Only a dot, or a character that is ignored, can begin such a name.
-    const first = name[above.length];
-    if (first !== 0x2e && !(first >= 0x80)) continue;
-    const slash = name.indexOf(0x2f, above.length);
-    if (
-      isMetadataName(decoder.decode(name.subarray(above.length, slash < 0 ? undefined : slash)))
-    ) {
-      return true;
+/**
+ * Look for `.jj` in a Git index, version 2 to 4.
+ *
+ * The index does not say how long its hashes are. It is read with both lengths, and
+ * only a reading that ends exactly at the end of the file counts.
+ *
+ * @param {Uint8Array} index
+ * @param {string} [directory] - Relative to the top of the repository, '' for the top
+ * @returns {IndexResult|null} null when it cannot be read
+ */
+export function findMetadata(index, directory = '') {
+  /** @type {IndexResult|null} */
+  let found = null;
+  for (const hashSize of HASH_SIZES) {
+    try {
+      const result = readIndex(index, directory, hashSize);
+      if (!found || result?.tracked) found = result || found;
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error; // It read past the end.
     }
   }
-  return false;
+  return found;
+}
+
+/**
+ * @param {Uint8Array} index
+ * @param {string} directory
+ * @param {number} hashSize
+ * @returns {IndexResult|null}
+ */
+function readIndex(index, directory, hashSize) {
+  const view = new DataView(index.buffer, index.byteOffset, index.byteLength);
+  const end = index.length - hashSize;
+  const version = view.getUint32(4);
+  if (view.getUint32(0) !== 0x44495243 || version < 2 || version > 4) return null; // DIRC
+  const isOurs = matcher(directory);
+  const flagsAt = 40 + hashSize;
+  /** Of the entry before, in version 4. */
+  let name = new Uint8Array(0);
+  let tracked = false;
+
+  let at = 12;
+  for (let left = view.getUint32(8); left > 0; left--) {
+    const start = at;
+    at += flagsAt + (view.getUint16(at + flagsAt) & 0x4000 ? 4 : 2);
+    let kept = 0;
+    if (version === 4) {
+      let byte = view.getUint8(at++);
+      let removed = byte & 0x7f;
+      while (byte & 0x80) {
+        byte = view.getUint8(at++);
+        removed = (removed + 1) * 128 + (byte & 0x7f);
+      }
+      kept = name.length - removed;
+      if (kept < 0) return null;
+    }
+    const nameEnd = index.indexOf(0, at);
+    if (nameEnd < 0 || nameEnd >= end) return null;
+    if (version === 4) {
+      const whole = new Uint8Array(kept + nameEnd - at);
+      whole.set(name.subarray(0, kept));
+      whole.set(index.subarray(at, nameEnd), kept);
+      name = whole;
+      at = nameEnd + 1;
+    } else {
+      name = index.subarray(at, nameEnd);
+      at = start + ((nameEnd - start + 8) & ~7);
+    }
+    tracked ||= isOurs(name);
+  }
+
+  let shared = null;
+  while (at < end) {
+    const type = String.fromCharCode(...index.subarray(at, at + 4));
+    const size = view.getUint32(at + 4);
+    if (/^[^A-Z]/.test(type) && !KNOWN_REQUIRED.includes(type)) return null;
+    if (type === 'link') {
+      if (size < hashSize) return null;
+      const hash = index.subarray(at + 8, at + 8 + hashSize);
+      // All zeros: there is none.
+      if (hash.some((byte) => byte !== 0)) {
+        shared = [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+      }
+    }
+    at += 8 + size;
+  }
+  return at === end ? { tracked, shared } : null;
+}
+
+/**
+ * @param {string} directory
+ * @returns {(name: Uint8Array) => boolean} Whether a name in the index is a `.jj` in the
+ *   directory, or a directory above it that the index does not list the files of
+ */
+function matcher(directory) {
+  const decoder = new TextDecoder();
+  const fold = (/** @type {string} */ path) => path.split('/').map(foldedName).join('/');
+  const depth = directory ? directory.split('/').length : 0;
+  const wanted = fold(directory);
+  /** The directory of an entry is mostly the one of the entry before. */
+  let above = '';
+  let isSame = !directory;
+
+  return (name) => {
+    let start = 0;
+    for (let i = 0; i < depth; i++) {
+      const slash = name.indexOf(0x2f, start);
+      if (slash < 0) return false;
+      start = slash + 1;
+      // A sparse index names a directory, with a slash at the end, for all below it.
+      if (start === name.length) {
+        return `${wanted}/`.startsWith(`${fold(decoder.decode(name.subarray(0, slash)))}/`);
+      }
+    }
+    // Only a dot, or a character that is ignored, can begin such a name.
+    if (name[start] !== 0x2e && !(name[start] >= 0x80)) return false;
+    if (depth > 0) {
+      const parent = decoder.decode(name.subarray(0, start - 1));
+      if (parent !== above) [above, isSame] = [parent, fold(parent) === wanted];
+    }
+    if (!isSame) return false;
+    const slash = name.indexOf(0x2f, start);
+    return isMetadataName(decoder.decode(name.subarray(start, slash < 0 ? undefined : slash)));
+  };
 }

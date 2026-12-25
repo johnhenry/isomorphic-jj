@@ -7,7 +7,7 @@
 
 import { JJError } from './errors.js';
 import { utf8Encode } from './bytes.js';
-import { tracksMetadata } from './git-index.js';
+import { findMetadata } from './git-index.js';
 import { lstat } from './lstat.js';
 import { dirname, join } from './posix-path.js';
 import { withSlashes } from './validation.js';
@@ -26,15 +26,25 @@ const isLinked = (fullPath) =>
       'It may come from the repository itself and lead anywhere. Look at it, then remove it',
   });
 
-/** @param {string} dir */
-const isTracked = (dir) =>
-  new JJError('TRACKED_METADATA', `Git tracks the .jj directory of ${dir}`, {
-    path: `${dir}/.jj`,
-    suggestion:
-      'It may come from whoever made the repository. Take it out of Git with ' +
-      '"git rm -r --cached .jj" and commit that. Unless the files are your own, delete the ' +
-      'directory too',
-  });
+/**
+ * @param {string} dir
+ * @param {any} [error] - Why it is not known
+ */
+const isTracked = (dir, error) =>
+  new JJError(
+    'TRACKED_METADATA',
+    error
+      ? `Cannot tell whether Git tracks the .jj directory of ${dir}: ${error.message}`
+      : `Git tracks the .jj directory of ${dir}`,
+    {
+      path: `${dir}/.jj`,
+      suggestion: error
+        ? 'Check the repository with "git status" and "git fsck"'
+        : 'It may come from whoever made the repository. Take it out of Git with ' +
+          '"git rm -r --cached .jj" and commit that. Unless the files are your own, delete the ' +
+          'directory too. With a split index, also run "git update-index --no-split-index"',
+    }
+  );
 
 /**
  * @param {any} error
@@ -75,18 +85,47 @@ async function findIndex(fs, dir) {
 /**
  * @param {any} fs
  * @param {string} dir - Repository directory
- * @returns {() => Promise<void>} Throws when the Git repository in `dir` tracks `.jj`. The
- *   index is only read again after a change
+ * @returns {() => Promise<void>} Throws when the Git repository that `dir` is in tracks its
+ *   `.jj`, or when that is not known. The index is only read again after a change
  */
 function trackedCheck(fs, dir) {
   let known = '';
+  /** The directory by its real name, which is what Git calls it. */
+  let from = '';
+  let isResolved = false;
+  /** The one further up where a repository begins, '' when there is none. */
+  let above = '';
+  const findAbove = async () => {
+    for (let top = dirname(from); ; top = dirname(top)) {
+      if (await findIndex(fs, top)) return top;
+      if (dirname(top) === top || top === '.') return '';
+    }
+  };
   return async () => {
-    const index = await findIndex(fs, dir);
-    const stats = index && (await fs.promises.stat(index).catch(() => null));
-    if (!stats) return;
+    if (!isResolved) {
+      const real = await Promise.resolve(fs.promises.realpath?.(dir)).catch(() => undefined);
+      isResolved = Boolean(real || !fs.promises.realpath); // false before the directory is made
+      from = join(withSlashes(real || dir));
+      // Only once: no commit can put a repository around this one later.
+      above = await findAbove();
+    }
+    let top = from;
+    let index = await findIndex(fs, top);
+    if (!index && above) {
+      top = above;
+      index = await findIndex(fs, top);
+    }
+    if (!index) return;
+    let stats;
+    try {
+      stats = await fs.promises.stat(index);
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return; // Nothing tracked yet
+      throw isTracked(dir, error);
+    }
     const stamp = [index, stats.mtimeMs, stats.ctimeMs, stats.size, stats.ino].join(' ');
     if (stamp === known) return;
-    if (await isTrackedIn(fs, index, '')) throw isTracked(dir);
+    await assertNotIn(fs, index, from.slice(top.length).replace(/^\//, ''), dir);
     known = stamp;
   };
 }
@@ -95,30 +134,23 @@ function trackedCheck(fs, dir) {
  * @param {any} fs
  * @param {string} index
  * @param {string} directory - Relative to the top of the Git repository
+ * @param {string} dir - The same, for the message
  */
-async function isTrackedIn(fs, index, directory) {
-  const data = await fs.promises.readFile(index).catch(() => '');
-  return tracksMetadata(typeof data === 'string' ? utf8Encode(data) : data, directory);
-}
-
-/**
- * The same for a directory in a Git repository that begins further up.
- *
- * @param {any} fs
- * @param {string} dir
- * @returns {Promise<void>}
- */
-async function assertNotTracked(fs, dir) {
-  const real = await Promise.resolve(fs.promises.realpath?.(dir)).catch(() => undefined);
-  const from = withSlashes(real || dir);
-  for (let top = from; ; top = dirname(top)) {
-    const index = await findIndex(fs, top);
-    if (index) {
-      const directory = from.slice(top.length).replace(/^\//, '');
-      if (await isTrackedIn(fs, index, directory)) throw isTracked(dir);
-      return;
+async function assertNotIn(fs, index, directory, dir) {
+  const read = async (/** @type {string} */ file) => {
+    let result;
+    try {
+      const data = await fs.promises.readFile(file);
+      result = findMetadata(typeof data === 'string' ? utf8Encode(data) : data, directory);
+    } catch (error) {
+      throw isTracked(dir, error);
     }
-    if (dirname(top) === top || top === '.') return;
+    if (result) return result;
+    throw isTracked(dir, new Error(`${file} is damaged, or in a format that is not known`));
+  };
+  const { tracked, shared } = await read(index);
+  if (tracked || (shared && (await read(join(dirname(index), `sharedindex.${shared}`))).tracked)) {
+    throw isTracked(dir);
   }
 }
 
@@ -190,6 +222,6 @@ export async function assertOwnMetadata(fs, dir) {
       await check(`${fullPath}/${entry}`, name ? `${name}/${entry}` : entry);
     }
   };
-  await assertNotTracked(fs, dir);
+  await trackedCheck(fs, dir)();
   await check(`${dir}/.jj`, '');
 }

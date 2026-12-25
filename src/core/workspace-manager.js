@@ -187,6 +187,8 @@ export class WorkspaceManager {
       }
     }
 
+    await this._assertOwn(workspace);
+
     // Remove the workspace directory and all its contents
     try {
       await this.fs.promises.rm(workspace.path, { recursive: true, force: true });
@@ -203,6 +205,45 @@ export class WorkspaceManager {
 
     this.workspaces.delete(workspaceId);
     await this.save();
+  }
+
+  /**
+   * Throw unless the directory is one that add() made for this repository. The list of
+   * workspaces alone is not enough to delete a directory.
+   *
+   * @param {{ path: string }} workspace
+   */
+  async _assertOwn(workspace) {
+    try {
+      await lstat(this.fs, workspace.path);
+    } catch (error) {
+      if (error.code === 'ENOENT') return; // Gone already
+      throw error;
+    }
+    const real = async (/** @type {string} */ fullPath) =>
+      (await Promise.resolve(this.fs.promises.realpath?.(fullPath)).catch(() => null)) || fullPath;
+    for (const [name, prefix] of [
+      ['.jj', 'jjdir: '],
+      ['.git', 'gitdir: '],
+    ]) {
+      const fullPath = path.join(workspace.path, name);
+      const stats = await lstat(this.fs, fullPath).catch(() => null);
+      if (!stats && name === '.git') continue;
+      const text = stats?.isFile() ? String(await this.fs.promises.readFile(fullPath, 'utf8')) : '';
+      const target = text.startsWith(prefix) && text.slice(prefix.length).trim();
+      const own = path.resolve(this.repoDir, name);
+      if (target && (target === own || (await real(target)) === (await real(own)))) continue;
+      throw new JJError(
+        'NOT_A_WORKSPACE',
+        `${workspace.path} was not deleted: ${name} there does not lead to this repository`,
+        {
+          path: workspace.path,
+          suggestion:
+            'Look at the directory and delete it yourself if you do not need it, and use ' +
+            'workspace.forget() to take it off the list',
+        }
+      );
+    }
   }
 
   /**

@@ -71,6 +71,19 @@ const plainName = (name) => {
 
 /**
  * @param {string} name - One part of a path
+ * @returns {string} The same for all names that macOS or Windows may take for one another
+ */
+export const foldedName = (name) =>
+  name
+    .replace(IGNORED_IN_NAMES, '')
+    .replace(/[. ]+$/, '')
+    .normalize('NFD')
+    .toLowerCase()
+    .toUpperCase()
+    .normalize('NFD');
+
+/**
+ * @param {string} name - One part of a path
  * @returns {boolean} True for `.jj`, under any spelling that macOS or Windows take for it
  */
 export const isMetadataName = (name) => plainName(name) === '.jj';
