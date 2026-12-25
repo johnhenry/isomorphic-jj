@@ -591,10 +591,12 @@ await jj.git.import();
 
 // Git users see normal commits
 // JJ users get superior UX
-// Full bidirectional compatibility!
 ```
 
-**Git interop works seamlessly:**
+After a commit made with Git, the methods that make commits throw `GIT_HEAD_MOVED` until
+you [go on from that commit](API.md#jjgitimport-jjgitexport).
+
+**Git shows what JJ made:**
 ```bash
 cd my-repo
 git log --oneline          # See commits from JJ
