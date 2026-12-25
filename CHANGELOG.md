@@ -109,7 +109,7 @@
 - Data loss: `squash()`, `rebase()` and `moveChange()` of the working copy took back
   changes that no `describe()` or `commit()` had recorded yet: edited files got their
   old content, and files made with `write()` were deleted. They record the working copy
-  first now, as an operation of its own. All earlier versions do it. `undo()` as the
+  first now, `squash()` as an operation of its own. All earlier versions do it. `undo()` as the
   next operation brings the files back, and later on `operations.restore()` to the
   operation before does
   ([#105](https://github.com/johnhenry/isomorphic-jj/issues/105)).
