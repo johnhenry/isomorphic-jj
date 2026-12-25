@@ -344,6 +344,42 @@ describe('a repository in which a change has both', () => {
     await expectSound('resolve');
   });
 
+  test.each([true, false])('"ours" is the directory when the file is on disk, %s', async (all) => {
+    await jj.edit({ changeId: change });
+    put('d', 'file\n');
+    await jj.describe({ message: 'on disk' });
+    expect(await filesOf(change)).toEqual({ d: 'file\n' });
+    const [{ conflictId }] = await jj.conflicts.list();
+    if (all) await jj.conflicts.resolveAll({ strategy: 'ours' });
+    else await jj.conflicts.resolve({ conflictId, strategy: 'ours' });
+    expect(await filesOf(change)).toEqual({ 'd/f': '1\n' });
+    expect(onDisk()).toEqual({ 'd/f': '1\n' });
+    await expectSound('resolve');
+    await jj.undo();
+    expect(onDisk()).toEqual({ d: 'file\n' });
+  });
+
+  test('"ours" keeps what was edited in the directory since', async () => {
+    await jj.edit({ changeId: change });
+    put('d/f', 'later\n');
+    const [{ conflictId }] = await jj.conflicts.list();
+    await jj.conflicts.resolve({ conflictId, strategy: 'ours' });
+    expect(await filesOf(change)).toEqual({ 'd/f': 'later\n' });
+  });
+
+  test('"theirs" names what it leaves out', async () => {
+    const [{ conflictId }] = await jj.conflicts.list();
+    const file = at('.jj/repo/conflicts/conflicts.json');
+    const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const [conflict] = Object.values(stored.conflicts);
+    conflict.files.right = { 'd/ok': 'ok\n', 'd/.git/config': 'x\n' };
+    fs.writeFileSync(file, JSON.stringify(stored));
+    jj = await open();
+    await jj.conflicts.resolve({ conflictId, strategy: 'theirs' });
+    expect(warn.mock.calls.join()).toMatch('not files of the working copy: d/.git/config');
+    expect(await filesOf(change)).toEqual({ 'd/ok': 'ok\n' });
+  });
+
   test.each([
     ['undo', () => jj.undo()],
     [

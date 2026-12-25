@@ -1541,13 +1541,21 @@ export async function createJJ(options) {
    */
   const applyPathResolution = async (conflict, { strategy, resolution }, changeSnapshot) => {
     const name = conflict.path;
-    if (resolution === undefined && strategy === 'ours') return; // it has that already
+    const isOurs = resolution === undefined && strategy === 'ours';
+    if (isOurs) {
+      // It has that already, with what was edited since. Unless what was on disk is other.
+      const now = (await graph.getChange(conflict.changeId))?.fileSnapshot || {};
+      const hasDirectory = (/** @type {Record<string, string>} */ some) =>
+        Object.keys(some).some((file) => file.startsWith(`${name}/`));
+      if (hasDirectory(now) === hasDirectory(conflict.files.left)) return;
+    }
     const change = await changeWith(conflict);
     /** @type {Record<string, string>} */
     let files;
     /** @type {string[]} */
     let executables = [];
     if (resolution !== undefined) files = { [name]: await contents.encode(resolution) };
+    else if (isOurs) ({ files, executables } = conflictSide(conflict, 'left'));
     else if (strategy === 'theirs') ({ files, executables } = conflictSide(conflict, 'right'));
     else {
       throw new JJError(
@@ -1556,9 +1564,15 @@ export async function createJJ(options) {
         { strategy, suggestion: 'Use "ours" or "theirs"' }
       );
     }
+    const { files: allowed, invalid } = checkPaths(files);
+    if (invalid.length > 0) {
+      console.warn(
+        `Left out of ${name}, they are not files of the working copy: ${listNames(invalid)}`
+      );
+    }
     changeSnapshot[change.changeId] ??= structuredClone(change);
     const before = await contentOf(change);
-    change.fileSnapshot = withFilesAt(before.fileSnapshot, name, files);
+    change.fileSnapshot = withFilesAt(before.fileSnapshot, name, allowed);
     change.executables = executablesWith(before.executables, name, executables);
     await graph.updateChange(change);
     await rebaseChangesAbove(changeSnapshot, [change.changeId]);
