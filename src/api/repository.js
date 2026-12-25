@@ -685,6 +685,7 @@ export async function createJJ(options) {
    * @returns {Promise<void>}
    */
   const assertFilesRestorable = async (snapshot, legacy) => {
+    await gitBackend?.checkSparseCheckout?.();
     await gitBackend?.checkIndex?.();
     if (!snapshot) return;
     const { files: valid, invalid } = checkPaths(snapshot);
@@ -1317,6 +1318,7 @@ export async function createJJ(options) {
       try {
         await graph.load();
         // Recording makes a commit. The next operation says so, or records it.
+        await gitBackend?.checkSparseCheckout?.();
         if (await findForeignHead()) return result;
         const wcId = workingCopy.getCurrentChangeId();
         const change = await graph.getChange(wcId);
@@ -1667,6 +1669,7 @@ export async function createJJ(options) {
    * @returns {Promise<void>}
    */
   const assertNoForeignHead = async () => {
+    await gitBackend?.checkSparseCheckout?.();
     try {
       await graph.load();
       await workingCopy.load();
@@ -10359,10 +10362,12 @@ export async function createJJ(options) {
     'squash',
     'unabandon',
     'unsign',
+    'edit', // makes a commit of the change that it leaves, but can go to one Git made
   ]) {
     const method = jj[name];
     jj[name] = async function (/** @type {any[]} */ ...args) {
-      await assertNoForeignHead();
+      if (name === 'edit') await gitBackend?.checkSparseCheckout?.();
+      else await assertNoForeignHead();
       return method.apply(this, args);
     };
   }

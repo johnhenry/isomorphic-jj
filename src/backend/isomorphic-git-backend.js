@@ -893,6 +893,7 @@ export class IsomorphicGitBackend {
    * @returns {Promise<void>}
    */
   async checkRepository() {
+    await this.checkSparseCheckout();
     if (await this._isLinkedWorktree()) {
       throw new JJError('GIT_WORKTREE_NOT_SUPPORTED', `${this.dir} is an additional Git worktree`, {
         dir: this.dir,
@@ -919,16 +920,55 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * Throw when `git sparse-checkout` leaves files out of the directory: they look like
+   * files that were deleted, and the next commit would delete them.
+   *
+   * @returns {Promise<void>}
+   */
+  async checkSparseCheckout() {
+    const gitDir = await this._gitDir();
+    let isSparse = false;
+    // The second one is where Git puts the setting. It counts more than the first.
+    for (const name of ['config', 'config.worktree']) {
+      const text = await this.fs.promises
+        .readFile(`${gitDir}/${name}`, 'utf8')
+        .catch((/** @type {any} */ error) => {
+          if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return '';
+          throw error;
+        });
+      const settings = String(text).matchAll(/^[ \t]*sparseCheckout\b[ \t]*(?:=[ \t]*"?(\w*))?/gim);
+      for (const [, value = 'true'] of settings) isSparse = /^(true|yes|on|[1-9]\d*)$/i.test(value);
+    }
+    if (!isSparse) return;
+    throw new JJError(
+      'GIT_SPARSE_CHECKOUT',
+      `Git has only some of the files of ${this.dir} checked out (git sparse-checkout), and ` +
+        'the next commit would delete the others, so nothing was changed',
+      { dir: this.dir, suggestion: 'Get all files with "git sparse-checkout disable"' }
+    );
+  }
+
+  /**
+   * @private
+   * @returns {Promise<string>} `.git`, or the directory that a `.git` file names
+   */
+  async _gitDir() {
+    const file = `${this.dir}/.git`;
+    const text = await this.fs.promises.readFile(file, 'utf8').catch(() => null);
+    if (text === null) return file;
+    const gitdir = String(text)
+      .replace(/^gitdir: /, '')
+      .trimEnd();
+    return /^([/\\]|[a-z]:)/i.test(gitdir) ? gitdir : `${this.dir}/${gitdir}`;
+  }
+
+  /**
    * @private
    * @returns {Promise<boolean>} Whether `git worktree add` made this directory
    */
   async _isLinkedWorktree() {
-    const { promises } = this.fs;
     try {
-      const text = String(await promises.readFile(`${this.dir}/.git`, 'utf8'));
-      const gitdir = text.replace(/^gitdir: /, '').trimEnd();
-      const isAbsolute = /^([/\\]|[a-z]:)/i.test(gitdir);
-      await promises.stat(`${isAbsolute ? gitdir : `${this.dir}/${gitdir}`}/commondir`);
+      await this.fs.promises.stat(`${await this._gitDir()}/commondir`);
       return true;
     } catch {
       return false; // no .git yet, a directory, or the .git file of a submodule

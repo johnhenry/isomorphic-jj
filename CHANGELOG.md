@@ -94,6 +94,10 @@
 
 ### Fixed
 
+- `git.init()` and the methods that make commits throw `GIT_SPARSE_CHECKOUT` when
+  `git sparse-checkout` left files out of the directory. The next commit would delete
+  those files. Run `git sparse-checkout disable` first. The library's own `sparse.set()`
+  is not affected.
 - A commit that Git made is not taken off its branch any more. After `git commit`,
   `--amend`, `merge`, `rebase` or `pull`, the next `describe()` moved the branch to a
   commit without it, also when it was someone else's. All methods that make commits

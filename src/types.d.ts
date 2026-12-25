@@ -1150,7 +1150,8 @@ export interface JJ extends EventTarget {
    * Rejects with `ALREADY_INITIALIZED` when there is a repository already: `createJJ()`
    * is enough to open it. After an `init()` that did not finish, it can be called again.
    * With a Git backend also with `GIT_WORKTREE_NOT_SUPPORTED` in an additional Git
-   * worktree, and with `GIT_FORMAT_NOT_SUPPORTED` for SHA-256 object IDs or a reftable.
+   * worktree, with `GIT_FORMAT_NOT_SUPPORTED` for SHA-256 object IDs or a reftable, and
+   * with `GIT_SPARSE_CHECKOUT` when `git sparse-checkout` left files out.
    */
   init(opts?: InitOptions): Promise<void>;
 
