@@ -9,23 +9,30 @@ import { createJJ } from '../../src/api/repository.js';
 import { MockFS } from '../fixtures/mock-fs.js';
 
 describe('shipped types', () => {
-  test('compile for a consumer', () => {
-    const file = fileURLToPath(new URL('../types/consumer.ts', import.meta.url));
-    const program = ts.createProgram([file], {
-      strict: true,
-      noEmit: true,
-      skipLibCheck: false,
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.NodeJs,
-      lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
-      types: [],
-    });
-    const messages = ts
-      .getPreEmitDiagnostics(program)
-      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
-    expect(messages).toEqual([]);
-  }, 60000);
+  test.each([
+    ['consumer.ts', []],
+    ['consumer-node.ts', ['node']],
+  ])(
+    'compile for a consumer (%s)',
+    (name, types) => {
+      const file = fileURLToPath(new URL(`../types/${name}`, import.meta.url));
+      const program = ts.createProgram([file], {
+        strict: true,
+        noEmit: true,
+        skipLibCheck: false,
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.NodeJs,
+        lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
+        types,
+      });
+      const messages = ts
+        .getPreEmitDiagnostics(program)
+        .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+      expect(messages).toEqual([]);
+    },
+    60000
+  );
 
   test('internal components are marked @internal and exist on the instance', async () => {
     const file = fileURLToPath(new URL('../../src/types.d.ts', import.meta.url));

@@ -267,14 +267,16 @@ export interface RepositoryStats {
  * Filesystem interface (Node fs or LightningFS compatible)
  */
 export interface FileSystem {
+  // The options are loose so that Node's own `fs`, LightningFS and custom
+  // implementations all fit: each has its own, narrower option types.
   promises: {
-    readFile(path: string, encoding?: string): Promise<string | Uint8Array>;
-    writeFile(path: string, data: string | Uint8Array): Promise<void>;
-    mkdir(path: string, options?: { recursive?: boolean }): Promise<void>;
+    readFile(path: string, options?: any): Promise<string | Uint8Array>;
+    writeFile(path: string, data: string | Uint8Array, options?: any): Promise<unknown>;
+    mkdir(path: string, options?: any): Promise<unknown>;
     readdir(path: string): Promise<string[]>;
     stat(path: string): Promise<{ size: number; mtime: Date; isDirectory(): boolean }>;
-    unlink(path: string): Promise<void>;
-    rmdir(path: string, options?: { recursive?: boolean }): Promise<void>;
+    unlink(path: string): Promise<unknown>;
+    rmdir(path: string, options?: any): Promise<unknown>;
   };
 }
 
@@ -578,7 +580,9 @@ export interface ResolveConflictArgs {
  * Merge arguments
  */
 export interface MergeArgs {
+  /** Bookmark name, change ID, or a revset for one change. */
   source: Revset;
+  /** The merge goes into the working copy; any other change here is an error. */
   dest?: Revset;
   message?: string;
   /** Report what would happen without writing files. */
