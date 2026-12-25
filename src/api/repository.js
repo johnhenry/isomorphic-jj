@@ -6715,6 +6715,14 @@ export async function createJJ(options) {
             .replace(/\.git$/, '');
         const fullCloneDir = path.join(dir, cloneDir);
 
+        // isomorphic-git deletes the .git it clones into when the clone fails.
+        if (await contents.lstat(path.join(fullCloneDir, '.git'))) {
+          throw new JJError('CLONE_FAILED', `${fullCloneDir} already has a Git repository`, {
+            path: fullCloneDir,
+            suggestion: 'Clone into another directory. To update this repository, use git.fetch()',
+          });
+        }
+
         // Clone using isomorphic-git
         try {
           await git.clone({
