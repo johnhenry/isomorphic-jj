@@ -75,6 +75,11 @@
 
 ### Fixed
 
+- `edit()` of the change that is already checked out records the working copy, as
+  `jj edit @` does. It removed files that `write()` had written and no command had
+  recorded yet, and took back changes to others. A file that was deleted on disk is
+  now recorded as deleted, not written again
+  ([#86](https://github.com/johnhenry/isomorphic-jj/issues/86)).
 - Data loss: `undo()`, `redo()`, `operations.restore()`, `edit()`, `new()`,
   `squash()`, `rebase()` and `workspace.add()` deleted or left out every file over
   1 MB, and every file past 10 MB in total, and rewrote files that are not valid
@@ -105,6 +110,12 @@
 - `operations.restore()` restores all bookmarks and tags. It dropped every
   bookmark that the target operation had not set itself, and left tags alone
   ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
+- `absorb()` compares files with a line diff and not by position. Deleted lines are
+  deleted in the change that wrote them, where they became empty lines, and lines
+  added or deleted near the top no longer make every later line count as changed.
+  Added lines between lines of two changes stay in the working copy, as in `jj`. The
+  changes above an updated one keep their own lines in the same way
+  ([#83](https://github.com/johnhenry/isomorphic-jj/issues/83)).
 - The Git commit of a change holds exactly the files of the change. It was made
   from the files on disk and in the Git index, so a deleted, moved or renamed file
   stayed in later commits, and a commit made for a change that was not checked out

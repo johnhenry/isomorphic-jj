@@ -32,6 +32,7 @@ import { JJError } from '../utils/errors.js';
 import { validatePath, isWorkingCopyPath } from '../utils/validation.js';
 import { generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
+import { diffLines, mergeLines, unchangedLines } from '../utils/line-diff.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
 // Files under .jj/ whose previous content every operation records, so undo()
@@ -708,17 +709,111 @@ export async function createJJ(options) {
     if (own === undefined || newParent === undefined) return own;
     if (![own, oldParent ?? '', newParent].every(isInlineText)) return own;
 
-    // Find which lines the descendant changed from the OLD parent, then reapply
-    // just those lines onto the NEW parent's content.
-    const ownLines = own.split('\n');
-    const oldLines = (oldParent ?? '').split('\n');
-    const result = newParent.split('\n');
-    for (let i = 0; i < Math.max(ownLines.length, oldLines.length); i++) {
-      if (ownLines[i] === oldLines[i]) continue;
-      while (result.length <= i) result.push('');
-      result[i] = ownLines[i] ?? '';
+    return mergeLines(oldParent ?? '', own, newParent);
+  };
+
+  /**
+   * For each line of a file, the changes it was in since it was written.
+   *
+   * @param {string} filePath
+   * @param {string} changeId - A change that has the file as text
+   * @returns {Promise<Array<Map<string, number>> | null>} Per line: change ID -> index of
+   *   the line in that change. The last one wrote it. null when that cannot be told
+   */
+  const traceLines = async (filePath, changeId) => {
+    const textIn = async (/** @type {string} */ id) => {
+      const entry = entryOf((await graph.getChange(id))?.fileSnapshot, filePath);
+      return entry !== undefined && isInlineText(entry) ? entry.split('\n') : null;
+    };
+    const lines = await textIn(changeId);
+    if (!lines) return null;
+    const traces = lines.map(() => new Map());
+    /** @type {Array<{ id: string, at: Map<number, number> }>} at: line there -> trace */
+    const queue = [{ id: changeId, at: new Map(lines.map((_, i) => [i, i])) }];
+    while (queue.length > 0) {
+      const { id, at } = /** @type {{ id: string, at: Map<number, number> }} */ (queue.shift());
+      for (const [index, trace] of at) traces[trace].set(id, index);
+      const content = /** @type {string[]} */ (await textIn(id));
+      for (const parentId of (await graph.getChange(id)).parents || []) {
+        const parent = await textIn(parentId);
+        // A binary file or a link before: whoever made it text wrote its lines.
+        if (!parent) continue;
+        const above = new Map();
+        for (const [line, i] of unchangedLines(parent, content)) {
+          if (!at.has(line)) continue;
+          above.set(i, at.get(line));
+          at.delete(line);
+        }
+        if (above.size > 0) queue.push({ id: parentId, at: above });
+      }
     }
-    return result.join('\n');
+    return traces;
+  };
+
+  /**
+   * What absorb() makes of a file in the changes that wrote the lines which differ now.
+   * As in jj, a difference stays where it is when the lines that it replaces, or the
+   * lines around an insertion, come from more than one change.
+   *
+   * @param {string} filePath
+   * @param {string} parentId - The change below the working copy
+   * @param {string} current - What the file holds now
+   * @returns {Promise<Map<string, string> | null>} Change ID -> new content, null when
+   *   the file cannot be traced
+   */
+  const absorbLines = async (filePath, parentId, current) => {
+    const traces = await traceLines(filePath, parentId);
+    if (!traces) return null;
+    const { fileSnapshot } = await graph.getChange(parentId);
+    const before = fileSnapshot[filePath].split('\n');
+    const now = current.split('\n');
+    // The empty line that a final newline makes belongs to the line before it.
+    const last = before.length > 1 && before.at(-1) === '' ? before.length - 1 : -1;
+    /** @type {(line: number) => string} */
+    const writer = (line) => {
+      if (line === last && traces[last].has(writer(last - 1))) return writer(last - 1);
+      return String([...traces[line].keys()].at(-1));
+    };
+
+    /** @type {Map<string, Array<{ index: number, remove: number, insert: string[] }>>} */
+    const edits = new Map();
+    const edit = (
+      /** @type {string} */ id,
+      /** @type {number} */ index,
+      /** @type {number} */ remove,
+      /** @type {string[]} */ insert
+    ) => edits.set(id, [...(edits.get(id) || []), { index, remove, insert }]);
+
+    for (const { start, end, newStart, newEnd } of diffLines(before, now)) {
+      const insert = now.slice(newStart, newEnd);
+      if (start === end) {
+        const above = start > 0 ? writer(start - 1) : null;
+        const below = start < before.length && start !== last ? writer(start) : null;
+        const id = above ?? below ?? writer(start);
+        if (above && below && above !== below) continue;
+        const index = above ? Number(traces[start - 1].get(id)) + 1 : Number(traces[start].get(id));
+        edit(id, index, 0, insert);
+        continue;
+      }
+      const lines = Array.from({ length: end - start }, (_, i) => start + i);
+      if (insert.length > 0 && new Set(lines.map(writer)).size > 1) continue;
+      lines.forEach((line, i) => {
+        const id = writer(line);
+        edit(id, Number(traces[line].get(id)), 1, i === 0 ? insert : []);
+      });
+    }
+
+    const result = new Map();
+    for (const [id, list] of edits) {
+      const lines = (await graph.getChange(id)).fileSnapshot[filePath].split('\n');
+      // From the end, and at the same index the later one first.
+      list.sort((a, b) => a.index - b.index);
+      for (const { index, remove, insert } of list.reverse()) {
+        lines.splice(index, remove, ...insert);
+      }
+      result.set(id, lines.join('\n'));
+    }
+    return result;
   };
 
   /**
@@ -3533,7 +3628,27 @@ export async function createJJ(options) {
         });
       }
 
+      const describeEdited = (/** @type {any} */ edited) => ({
+        changeId: edited.changeId,
+        description: edited.description,
+        parents: edited.parents,
+        fileCount: Object.keys(edited.fileSnapshot || {}).length,
+        timestamp: edited.timestamp,
+      });
+
       const previousChangeId = workingCopy.getCurrentChangeId();
+
+      // Already checked out: record what is on disk, as `jj edit @` does. Writing
+      // the recorded files back would delete what no command has recorded yet.
+      if (previousChangeId === args.changeId) {
+        const files = await snapshotFilesystem();
+        const recorded = change.fileSnapshot || {};
+        const names = Object.keys({ ...recorded, ...files });
+        if (names.some((name) => entryOf(files, name) !== entryOf(recorded, name))) {
+          await this.snapshot();
+        }
+        return describeEdited(await graph.getChange(args.changeId));
+      }
 
       /** @type {Record<string, any>} */
       const changeSnapshot = {};
@@ -3552,38 +3667,36 @@ export async function createJJ(options) {
       // every new file write() had created in this change: write() tracks a
       // file without recording it in the change, so it is only committed
       // here, by the next command.
-      if (previousChangeId !== args.changeId) {
-        const previousChange = await graph.getChange(previousChangeId);
-        if (previousChange) {
-          const currentSnapshot = { ...fileSnapshotBeforeSwitch };
-          if (currentSnapshot && Object.keys(currentSnapshot).length > 0) {
-            changeSnapshot[previousChangeId] = structuredClone(previousChange);
-            recordFiles(previousChange, currentSnapshot);
-            await graph.updateChange(previousChange);
+      const previousChange = await graph.getChange(previousChangeId);
+      if (previousChange) {
+        const currentSnapshot = { ...fileSnapshotBeforeSwitch };
+        if (currentSnapshot && Object.keys(currentSnapshot).length > 0) {
+          changeSnapshot[previousChangeId] = structuredClone(previousChange);
+          recordFiles(previousChange, currentSnapshot);
+          await graph.updateChange(previousChange);
 
-            // Issue #45: this is the OTHER place a checked-out change's
-            // content gets committed to the graph — not through snapshot()/
-            // autoSnapshotWorkingCopy() at all, but here, inline, when
-            // edit() leaves a change it was checked out on. If that change
-            // isn't a leaf (we'd edit()'d into an ancestor), its descendants
-            // still have the OLD content and need the same rebase-on-edit
-            // treatment applied at the other two commit sites.
-            //
-            // Issue #48 (R1): pass `changeSnapshot` itself as the 4th arg
-            // so every rebased descendant's pre-rebase state lands in the
-            // SAME object this method already records into the op below —
-            // previously only `previousChangeId`'s own before-state was
-            // captured, so undo()/operations.restore() had no way to
-            // reverse the descendant rebase itself.
-            const descendants = await this._findDescendants(previousChangeId, null);
-            if (descendants.length > 0) {
-              await this._rebuildDescendants(
-                previousChangeId,
-                null,
-                changeSnapshot[previousChangeId].fileSnapshot,
-                changeSnapshot
-              );
-            }
+          // Issue #45: this is the OTHER place a checked-out change's
+          // content gets committed to the graph — not through snapshot()/
+          // autoSnapshotWorkingCopy() at all, but here, inline, when
+          // edit() leaves a change it was checked out on. If that change
+          // isn't a leaf (we'd edit()'d into an ancestor), its descendants
+          // still have the OLD content and need the same rebase-on-edit
+          // treatment applied at the other two commit sites.
+          //
+          // Issue #48 (R1): pass `changeSnapshot` itself as the 4th arg
+          // so every rebased descendant's pre-rebase state lands in the
+          // SAME object this method already records into the op below —
+          // previously only `previousChangeId`'s own before-state was
+          // captured, so undo()/operations.restore() had no way to
+          // reverse the descendant rebase itself.
+          const descendants = await this._findDescendants(previousChangeId, null);
+          if (descendants.length > 0) {
+            await this._rebuildDescendants(
+              previousChangeId,
+              null,
+              changeSnapshot[previousChangeId].fileSnapshot,
+              changeSnapshot
+            );
           }
         }
       }
@@ -3665,15 +3778,7 @@ export async function createJJ(options) {
         { cancelable: false }
       );
 
-      // Return information about the edited change
-      return {
-        changeId: change.changeId,
-        description: change.description,
-        parents: change.parents,
-        fileCount: change.fileSnapshot ? Object.keys(change.fileSnapshot).length : 0,
-        timestamp: change.timestamp,
-        ...reportKept(kept),
-      };
+      return { ...describeEdited(change), ...reportKept(kept) };
     },
 
     /**
@@ -5323,12 +5428,9 @@ export async function createJJ(options) {
      * belongs to and merges the changes back into those ancestors.
      * This is similar to `git absorb` or `git commit --fixup`.
      *
-     * Algorithm (simplified, file-level):
-     * 1. For each modified file in working copy
-     * 2. Find most recent ancestor that modified that file
-     * 3. Group modifications by ancestor changeId
-     * 4. Update each ancestor with its modifications
-     * 5. Remove absorbed changes from working copy
+     * A changed line goes to the ancestor that wrote it, see `absorbLines()`. Anything
+     * but text goes as a whole to the ancestor that wrote the file last. What has no
+     * clear place stays in the working copy. The files on disk do not change.
      *
      * @param {Record<string, any>} [args] - Optional arguments
      * @returns {Promise<Object>} Result with affected changes
@@ -5426,19 +5528,14 @@ export async function createJJ(options) {
           continue;
         }
 
-        // For text files, use line-level tracking
-        const parentContent = parentSnapshot[filePath] || '';
-        const byLine = isInlineText(currentContent) && isInlineText(parentContent);
-        const lineAncestors = byLine
-          ? await this._findLineAncestors(
-              filePath,
-              parentContent,
-              currentContent,
-              workingChange.parents
-            )
-          : new Map();
-        // Anything else goes as a whole to the change that wrote it last.
-        if (!byLine || [...lineAncestors.values()].some((a) => !isInlineText(a.originalContent))) {
+        // Text goes line by line, anything else as a whole to the change that wrote
+        // it last.
+        const parentContent = parentSnapshot[filePath];
+        const byChange =
+          isInlineText(currentContent) && isInlineText(parentContent)
+            ? await absorbLines(filePath, workingChange.parents[0], currentContent)
+            : null;
+        if (!byChange) {
           const ancestor = await this._findFileAncestor(filePath, workingChange.parents);
           if (ancestor) {
             ancestorModifications[ancestor.changeId] ??= {};
@@ -5446,21 +5543,9 @@ export async function createJJ(options) {
           }
           continue;
         }
-
-        // Group line modifications by ancestor
-        // lineAncestors is a Map: ancestorId -> { lines: Map(lineNum -> lineContent), originalContent }
-        for (const [ancestorId, { lines, originalContent }] of lineAncestors.entries()) {
-          if (!ancestorModifications[ancestorId]) {
-            ancestorModifications[ancestorId] = {};
-          }
-
-          // Reconstruct file with modified lines
-          const originalLines = originalContent.split('\n');
-          for (const [lineNum, newContent] of lines.entries()) {
-            originalLines[lineNum] = newContent;
-          }
-
-          ancestorModifications[ancestorId][filePath] = originalLines.join('\n');
+        for (const [ancestorId, content] of byChange) {
+          ancestorModifications[ancestorId] ??= {};
+          ancestorModifications[ancestorId][filePath] = content;
         }
       }
 
@@ -5546,27 +5631,8 @@ export async function createJJ(options) {
         );
       }
 
-      // Update working copy to reflect absorbed changes
-      // Working copy should now match parent's new state (after absorption) plus any new files
-      const updatedParent = await graph.getChange(workingChange.parents[0]);
-      const newWorkingSnapshot =
-        updatedParent && updatedParent.fileSnapshot ? { ...updatedParent.fileSnapshot } : {};
-
-      // Add new files that weren't absorbed
-      for (const [filePath, content] of Object.entries(currentSnapshot)) {
-        if (parentSnapshot[filePath] === undefined) newWorkingSnapshot[filePath] = content;
-      }
-
-      const originalParent = originalStates.get(workingChange.parents[0]);
-      if (updatedParent && originalParent) {
-        workingChange.executables = replayExecutables(
-          await modesOf(workingChange),
-          originalParent,
-          await modesOf(updatedParent)
-        );
-      }
-      workingChange.fileSnapshot = newWorkingSnapshot;
-      await graph.updateChange(workingChange);
+      // The files on disk stay as they are. What was not absorbed is still the
+      // difference to the parent.
 
       // Record operation
       await oplog.recordOperation({
@@ -5637,142 +5703,6 @@ export async function createJJ(options) {
             }
           } else {
             // No parent = root change, so this is where the file was added
-            isModified = true;
-          }
-
-          if (isModified) {
-            return change;
-          }
-        }
-
-        // Continue to parents
-        if (change.parents) {
-          queue.push(...change.parents);
-        }
-      }
-
-      return null;
-    },
-
-    /**
-     * Find which ancestors last modified each line in a file
-     *
-     * @private
-     * @param {string} filePath - File path
-     * @param {string} parentContent - Content from parent change
-     * @param {string} currentContent - Current working copy content
-     * @param {string[]} startingPoints - Change IDs to start search from (parent changeIds)
-     * @returns {Promise<Map<any, any>>} Map of ancestorId -> { lines: Map(lineNum -> content), originalContent }
-     */
-    async _findLineAncestors(filePath, parentContent, currentContent, startingPoints) {
-      if (!startingPoints || startingPoints.length === 0) {
-        return new Map();
-      }
-
-      // Split into lines and find which lines changed
-      const parentLines = parentContent.split('\n');
-      const currentLines = currentContent.split('\n');
-
-      // Find modified line numbers
-      const modifiedLineNums = [];
-      const maxLen = Math.max(parentLines.length, currentLines.length);
-
-      for (let i = 0; i < maxLen; i++) {
-        const parentLine = i < parentLines.length ? parentLines[i] : undefined;
-        const currentLine = i < currentLines.length ? currentLines[i] : undefined;
-
-        if (parentLine !== currentLine) {
-          modifiedLineNums.push(i);
-        }
-      }
-
-      // For each modified line, find which ancestor last modified it
-      const ancestorMap = new Map(); // ancestorId -> { lines: Map(lineNum -> content), originalContent }
-
-      for (const lineNum of modifiedLineNums) {
-        const newContent = lineNum < currentLines.length ? currentLines[lineNum] : undefined;
-
-        // Find which ancestor last modified this line
-        const ancestor = await this._findLineAncestor(
-          filePath,
-          lineNum,
-          parentLines[lineNum],
-          startingPoints
-        );
-
-        if (ancestor) {
-          if (!ancestorMap.has(ancestor.changeId)) {
-            ancestorMap.set(ancestor.changeId, {
-              lines: new Map(),
-              originalContent: ancestor.fileSnapshot[filePath] || '',
-            });
-          }
-
-          ancestorMap.get(ancestor.changeId).lines.set(lineNum, newContent);
-        }
-      }
-
-      return ancestorMap;
-    },
-
-    /**
-     * Find which ancestor last modified a specific line in a file
-     *
-     * @private
-     * @param {string} filePath - File path
-     * @param {number} lineNum - Line number (0-indexed)
-     * @param {string} parentLine - Line content from parent
-     * @param {string[]} startingPoints - Change IDs to start search from
-     * @returns {Promise<Object|null>} Ancestor change that last modified this line
-     */
-    async _findLineAncestor(filePath, lineNum, parentLine, startingPoints) {
-      if (!startingPoints || startingPoints.length === 0) {
-        return null;
-      }
-
-      // BFS to find most recent ancestor that MODIFIED this specific line
-      const queue = [...startingPoints];
-      const visited = new Set();
-
-      while (queue.length > 0) {
-        const changeId = queue.shift();
-
-        if (visited.has(changeId)) {
-          continue;
-        }
-        visited.add(changeId);
-
-        const change = await graph.getChange(changeId);
-        if (!change) {
-          continue;
-        }
-
-        // Check if this change has the file
-        if (change.fileSnapshot && change.fileSnapshot[filePath] !== undefined) {
-          const changeContent = change.fileSnapshot[filePath];
-          const changeLines = changeContent.split('\n');
-          const changeLine = lineNum < changeLines.length ? changeLines[lineNum] : undefined;
-
-          // Check if this change MODIFIED this specific line
-          let isModified = false;
-
-          if (change.parents && change.parents.length > 0) {
-            const parent = await graph.getChange(change.parents[0]);
-            if (parent && parent.fileSnapshot && parent.fileSnapshot[filePath] !== undefined) {
-              const parentContent = parent.fileSnapshot[filePath];
-              const parentLines = parentContent.split('\n');
-              const parentLine = lineNum < parentLines.length ? parentLines[lineNum] : undefined;
-
-              // This change modified this line if the content is different
-              if (changeLine !== parentLine) {
-                isModified = true;
-              }
-            } else {
-              // Parent doesn't have file, so this change added it (and this line)
-              isModified = true;
-            }
-          } else {
-            // No parent = root change, so this is where the line was added
             isModified = true;
           }
 
