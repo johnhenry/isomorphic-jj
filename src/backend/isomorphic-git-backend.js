@@ -972,20 +972,8 @@ export class IsomorphicGitBackend {
     const viewId = randomHex(64);
     const emptyTreeId = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'; // Git's empty tree hash
 
-    // Get the initial commit from Git
-    let initialCommitId = '0000000000000000000000000000000000000000';
-    try {
-      const headOid = await git.resolveRef({
-        fs: this.fs,
-        dir: this.dir,
-        ref: 'HEAD',
-      });
-      if (headOid) {
-        initialCommitId = randomHex(64);
-      }
-    } catch (error) {
-      // No initial commit yet
-    }
+    // The root of jj. jj finds the commits of the Git repository itself.
+    const initialCommitId = '0000000000000000000000000000000000000000';
 
     // Create checkout file
     const checkout = new JJCheckout(this.fs, this.dir);

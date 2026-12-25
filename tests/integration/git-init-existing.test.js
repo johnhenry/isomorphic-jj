@@ -7,6 +7,7 @@ import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import git from 'isomorphic-git';
+import { JJViewStore } from '../../src/core/jj-view-store.js';
 import { createJJ } from '../../src/index.js';
 
 const user = { userName: 'T', userEmail: 't@example.com' };
@@ -88,6 +89,14 @@ describe('git.init() in a repository with commits', () => {
     await jj.describe({ message: 'four' });
     expect(run('log', '--format=%s', 'main')).toBe('four\nthree\ntwo\none');
     expect(run('show', 'main:b.txt')).toBe('b');
+  });
+
+  it('writes commit IDs that jj can read', async () => {
+    await init();
+    const [view] = fs.readdirSync(at('.jj/repo/op_store/views'));
+    const { head_ids, wc_commit_ids } = await new JJViewStore(fs, dir).readView(view);
+    const ids = [...head_ids, ...Object.values(wc_commit_ids)];
+    expect(ids.map((bytes) => bytes.length)).toEqual([20, 20]);
   });
 
   it('init() does the same', async () => {

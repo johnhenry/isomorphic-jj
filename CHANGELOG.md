@@ -106,6 +106,9 @@
 - Committed links that lead to a directory or to nothing stay as they are after
   `new()` and `edit()`, and a changed target is recorded
   ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
+- `jj` can open a repository that `git.init()` made in a Git repository with commits. It
+  failed with "Invalid hash length"
+  ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
 - A change keeps its Git commit when nothing in it is different. `edit()` of a change
   made from a commit of your own made that commit again
   ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
