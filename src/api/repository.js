@@ -190,6 +190,9 @@ export async function createJJ(options) {
   /** Set while undo(), redo() or operations.restore() runs. */
   let isReversal = false;
 
+  /** Set while a method runs before which the branch had no commit to protect. */
+  let mayLeaveGitCommit = false;
+
   /** Set while the steps of an operation run that is recorded already. */
   let isPartOfOperation = false;
 
@@ -1790,11 +1793,19 @@ export async function createJJ(options) {
     const head = await gitBackend.readRef('HEAD');
     const target = recommitted.has(checkedOut) ? checkedOut : replaced.get(head);
     let mark = await readHeadMark();
-    // edit() or new() of a change somewhere else: that is where the branch has to go.
+    // edit(), new() or rebase() to somewhere else: that is where the branch has to go.
     const previous = (await oplog.list()).at(-1)?.view?.workingCopy;
-    if (!isReversal && previous && previous !== checkedOut && mark && mark.commit === head) {
+    const isMove = mayLeaveGitCommit || (previous && previous !== checkedOut);
+    if (!isReversal && isMove && mark?.gitCommit && mark.commit === head) {
+      const { gitCommit } = mark;
       const change = baseGraph.nodes.get(checkedOut);
-      if (mark.gitCommit && change && !(await isOnTopOf(change, mark.gitCommit))) {
+      const isThere = [...baseGraph.nodes.values()].some((node) => node.commitId === gitCommit);
+      if (change && isThere && !(await isOnTopOf(change, gitCommit))) {
+        const short = gitCommit.slice(0, 7);
+        console.warn(
+          `The working copy is not on top of commit ${short} any more, which Git made. The Git ` +
+            `branch goes where the working copy is. To keep a branch there: git branch <name> ${short}`
+        );
         mark = { commit: head };
         await storage.write(GIT_HEAD_PATH, mark);
       }
@@ -6982,6 +6993,16 @@ export async function createJJ(options) {
         await bookmarks.save();
         // Note: graph.save() not needed - addChange() saves automatically
 
+        // The commit that GIT_HEAD_MOVED names has to be in log(), also when abandon() or
+        // operations.restore() took its change away.
+        const missing = await findForeignHead();
+        const found = missing && (await graph.findChangeByCommitId(missing));
+        if (found?.abandoned) {
+          found.abandoned = false;
+          await graph.updateChange(found);
+        }
+        const hidden = (await oplog.list()).at(-1)?.view?.hiddenChanges || [];
+
         // Record operation
         await oplog.recordOperation({
           timestamp: new Date().toISOString(),
@@ -6993,6 +7014,9 @@ export async function createJJ(options) {
             remoteBookmarks: {},
             heads: [],
             workingCopy: workingCopy.getCurrentChangeId(),
+            ...(found && {
+              hiddenChanges: hidden.filter((/** @type {string} */ id) => id !== found.changeId),
+            }),
           },
         });
 
@@ -10427,7 +10451,13 @@ export async function createJJ(options) {
       const { parents, from, insertAfter, newParent, to, destination } = args[0] || {};
       const onto = { new: [parents, from, insertAfter], moveChange: [newParent, to, destination] };
       await assertNoForeignHead(onto[/** @type {'new'|'moveChange'} */ (name)]?.flat());
-      return method.apply(this, args);
+      const outer = mayLeaveGitCommit;
+      mayLeaveGitCommit = true;
+      try {
+        return await method.apply(this, args);
+      } finally {
+        mayLeaveGitCommit = outer;
+      }
     };
   }
 
