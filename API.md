@@ -743,8 +743,11 @@ edited a file that has a conflict now, its own version stays and no conflict is 
 A change above that does not edit a file with a conflict gets the markers too, and
 `changes` of the conflict names it. All this also goes for `rebase()`.
 
-With `autoSnapshot: false`, files that
-nothing tracks stay on disk and are not recorded.
+For a new file with the same name, and a file that has a conflict now, its own version is
+its whole old file. The diff of that change can then also take back other lines that came
+from below. Look at it with `diff()` once the conflict is resolved.
+
+With `autoSnapshot: false`, files that nothing tracks stay on disk and are not recorded.
 
 **Example**:
 ```javascript
@@ -1818,7 +1821,7 @@ const change = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === co
 await jj.new({ parents: [change.changeId] });
 ```
 
-`git.import()` alone is not enough: the working copy has to be on top of the commit. Instead of `new()`, `rebase({ changeId, newParent })` puts your change on it, and `edit()` checks it out. `undo()` of these protects the commit again.
+`git.import()` alone is not enough: the working copy has to be on top of the commit. Instead of `new()`, `rebase({ changeId, newParent })` puts your change on it. Do not use `edit()` on an imported commit you want to keep: the next command that records something makes the commit again, with "Imported from Git ref ..." and your name in place of its message and author ([#124](https://github.com/johnhenry/isomorphic-jj/issues/124)). `undo()` of `new()` or `rebase()` protects the commit again.
 
 What you changed since the last `describe()` is in the change that was checked out before, also when the Git commit has it too. A switch to an older branch, a new branch and `git reset` to an earlier commit need none of this.
 
