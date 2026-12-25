@@ -5925,8 +5925,7 @@ export async function createJJ(options) {
           const parentQ = change.parents[j];
 
           // Get all ancestors of parentQ
-          const ancestorsQ = await this.log({ revisions: [parentQ] });
-          const ancestorIds = ancestorsQ.map((/** @type {any} */ c) => c.changeId);
+          const ancestorIds = await revset.getAncestors(parentQ);
 
           // If parentP is in the ancestors of parentQ, then parentP is redundant
           if (ancestorIds.includes(parentP)) {
