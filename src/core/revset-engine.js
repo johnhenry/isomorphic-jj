@@ -39,6 +39,17 @@ import { JJError } from '../utils/errors.js';
 // ============================================================================
 
 /**
+ * When a change was committed, in milliseconds. The API records ISO strings;
+ * `timestamp` may also be a number of milliseconds.
+ *
+ * @param {any} change
+ * @returns {number} 0 when the change has no committer time
+ */
+function commitTime(change) {
+  return new Date(change.committer?.timestamp || 0).getTime();
+}
+
+/**
  * Find the index of the `)` matching the `(` at `openIndex`, respecting
  * nested parentheses and single/double-quoted strings — so a quoted argument
  * containing a literal `(`, `)`, or `,` (e.g. `description("a (b), c")`)
@@ -1696,11 +1707,7 @@ export class RevsetEngine {
     const all = this.graph.getAll();
 
     // Sort by committer timestamp (most recent first)
-    const sorted = all.sort((a, b) => {
-      const timeA = a.committer?.timestamp || 0;
-      const timeB = b.committer?.timestamp || 0;
-      return timeB - timeA;
-    });
+    const sorted = all.sort((a, b) => commitTime(b) - commitTime(a));
 
     return sorted.slice(0, count).map((c) => c.changeId);
   }
@@ -1731,7 +1738,7 @@ export class RevsetEngine {
 
     return all
       .filter((c) => {
-        const timestamp = c.committer?.timestamp || 0;
+        const timestamp = commitTime(c);
         return timestamp >= cutoffTime;
       })
       .map((c) => c.changeId);
@@ -1751,7 +1758,7 @@ export class RevsetEngine {
 
     return all
       .filter((c) => {
-        const timestamp = c.committer?.timestamp || 0;
+        const timestamp = commitTime(c);
         return timestamp >= sinceTime;
       })
       .map((c) => c.changeId);
@@ -1773,7 +1780,7 @@ export class RevsetEngine {
 
     return all
       .filter((c) => {
-        const timestamp = c.committer?.timestamp || 0;
+        const timestamp = commitTime(c);
         return timestamp >= startTime && timestamp <= endTime;
       })
       .map((c) => c.changeId);
