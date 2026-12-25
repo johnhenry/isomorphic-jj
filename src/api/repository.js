@@ -190,8 +190,11 @@ export async function createJJ(options) {
   /** Set while undo(), redo() or operations.restore() runs. */
   let isReversal = false;
 
-  /** Set while a method runs before which the branch had no commit to protect. */
-  let mayLeaveGitCommit = false;
+  /**
+   * HEAD, while a method runs that found no commit to protect there.
+   * @type {string|null}
+   */
+  let checkedHead = null;
 
   /** Set while the steps of an operation run that is recorded already. */
   let isPartOfOperation = false;
@@ -1666,6 +1669,15 @@ export async function createJJ(options) {
     return false;
   };
 
+  /** @param {string} commitId */
+  const warnLeft = (commitId) => {
+    const short = commitId.slice(0, 7);
+    console.warn(
+      `The working copy is not on top of commit ${short} any more, which Git made. The Git ` +
+        `branch goes where the working copy is. To keep a branch there: git branch <name> ${short}`
+    );
+  };
+
   /**
    * Whether a change had the commit earlier, for example after `git reset` to it. Then
    * git.import() can have imported it again.
@@ -1809,21 +1821,18 @@ export async function createJJ(options) {
     if (mark?.gitCommit) mark.gitCommit = newest.get(mark.gitCommit) || mark.gitCommit;
     // edit(), new() or rebase() to somewhere else: that is where the branch has to go.
     const previous = (await oplog.list()).at(-1)?.view?.workingCopy;
-    const isMove = mayLeaveGitCommit || (previous && previous !== checkedOut);
+    const isMove = checkedHead || (previous && previous !== checkedOut);
     if (!isReversal && isMove && mark?.gitCommit && mark.commit === head) {
       const { gitCommit } = mark;
       const change = baseGraph.nodes.get(checkedOut);
       const isThere = [...baseGraph.nodes.values()].some((node) => node.commitId === gitCommit);
       if (change && isThere && !(await isOnTopOf(change, gitCommit))) {
-        const short = gitCommit.slice(0, 7);
-        console.warn(
-          `The working copy is not on top of commit ${short} any more, which Git made. The Git ` +
-            `branch goes where the working copy is. To keep a branch there: git branch <name> ${short}`
-        );
+        warnLeft(gitCommit);
         mark = { commit: head };
         await storage.write(GIT_HEAD_PATH, mark);
       }
     }
+    const isReversed = isReversal;
     isReversal = false;
     const before = new Set(replaced.keys());
     recommitted.clear();
@@ -1833,7 +1842,9 @@ export async function createJJ(options) {
     if (!isCommitId(commitId) || commitId === head) return;
     // The operation has been carried out by now, so leave the branch and go on.
     const foreign = await findForeignHead(before);
-    if (foreign) {
+    if (foreign && !isReversed && checkedHead === head) {
+      warnLeft(foreign);
+    } else if (foreign) {
       console.warn(`The Git branch stays at ${foreign}, a commit that isomorphic-jj did not make`);
       return;
     }
@@ -10467,12 +10478,12 @@ export async function createJJ(options) {
       const { parents, from, insertAfter, newParent, to, destination } = args[0] || {};
       const onto = { new: [parents, from, insertAfter], moveChange: [newParent, to, destination] };
       await assertNoForeignHead(onto[/** @type {'new'|'moveChange'} */ (name)]?.flat());
-      const outer = mayLeaveGitCommit;
-      mayLeaveGitCommit = true;
+      const outer = checkedHead;
+      checkedHead = (await gitBackend?.readRef?.('HEAD')) || null;
       try {
         return await method.apply(this, args);
       } finally {
-        mayLeaveGitCommit = outer;
+        checkedHead = outer;
       }
     };
   }
