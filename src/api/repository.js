@@ -32,7 +32,7 @@ import { isWorkingCopyPath, validatePath, withoutTrailingSlash } from '../utils/
 import { generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
 import { lstat } from '../utils/lstat.js';
-import { assertNoLinkedMetadata, guardMetadata } from '../utils/metadata-fs.js';
+import { assertOwnMetadata, guardMetadata } from '../utils/metadata-fs.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
 // Files under .jj/ whose previous content every operation records, so undo()
@@ -93,7 +93,7 @@ export async function createJJ(options) {
     });
   }
 
-  await assertNoLinkedMetadata(fs, dir);
+  await assertOwnMetadata(options.fs, dir);
 
   // Create core components
   const storage = /** @type {any} */ (new Storage(fs, dir));
@@ -1511,7 +1511,7 @@ export async function createJJ(options) {
   /**
    * Write the files of a new clone. Refuses, as jj does, a commit with a `.jj` in it
    * at any depth: the library would take it for its own, and follow its links. On
-   * any error the clone is removed, as git.clone() does.
+   * any error the clone is removed, or the error says what is left of it.
    *
    * @param {any} git - isomorphic-git
    * @param {string} cloneDir
@@ -1544,8 +1544,13 @@ export async function createJJ(options) {
       }
       await git.checkout({ ...at, onProgress });
     } catch (error) {
-      if (!wasThere.git) await removeAll(`${cloneDir}/.git`).catch(() => {});
-      if (!wasThere.directory) await fs.promises.rmdir?.(cloneDir).catch(() => {});
+      const left = wasThere.directory ? `${cloneDir}/.git` : cloneDir;
+      if (!(wasThere.directory && wasThere.git)) {
+        await removeAll(left).catch((failure) => {
+          error.message += `. ${left} could not be removed: ${failure.message}`;
+          error.left = left;
+        });
+      }
       throw error;
     }
   }
@@ -1636,7 +1641,7 @@ export async function createJJ(options) {
      * to match the JJ CLI semantics.
      */
     async init(/** @type {Record<string, any>} */ opts = {}) {
-      await assertNoLinkedMetadata(fs, dir);
+      await assertOwnMetadata(options.fs, dir);
 
       // If Git backend is available, delegate to jj.git.init()
       if (gitBackend) {
@@ -6279,7 +6284,7 @@ export async function createJJ(options) {
           });
         }
 
-        await assertNoLinkedMetadata(fs, dir);
+        await assertOwnMetadata(options.fs, dir);
 
         // Initialize Git backend
         await gitBackend.init({
@@ -6461,7 +6466,7 @@ export async function createJJ(options) {
             .replace(/\.git$/, '');
         const fullCloneDir = path.join(dir, cloneDir);
 
-        await assertNoLinkedMetadata(fs, fullCloneDir);
+        await assertOwnMetadata(options.fs, fullCloneDir);
         const wasThere = {
           directory: Boolean(await contents.lstat(fullCloneDir)),
           git: Boolean(await contents.lstat(`${fullCloneDir}/.git`)),
@@ -6497,6 +6502,7 @@ export async function createJJ(options) {
           const code = networkCodes.includes(error.code) ? 'NETWORK_ERROR' : 'CLONE_FAILED';
           throw new JJError(code, `Clone failed: ${error.message}`, {
             ...(error.context?.files && { files: error.context.files }),
+            ...(error.left && { left: error.left }),
             originalError: error,
           });
         }

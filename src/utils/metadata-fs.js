@@ -1,19 +1,22 @@
 /**
- * The library keeps its own files in `.jj`. A repository made elsewhere can bring
- * symbolic links there, and writing through one would change a file outside. The
- * library makes no links in `.jj`, so it refuses all of them.
+ * The library keeps its own files in `.jj` and trusts them. A repository made
+ * elsewhere can bring a `.jj` with a history made up by someone else, or with
+ * symbolic links, and writing through one would change a file outside. So a `.jj`
+ * that Git tracks is refused, and every link in it.
  */
 
 import { JJError } from './errors.js';
+import { utf8Encode } from './bytes.js';
+import { tracksMetadata } from './git-index.js';
 import { lstat } from './lstat.js';
-import { join } from './posix-path.js';
+import { dirname, join } from './posix-path.js';
 import { withSlashes } from './validation.js';
 
 /** Work on a link itself: only the directories above it have to be real. */
 const ON_THE_LINK = new Set(['lstat', 'readlink', 'unlink', 'rm', 'rmdir', 'symlink']);
 const TWO_PATHS = new Set(['rename', 'link', 'copyFile', 'cp']);
 /** Many files. Each is checked when it is used, by the guard and by its hash. */
-const NOT_LISTED = 'repo/store/files';
+const STORED_FILES = 'repo/store/files';
 
 /** @param {string} fullPath */
 const isLinked = (fullPath) =>
@@ -22,6 +25,23 @@ const isLinked = (fullPath) =>
     suggestion:
       'It may come from the repository itself and lead anywhere. Look at it, then remove it',
   });
+
+/** @param {string} dir */
+const isTracked = (dir) =>
+  new JJError('TRACKED_METADATA', `Git tracks the .jj directory of ${dir}`, {
+    path: `${dir}/.jj`,
+    suggestion:
+      'It may come from whoever made the repository. Take it out of Git with ' +
+      '"git rm -r --cached .jj" and commit that. Unless the files are your own, delete the ' +
+      'directory too',
+  });
+
+/**
+ * @param {any} error
+ * @returns {boolean} True for an error of this file, to be passed on as it is
+ */
+export const isMetadataError = (error) =>
+  error?.code === 'LINKED_METADATA' || error?.code === 'TRACKED_METADATA';
 
 /**
  * @param {any} fs
@@ -38,9 +58,75 @@ async function look(fs, fullPath) {
 }
 
 /**
+ * @param {any} fs
+ * @param {string} dir - A directory with a `.git`
+ * @returns {Promise<string|null>} The Git index of it, null when there is no `.git`
+ */
+async function findIndex(fs, dir) {
+  const git = await look(fs, `${dir}/.git`);
+  if (!git) return null;
+  if (!git.isFile()) return `${dir}/.git/index`;
+  // A worktree or a submodule.
+  const text = String(await fs.promises.readFile(`${dir}/.git`, 'utf8'));
+  const target = withSlashes(text.replace(/^gitdir: /, '').trim());
+  return `${/^\/|^[a-z]:\//i.test(target) ? target : join(dir, target)}/index`;
+}
+
+/**
+ * @param {any} fs
+ * @param {string} dir - Repository directory
+ * @returns {() => Promise<void>} Throws when the Git repository in `dir` tracks `.jj`. The
+ *   index is only read again after a change
+ */
+function trackedCheck(fs, dir) {
+  let known = '';
+  return async () => {
+    const index = await findIndex(fs, dir);
+    const stats = index && (await fs.promises.stat(index).catch(() => null));
+    if (!stats) return;
+    const stamp = [index, stats.mtimeMs, stats.ctimeMs, stats.size, stats.ino].join(' ');
+    if (stamp === known) return;
+    if (await isTrackedIn(fs, index, '')) throw isTracked(dir);
+    known = stamp;
+  };
+}
+
+/**
+ * @param {any} fs
+ * @param {string} index
+ * @param {string} directory - Relative to the top of the Git repository
+ */
+async function isTrackedIn(fs, index, directory) {
+  const data = await fs.promises.readFile(index).catch(() => '');
+  return tracksMetadata(typeof data === 'string' ? utf8Encode(data) : data, directory);
+}
+
+/**
+ * The same for a directory in a Git repository that begins further up.
+ *
+ * @param {any} fs
+ * @param {string} dir
+ * @returns {Promise<void>}
+ */
+async function assertNotTracked(fs, dir) {
+  const real = await Promise.resolve(fs.promises.realpath?.(dir)).catch(() => undefined);
+  const from = withSlashes(real || dir);
+  for (let top = from; ; top = dirname(top)) {
+    const index = await findIndex(fs, top);
+    if (index) {
+      const directory = from.slice(top.length).replace(/^\//, '');
+      if (await isTrackedIn(fs, index, directory)) throw isTracked(dir);
+      return;
+    }
+    if (dirname(top) === top || top === '.') return;
+  }
+}
+
+/**
  * A filesystem that throws LINKED_METADATA instead of following a symbolic link in
- * the `.jj` of a repository. Everything the library reads and writes there goes
- * through it, so that no caller has to remember to check.
+ * the `.jj` of a repository, and TRACKED_METADATA for a `.jj` that came with a commit.
+ * Everything the library reads and writes there goes through it, so that no caller has
+ * to remember to check.
  *
  * @param {any} fs - Filesystem implementation
  * @param {string} dir - Repository directory
@@ -49,6 +135,7 @@ async function look(fs, fullPath) {
 export function guardMetadata(fs, dir) {
   if (typeof dir !== 'string') return fs;
   const root = join(withSlashes(dir), '.jj');
+  const checkTracked = trackedCheck(fs, dir);
 
   const check = async (/** @type {any} */ given, /** @type {boolean} */ onTheLink) => {
     if (typeof given !== 'string' || !given.includes('.jj')) return;
@@ -58,6 +145,8 @@ export function guardMetadata(fs, dir) {
     const paths = [root];
     if (names[0]) for (const name of names) paths.push(`${paths.at(-1)}/${name}`);
     if (onTheLink) paths.pop();
+    // Not for each stored file: there are many, and their name is their hash.
+    if (!fullPath.startsWith(`${root}/${STORED_FILES}/`)) await checkTracked();
     for (const path of paths) {
       const stats = await look(fs, path);
       if (!stats) return;
@@ -85,21 +174,22 @@ export function guardMetadata(fs, dir) {
 }
 
 /**
- * Throw when the `.jj` of a repository is a symbolic link or has one in it. A
- * file, as in a workspace, is fine.
+ * Throw when the `.jj` of a repository is a symbolic link, has one in it, or is tracked
+ * by Git. A file, as in a workspace, is fine.
  *
  * @param {any} fs - Filesystem implementation
  * @param {string} dir - Repository directory
  * @returns {Promise<void>}
  */
-export async function assertNoLinkedMetadata(fs, dir) {
+export async function assertOwnMetadata(fs, dir) {
   const check = async (/** @type {string} */ fullPath, /** @type {string} */ name) => {
     const stats = await look(fs, fullPath);
     if (stats?.isSymbolicLink?.()) throw isLinked(fullPath);
-    if (!stats?.isDirectory() || name === NOT_LISTED || !fs.promises.readdir) return;
+    if (!stats?.isDirectory() || name === STORED_FILES || !fs.promises.readdir) return;
     for (const entry of await fs.promises.readdir(fullPath)) {
       await check(`${fullPath}/${entry}`, name ? `${name}/${entry}` : entry);
     }
   };
+  await assertNotTracked(fs, dir);
   await check(`${dir}/.jj`, '');
 }

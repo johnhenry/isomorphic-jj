@@ -56,6 +56,26 @@ export const withoutTrailingSlash = (filePath) => {
 const IGNORED_IN_NAMES = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
 
 /**
+ * @param {string} name - One part of a path
+ * @returns {string} The name that macOS and Windows may take it for
+ */
+const plainName = (name) => {
+  const plain = name
+    .replace(IGNORED_IN_NAMES, '')
+    .split(':')[0]
+    .replace(/[. ]+$/, '')
+    .toLowerCase();
+  if (plain === 'git~1') return '.git';
+  return plain === 'jj~1' && isWindows() ? '.jj' : plain;
+};
+
+/**
+ * @param {string} name - One part of a path
+ * @returns {boolean} True for `.jj`, under any spelling that macOS or Windows take for it
+ */
+export const isMetadataName = (name) => plainName(name) === '.jj';
+
+/**
  * A `:` is an ordinary character in a name, except on Windows, where `C:x` is a
  * place on a drive and `a:b` a hidden stream of the file `a`.
  *
@@ -68,11 +88,7 @@ export function isWorkingCopyPath(filePath) {
   if (filePath !== withoutTrailingSlash(filePath)) return false;
   return filePath.split(/[/\\]/).every((part) => {
     if (part === '..' || (isWindows() && part.includes(':'))) return false;
-    const name = part
-      .replace(IGNORED_IN_NAMES, '')
-      .split(':')[0]
-      .replace(/[. ]+$/, '');
-    return !['.git', '.jj', 'git~1'].includes(name.toLowerCase());
+    return !['.git', '.jj'].includes(plainName(part));
   });
 }
 

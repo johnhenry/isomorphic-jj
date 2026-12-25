@@ -13,7 +13,7 @@ import { JJTreeState } from '../core/jj-tree-state.js';
 import { JJOperationStore } from '../core/jj-operation-store.js';
 import { JJViewStore } from '../core/jj-view-store.js';
 import { randomHex } from '../utils/id-generation.js';
-import { assertNoLinkedMetadata } from '../utils/metadata-fs.js';
+import { assertOwnMetadata } from '../utils/metadata-fs.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
 /**
@@ -703,7 +703,7 @@ export class IsomorphicGitBackend {
    * @private
    */
   async _createJJRepoStructure() {
-    await assertNoLinkedMetadata(this.fs, this.dir);
+    await assertOwnMetadata(this.fs, this.dir);
     const jjDir = `${this.dir}/.jj`;
     const jjRepo = `${jjDir}/repo`;
 

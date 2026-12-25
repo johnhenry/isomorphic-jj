@@ -66,8 +66,14 @@
   and `restore()` replaces the link itself.
 - `createJJ()`, `init()` and `git.init()` throw `LINKED_METADATA` when `.jj`, or
   something in it, is a symbolic link, and nothing is read or written through one.
-  `workspace.add()` throws it for a `.git` or `.jj` that is a link. A `.jj` file, as
-  in a workspace, still works.
+  `workspace.add()` throws it for a `.git` or `.jj` that is a link. If you linked
+  `.jj` on purpose, for example to another disk, make it a real directory, or move
+  the whole repository there and open it by its real path. A `.jj` file, as in a
+  workspace, still works.
+- They throw `TRACKED_METADATA` when Git tracks `.jj`, and so does an open repository
+  after a pull that brings one: the state in it may be made up by someone else. Take
+  it out of Git with `git rm -r --cached .jj` and commit that. Unless the files are
+  your own, delete the directory too.
 - `git.clone()` throws `CLONE_FAILED`, lists the `files`, and removes the clone when
   the repository has an entry named `.jj` at any depth, or another name that is
   reserved. `jj` refuses it as well.

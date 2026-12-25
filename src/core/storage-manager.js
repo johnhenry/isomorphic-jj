@@ -6,6 +6,7 @@
 
 import { JJError } from '../utils/errors.js';
 import { KeyedMutex } from '../utils/mutex.js';
+import { isMetadataError } from '../utils/metadata-fs.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
 export class Storage {
@@ -129,6 +130,7 @@ export class Storage {
       if (error.code === 'ENOENT') {
         return null;
       }
+      if (isMetadataError(error)) throw error;
       throw new JJError('STORAGE_READ_FAILED', `Failed to read ${path}: ${error.message}`, {
         path: fullPath,
         originalError: error,
@@ -191,6 +193,7 @@ export class Storage {
         // Best-effort cleanup; ignore if the temp file is already gone.
       }
 
+      if (isMetadataError(error)) throw error;
       throw new JJError('STORAGE_WRITE_FAILED', `Failed to write ${path}: ${error.message}`, {
         path: fullPath,
         originalError: error,
@@ -218,6 +221,7 @@ export class Storage {
       if (error.code === 'ENOENT') {
         return [];
       }
+      if (isMetadataError(error)) throw error;
       throw new JJError('STORAGE_READ_FAILED', `Failed to read ${path}: ${error.message}`, {
         path: fullPath,
         originalError: error,
@@ -255,6 +259,7 @@ export class Storage {
         await this._writeLocked(path, existing + line + '\n');
       });
     } catch (error) {
+      if (isMetadataError(error)) throw error;
       throw new JJError('STORAGE_WRITE_FAILED', `Failed to append to ${path}: ${error.message}`, {
         path: fullPath,
         originalError: error,
