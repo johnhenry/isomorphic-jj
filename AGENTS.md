@@ -85,10 +85,15 @@ drivers are known, deliberate gaps — see the README's Security model
 
 ## Releases
 
-Bump `version` in `package.json` in a PR, add the `CHANGELOG.md` entry
-(`RELEASING.md` has the full checklist), merge, then
-`gh release create v<version>` — the release event triggers
-`.github/workflows/publish.yml`, which is idempotent (skips if the version
-is already on npm). A separate `publish-unscoped.yml` exists to publish a
-final bridge release under the old unscoped `isomorphic-jj` name — see
-`RELEASING.md` before touching it.
+`main` is the release branch. Bump `version` in `package.json` and add the
+`CHANGELOG.md` entry in a PR; merging it releases.
+`.github/workflows/publish.yml` runs on every push to `main` (and manually via
+`workflow_dispatch`): it gates on lint, format,
+types, the tests with coverage, and the build, then publishes if that version is
+not on npm yet, and does nothing otherwise. After publishing, the workflow
+creates the `v<version>` tag and the GitHub Release itself; do not push a tag
+or run `gh release create` by hand -- nothing listens for either.
+
+The same push also runs `.github/workflows/publish-unscoped.yml`, which
+publishes the same version as the unscoped `isomorphic-jj`, a permanent mirror.
+So one merge releases two npm packages. `RELEASING.md` has the details.
