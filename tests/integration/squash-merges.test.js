@@ -162,7 +162,7 @@ it.each(['squash', 'rebase'])('%s() changes nothing when a file is unreadable', 
   const before = [onDisk(), (await jj.operations.list()).length];
   const { readFile } = fs.promises;
   jest.spyOn(fs.promises, 'readFile').mockImplementation(async (file, ...rest) => {
-    if (String(file) === path.join(dir, 'b')) {
+    if (path.normalize(String(file)) === path.join(dir, 'b')) {
       throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
     }
     return readFile.call(fs.promises, file, ...rest);
