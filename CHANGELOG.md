@@ -52,8 +52,18 @@
   `notRecorded`
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - When a change gets a new Git commit, its descendants get one too, so that each
-  commit has the commit of the parent change as its parent. The current Git branch
-  follows the working-copy change; it used to go to the change described last
+  commit has the commit of the parent change as its parent. **Rewording or editing a
+  change that you have pushed rewrites its commit and those of all its descendants,
+  so the remote rejects the next push unless you force it.** The current Git branch
+  follows the working-copy change: `edit()` and then `describe()` of an older change
+  move the branch to that change. It used to go to the change described last
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- Operations throw `GIT_INDEX_DAMAGED`, and change nothing, while Git's index file
+  cannot be read. A missing one is made again from the current commit
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- The files of a submodule that is checked out, and of any other Git repository in a
+  subdirectory, are not recorded, as in Git and `jj`. A submodule stays the
+  submodule that the parent commit has
   ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
 - The Git index has no influence on commits. What you staged yourself stays staged
   and is not committed. It used to go into the next commit, and every operation

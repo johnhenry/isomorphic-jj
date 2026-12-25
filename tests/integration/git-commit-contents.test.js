@@ -397,15 +397,35 @@ describe('issue #82 — .gitignore, sparse patterns, the index', () => {
     expect((await status()).map(([name]) => name)).toEqual(['forced.env', 'staged-only.txt']);
   });
 
-  it('commits while the index has unmerged entries or cannot be read', async () => {
+  it('makes a missing index again', async () => {
+    await put('a.txt', 'a');
+    await put('dir/b.txt', 'b');
+    await jj.describe({ message: 'one' });
+    await jj.new();
+    await fs.promises.rm(at('.git/index'));
+    await put('c.txt', 'c');
+    await jj.describe({ message: 'two' });
+    expect(await git.listFiles({ fs, dir })).toEqual(['a.txt', 'c.txt', 'dir/b.txt']);
+    expect(await status()).toEqual([]);
+  });
+
+  it('stops while the index is damaged, and goes on when it is deleted', async () => {
     await put('a.txt', 'a');
     await jj.describe({ message: 'one' });
-    await fs.promises.writeFile(at('.git/index'), 'not an index');
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    await put('a.txt', 'b');
+    const head = await git.resolveRef({ fs, dir, ref: 'HEAD' });
+    const index = await fs.promises.readFile(at('.git/index'));
+    for (const bytes of ['not an index', index.subarray(0, 40), index.subarray(0, -1)]) {
+      await fs.promises.writeFile(at('.git/index'), bytes);
+      await put('a.txt', 'b');
+      const damaged = { code: 'GIT_INDEX_DAMAGED' };
+      await expect(jj.describe({ message: 'two' })).rejects.toMatchObject(damaged);
+      await expect(jj.undo()).rejects.toMatchObject(damaged);
+      expect(await git.resolveRef({ fs, dir, ref: 'HEAD' })).toBe(head);
+    }
+    await fs.promises.rm(at('.git/index'));
     await jj.describe({ message: 'two' });
     await checkCommits();
-    expect(warn.mock.calls.join()).toContain('Git index');
+    expect(await status()).toEqual([]);
   });
 
   it('honors core.autocrlf, as Git does', async () => {

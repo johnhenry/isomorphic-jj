@@ -101,6 +101,26 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * Whether an object is there. `git gc` deletes old ones that no ref leads to.
+   *
+   * @param {string} oid
+   * @param {boolean} [looseOnly] - Only look for a file of its own, which is quick
+   * @returns {Promise<boolean>}
+   */
+  async hasObject(oid, looseOnly = false) {
+    const file = `${this.dir}/.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
+    if (await this.fs.promises.stat(file).catch(() => null)) return true;
+    if (looseOnly) return false;
+    try {
+      await git.readObject({ fs: this.fs, dir: this.dir, oid, format: 'content' });
+      return true;
+    } catch (error) {
+      if (error.code === 'NotFoundError') return false;
+      throw error;
+    }
+  }
+
+  /**
    * Write Git object to storage
    *
    * @param {string} type - Object type ('blob', 'tree', 'commit', 'tag')
@@ -428,9 +448,11 @@ export class IsomorphicGitBackend {
     await git.writeRef({ fs, dir, ref: branch || 'HEAD', value: commitId, force: true });
 
     // The index has no say in what a commit holds, so a problem with it is
-    // reported and does not fail the operation.
+    // reported and does not fail the operation. See checkIndex() for a damaged one.
     try {
-      const old = before ? (await this.readCommitFiles(before)).files : new Map();
+      // Without an index, Git takes every file for deleted: make all of it again.
+      const isKept = before && (await this.checkIndex()) && (await this.hasObject(before));
+      const old = isKept ? (await this.readCommitFiles(before)).files : new Map();
       const { files } = await this.readCommitFiles(commitId);
       const cache = {};
       for (const filepath of old.keys()) {
@@ -452,6 +474,28 @@ export class IsomorphicGitBackend {
       }
     } catch (error) {
       console.warn(`Could not update the Git index: ${error.message}`);
+    }
+  }
+
+  /**
+   * Throw when the Git index is damaged. Called before an operation changes anything.
+   *
+   * @returns {Promise<boolean>} False when there is none
+   */
+  async checkIndex() {
+    const file = `${this.dir}/.git/index`;
+    if (!(await this.fs.promises.stat(file).catch(() => null))) return false;
+    try {
+      await git.listFiles({ fs: this.fs, dir: this.dir });
+      return true;
+    } catch (error) {
+      throw new JJError('GIT_INDEX_DAMAGED', `Cannot read the Git index ${file}`, {
+        path: file,
+        originalError: error,
+        suggestion:
+          'Delete the file. The next operation makes it again from the current commit. ' +
+          'Only what you staged yourself is lost',
+      });
     }
   }
 

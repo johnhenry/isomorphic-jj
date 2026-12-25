@@ -81,7 +81,7 @@ export class CommitFiles {
   async commitOf(change) {
     if (!isCommitId(change?.commitId)) return null;
     const known = this.commits.get(change.commitId);
-    if (known) return known;
+    if (known && (await this.isThere(change.commitId))) return known;
     let commit;
     try {
       commit = await this.backend.readCommitFiles(change.commitId);
@@ -93,6 +93,29 @@ export class CommitFiles {
     if (this.commits.size >= 16) this.commits.delete([...this.commits.keys()][0]);
     this.commits.set(change.commitId, commit);
     return commit;
+  }
+
+  /**
+   * `git gc` deletes objects that no ref leads to, also while this process runs.
+   *
+   * @param {string} oid
+   * @param {boolean} [looseOnly]
+   * @returns {Promise<boolean>}
+   */
+  async isThere(oid, looseOnly) {
+    return this.backend.hasObject ? await this.backend.hasObject(oid, looseOnly) : !looseOnly;
+  }
+
+  /**
+   * @param {any} change
+   * @returns {Promise<string[]>} Paths of its submodules
+   */
+  async submodules(change) {
+    if (!this.backend?.readCommitFiles || !change) return [];
+    const commit = (await this.commitOf(change)) || (await this.parentCommits(change))[0];
+    return [...(commit?.files || [])]
+      .filter(([, file]) => file.mode === SUBMODULE)
+      .map(([name]) => name);
   }
 
   /**
@@ -210,8 +233,12 @@ export class CommitFiles {
     /** @type {Map<string, GitFile>} */
     const files = new Map();
     this.keepOutsideSparse(change, base);
+    /** @type {string[]} */
+    const unavailable = [];
     for (const [filePath, file] of Object.entries(change.outsideSparse || {})) {
       files.set(filePath, file);
+      const isKnown = file.mode === SUBMODULE || base?.files.get(filePath)?.oid === file.oid;
+      if (!isKnown && !(await this.isThere(file.oid))) unavailable.push(filePath);
     }
     const names = Object.keys(snapshot);
     for (const [filePath, file] of base?.files || []) {
@@ -233,8 +260,6 @@ export class CommitFiles {
 
     const autocrlf = await this.backend.convertsLineEndings?.();
     const executables = change.executables && new Set(change.executables);
-    /** @type {string[]} */
-    const unavailable = [];
     /** @type {string[]} */
     const uncertain = [];
     for (const [filePath, entry] of Object.entries(snapshot)) {
@@ -260,7 +285,7 @@ export class CommitFiles {
       }
 
       const known = this.blobs.get(filePath);
-      if (known && known.entry === entry && !autocrlf) {
+      if (known?.entry === entry && !autocrlf && (await this.isThere(known.oid, true))) {
         files.set(filePath, { oid: known.oid, mode });
         continue;
       }

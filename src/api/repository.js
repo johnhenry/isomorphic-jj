@@ -309,6 +309,21 @@ export async function createJJ(options) {
   };
 
   /**
+   * Tell the working copy which directories are checked-out submodules. They have a
+   * repository of their own, and a commit names only which commit of it belongs there.
+   */
+  const findSubmodules = async () => {
+    const change = baseGraph.nodes.get(workingCopy.state?.changeId);
+    /** @type {string[]} */
+    const found = [];
+    // Making a commit fails and says why when Git's files are damaged. Do not do so here.
+    for (const name of await commitFiles.submodules(change).catch(() => [])) {
+      if (await contents.lstat(`${dir}/${name}/.git`)) found.push(name);
+    }
+    workingCopy.submodules = found;
+  };
+
+  /**
    * Helper to snapshot current filesystem state
    * This is called BEFORE every operation to enable undo
    *
@@ -337,6 +352,9 @@ export async function createJJ(options) {
     // Entries the working-copy change or its parent already has are used again
     // for the same content, so that unchanged files compare equal.
     const change = baseGraph.nodes.get(workingCopy.getCurrentChangeId());
+    await findSubmodules();
+    const inSubmodule = (/** @type {string} */ name) =>
+      workingCopy.submodules.some((submodule) => name.startsWith(`${submodule}/`));
     const parent = change && baseGraph.nodes.get(change.parents?.[0]);
     const earlier = { ...parent?.fileSnapshot, ...change?.fileSnapshot };
 
@@ -345,7 +363,7 @@ export async function createJJ(options) {
     const inodes = new Map();
     let inlineSize = 0;
     for (const filePath of new Set([...trackedFiles, ...Object.keys(alsoFiles)])) {
-      if (!isWorkingCopyPath(filePath)) continue;
+      if (!isWorkingCopyPath(filePath) || inSubmodule(filePath)) continue;
       const captured = await contents.capture(filePath, {
         like: entryOf(earlier, filePath),
         inline: inlineSize < MAX_INLINE_TOTAL,
@@ -653,6 +671,7 @@ export async function createJJ(options) {
    * @returns {Promise<void>}
    */
   const assertFilesRestorable = async (snapshot, legacy) => {
+    await gitBackend?.checkIndex?.();
     if (!snapshot) return;
     const { files: valid, invalid } = checkPaths(snapshot);
     const { kept } = await planSync(valid, legacy, {});
@@ -989,6 +1008,7 @@ export async function createJJ(options) {
     for (const [key, record] of Object.entries(records)) {
       const before = baseGraph.nodes.get(key)?.commitId;
       if (gitBackend && before !== record.commitId) replaced.set(before, record.changeId);
+      restored.add(record.changeId);
       baseGraph.nodes.set(key, structuredClone(record));
     }
     await baseGraph.save();
@@ -1270,6 +1290,8 @@ export async function createJJ(options) {
 
     let result;
     try {
+      await graph.load();
+      await findSubmodules();
       result = await workingCopy.snapshot();
     } catch {
       return null; // best-effort; don't let snapshotting break the operation
@@ -1398,6 +1420,24 @@ export async function createJJ(options) {
   /** Commits that those had before, and the change each was of. */
   const replaced = new Map();
 
+  /** Changes whose records were put back, with commits that may be gone by now. */
+  const restored = new Set();
+
+  /**
+   * Make the commit of a change again when Git has deleted it, and those it needs.
+   * Nothing may name a commit that is not there.
+   *
+   * @param {string} changeId
+   * @returns {Promise<void>}
+   */
+  const ensureCommit = async (changeId) => {
+    const change = baseGraph.nodes.get(changeId);
+    if (!gitBackend?.writeTree || !isCommitId(change?.commitId)) return;
+    if (await commitFiles.isThere(change.commitId)) return;
+    await commitChange(change);
+    await baseGraph.save();
+  };
+
   /** @param {any} change @returns {string[]} The parents its commit has to have */
   const commitParents = (change) =>
     change.parents.length > 0
@@ -1415,6 +1455,7 @@ export async function createJJ(options) {
    * @returns {Promise<void>}
    */
   const commitChange = async (change, tree) => {
+    for (const id of change.parents) await ensureCommit(id);
     /** @type {string[]} */
     let uncertain = [];
     if (!tree && gitBackend.writeTree) {
@@ -1461,6 +1502,7 @@ export async function createJJ(options) {
       return; // No Git backend, skip
     }
 
+    await gitBackend.checkIndex?.();
     try {
       await commitChange(change);
       // Bypass middleware to avoid infinite loop
@@ -1519,9 +1561,13 @@ export async function createJJ(options) {
       const isStale = change.gitParents
         ? change.gitParents.join() !== commitParents(change).join()
         : change.parents.some((/** @type {string} */ parentId) => recommitted.has(parentId));
-      if (isStale && isCommitId(change.commitId)) {
+      const isGone =
+        (isStale || restored.has(id)) &&
+        isCommitId(change.commitId) &&
+        !(await commitFiles.isThere(change.commitId));
+      if ((isStale && isCommitId(change.commitId)) || isGone) {
         try {
-          await commitChange(change, change.gitTree);
+          await commitChange(change, isGone ? undefined : change.gitTree);
         } catch (error) {
           const commit = await commitFiles.commitOf(change);
           if (error.code !== 'CONTENT_NOT_AVAILABLE' || !commit) throw error;
@@ -1545,6 +1591,7 @@ export async function createJJ(options) {
     const target = recommitted.has(checkedOut) ? checkedOut : replaced.get(head);
     recommitted.clear();
     replaced.clear();
+    restored.clear();
     const commitId = baseGraph.nodes.get(target)?.commitId;
     if (isCommitId(commitId)) await gitBackend.moveHead(commitId);
   };
@@ -3265,6 +3312,7 @@ export async function createJJ(options) {
     async snapshot() {
       await graph.load();
       await workingCopy.load();
+      await findSubmodules();
       const result = await workingCopy.snapshot();
 
       // Disk content itself is not mutated by this call (it's a read,
@@ -6689,6 +6737,7 @@ export async function createJJ(options) {
 
         const allBookmarks = await bookmarks.list();
         const exportedRefs = [];
+        for (const { changeId } of allBookmarks) await ensureCommit(changeId);
         const report = await reportMismatched(allBookmarks.map((b) => b.changeId));
 
         for (const bookmark of allBookmarks) {
