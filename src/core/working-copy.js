@@ -64,6 +64,12 @@ export class WorkingCopy {
     this.state = null;
     /** @type {string[]} Files that the last snapshot() found and cannot record */
     this.refused = [];
+    /**
+     * Paths of the submodules of the change that is checked out. Nothing in them is a
+     * file of the change.
+     * @type {string[]}
+     */
+    this.submodules = [];
   }
 
   /**
@@ -98,7 +104,9 @@ export class WorkingCopy {
 
     if (!data) {
       throw new JJError('STORAGE_CORRUPT', `${workspacePath} not found`, {
-        suggestion: 'Initialize repository with init()',
+        suggestion:
+          'Initialize repository with init(). When there is a repository that lost this ' +
+          'file, init() leaves it alone and says what to do',
         workspaceId: this.workspaceId,
       });
     }
@@ -291,7 +299,9 @@ export class WorkingCopy {
    * This is the foundation of automatic snapshotting: unlike listFiles() (which
    * only returns files already tracked in state), this discovers files created
    * out-of-band (editors, shell, git checkout). The .git and .jj metadata dirs
-   * and node_modules are always excluded.
+   * and node_modules are always excluded, and so is a Git repository in a
+   * subdirectory, such as a submodule, as in Git and jj. One that has tracked files
+   * already is not, unless it is in `submodules`.
    *
    * A symbolic link is a file here, wherever it leads, as in Git. Following one to
    * a directory would take in files that are not part of the repository, or never
@@ -305,6 +315,9 @@ export class WorkingCopy {
     const exclude = new Set(['.git', '.jj', 'node_modules', ...(opts.exclude || [])]);
     /** @type {string[]} */
     const results = [];
+    const hasTracked = (/** @type {string} */ prefix) =>
+      !this.submodules.includes(prefix) &&
+      Object.keys(this.state?.fileStates || {}).some((name) => name.startsWith(`${prefix}/`));
 
     /**
      * @param {string} current - Absolute directory path
@@ -318,6 +331,7 @@ export class WorkingCopy {
       } catch {
         return; // not a readable directory
       }
+      if (prefix && entries.includes('.git') && !hasTracked(prefix)) return;
       for (const name of entries) {
         if (exclude.has(name)) continue;
         const full = `${current}/${name}`;
@@ -419,7 +433,8 @@ export class WorkingCopy {
     for (const rel of trackedBefore) {
       if (!seen.has(rel)) {
         delete this.state.fileStates[rel];
-        deleted.push(rel);
+        // Tracked by an older version: it is still there.
+        if (!refused.includes(rel)) deleted.push(rel);
       }
     }
 

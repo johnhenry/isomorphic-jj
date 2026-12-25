@@ -137,13 +137,6 @@ describe('repository.js coverage — deep paths', () => {
     it('_findFileAncestor returns null for empty starting points', async () => {
       expect(await jj._findFileAncestor('x.txt', [])).toBeNull();
     });
-    it('_findLineAncestors returns empty map for empty starting points', async () => {
-      const m = await jj._findLineAncestors('x.txt', 'a', 'b', []);
-      expect(m.size).toBe(0);
-    });
-    it('_findLineAncestor returns null for empty starting points', async () => {
-      expect(await jj._findLineAncestor('x.txt', 0, 'a', [])).toBeNull();
-    });
     it('_topologicalSort orders parents before children', async () => {
       const root = await currentId();
       await jj.new({ message: 'child' });

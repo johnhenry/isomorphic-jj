@@ -122,8 +122,8 @@ describe('repository.js coverage — git backend', () => {
   });
 
   test('read() and listFiles() fall back to Git objects for imported changes', async () => {
-    // Imported changes carry a commitId but no fileSnapshot, forcing the Git
-    // object-store fallback in read() and listFiles().
+    // Changes imported by 1.15.0 or earlier carry a commitId but no fileSnapshot,
+    // forcing the Git object-store fallback in read() and listFiles().
     await realFs.promises.writeFile(path.join(dir, 'a.txt'), 'hello-git');
     await git.add({ fs: realFs, dir, filepath: 'a.txt' });
     const sha = await git.commit({
@@ -138,7 +138,11 @@ describe('repository.js coverage — git backend', () => {
     const changeId = feature.changeId;
 
     const shown = await jj.show({ change: changeId });
-    expect(shown.fileSnapshot).toBeUndefined();
+    expect(shown.fileSnapshot).toEqual({ 'a.txt': 'hello-git' });
+    const file = path.join(dir, '.jj/repo/store/graph.json');
+    const graph = JSON.parse(await realFs.promises.readFile(file, 'utf8'));
+    delete graph.changes[changeId].fileSnapshot;
+    await realFs.promises.writeFile(file, JSON.stringify(graph));
 
     // read() reads the blob from Git
     const content = await jj.read({ path: 'a.txt', changeId });

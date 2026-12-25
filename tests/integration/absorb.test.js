@@ -318,4 +318,75 @@ describe('absorb()', () => {
       expect(updated2.fileSnapshot['file.txt']).toBe('v3');
     });
   });
+
+  // Issue #83: lines were compared by position, and a file never got shorter.
+  describe('lines added and deleted', () => {
+    let a;
+    let b;
+    const contentOf = async (id) => (await jj.graph.getChange(id)).fileSnapshot.f;
+    const onDisk = () => jj.read({ path: 'f' });
+
+    /** `f` is written by change A, then by change B, then in the working copy. */
+    const stack = async (first, second, now) => {
+      await jj.write({ path: 'f', data: first });
+      a = (await jj.describe({ message: 'A' })).changeId;
+      await jj.new();
+      await jj.write({ path: 'f', data: second });
+      b = (await jj.describe({ message: 'B' })).changeId;
+      await jj.new();
+      await jj.write({ path: 'f', data: now });
+    };
+
+    it.each([
+      ['deleted at the end', 'a\nb\nc\n', 'a\nb\nc\nx\n', 'a\nx\n', 'a\n', 'a\nx\n'],
+      ['deleted, all below', 'a\nb\nc\n', 'a\nb\nc\n', 'a\n', 'a\n', 'a\n'],
+      ['deleted in both', 'z\na\n', 'z\na\nx\n', 'z\n', 'z\n', 'z\n'],
+      ['added between two', 'a\nb\n', 'a\nb\nx\n', 'a\nn\nb\nx\n', 'a\nn\nb\n', 'a\nn\nb\nx\n'],
+      ['added at the top', 'a\n', 'a\nx\n', 'n\na\nx\n', 'n\na\n', 'n\na\nx\n'],
+      ['added at the end', 'a\n', 'a\nx\n', 'a\nx\nn\n', 'a\n', 'a\nx\nn\n'],
+      ['one for two', 'a\nb\n', 'a\nb\nx\n', 'N\nx\n', 'N\n', 'N\nx\n'],
+      ['changed in both', 'a\n', 'a\nx\n', 'A\nX\n', 'A\n', 'A\nX\n'],
+      ['the final newline', 'a\n', 'a\nx\n', 'a\nx', 'a\n', 'a\nx'],
+      ['all', 'a\n', 'a\nb\n', '', '', ''],
+    ])('%s', async (_, first, second, now, inA, inB) => {
+      await stack(first, second, now);
+      expect(await jj.absorb()).toMatchObject({ absorbed: true });
+      expect([await contentOf(a), await contentOf(b), await onDisk()]).toEqual([inA, inB, now]);
+      expect(await contentOf(jj.workingCopy.getCurrentChangeId())).toBe(now);
+      await jj.undo();
+      expect([await contentOf(a), await contentOf(b), await onDisk()]).toEqual([
+        first,
+        second,
+        now,
+      ]);
+    });
+
+    it('stay in the working copy when it is not clear where they belong', async () => {
+      await stack('a\n', 'a\nx\n', 'a\nn\nx\n');
+      expect(await jj.absorb()).toMatchObject({ absorbed: false, affectedChanges: [] });
+      expect([await contentOf(a), await contentOf(b)]).toEqual(['a\n', 'a\nx\n']);
+      // Together with a line that does have a place.
+      await jj.write({ path: 'f', data: 'top\na\nn\nx\n' });
+      expect(await jj.absorb()).toMatchObject({ absorbed: true, affectedChanges: [a] });
+      expect([await contentOf(a), await contentOf(b)]).toEqual(['top\na\n', 'top\na\nx\n']);
+      expect(await contentOf(jj.workingCopy.getCurrentChangeId())).toBe('top\na\nn\nx\n');
+    });
+  });
+
+  it('issue #83: a change keeps its own lines when lines above them come or go', async () => {
+    await jj.write({ path: 'f', data: '1\n2\n3\n4\n5\n' });
+    const below = (await jj.describe({ message: 'below' })).changeId;
+    await jj.new();
+    await jj.write({ path: 'f', data: '1\n2\n3\nfour\n5\n' });
+    const above = (await jj.describe({ message: 'above' })).changeId;
+    const contentAfter = async (data) => {
+      await jj.edit({ changeId: below });
+      await jj.write({ path: 'f', data });
+      await jj.snapshot();
+      return (await jj.graph.getChange(above)).fileSnapshot.f;
+    };
+    expect(await contentAfter('0\n1\n2\n3\n4\n5\n')).toBe('0\n1\n2\n3\nfour\n5\n');
+    expect(await contentAfter('3\n4\n5\n6\n')).toBe('3\nfour\n5\n6\n');
+    expect(await contentAfter('3\n4\n')).toBe('3\nfour\n');
+  });
 });

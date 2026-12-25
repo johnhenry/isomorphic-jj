@@ -226,9 +226,22 @@ const cases = {
       expect(undone[0]).not.toBe(undone[1]);
     },
   ],
+  FAQ: [
+    async (example) => {
+      const code = `import { createJJ } from '@johnhenry/isomorphic-jj';\n${example}`;
+      const scope = { fs, dir: 'often', git: realGit, http: {} };
+      const first = await run(code, scope);
+      await first.describe({ message: 'kept' });
+      const again = await run(code, scope);
+      expect((await again.log()).map((c) => c.description)).toEqual(['kept']);
+    },
+  ],
   'Git Interoperability': [
     async (code) => {
-      await run(code, await sandbox());
+      // It begins with git.init(), so there is only a Git repository.
+      const env = await sandbox();
+      await fs.promises.rm(path.join(env.dir, '.jj'), { recursive: true });
+      await run(code, env);
       expect(remoteCalls.map(([name]) => name)).toEqual(['fetch', 'push']);
     },
   ],

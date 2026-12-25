@@ -64,8 +64,8 @@ describe('Move Validation and Detection', () => {
 
       // Even with from/to, presence of paths indicates history operation
       const result = await jj.move({
-        from: change1.workingCopy.changeId,
-        to: change2.workingCopy.changeId,
+        from: change2.workingCopy.changeId,
+        to: change1.workingCopy.changeId,
         paths: ['file.txt'],
       });
 
