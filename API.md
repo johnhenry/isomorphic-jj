@@ -1023,11 +1023,15 @@ console.log(preview.wouldAbsorb); // true
 - Streamline iterative development workflows
 
 **Algorithm**:
-1. For each modified line in working copy
-2. Find which ancestor change last modified that line
-3. Group modifications by ancestor
-4. Update each ancestor with its grouped modifications
-5. Rebuild descendants to inherit changes
+1. Compare each modified file with the parent change, line by line
+2. Changed and deleted lines go to the ancestor that wrote them
+3. Added lines go to the ancestor that wrote the lines around them
+4. Added lines between lines of two ancestors stay in the working copy. So do lines
+   that replace lines of two ancestors, unless there are as many new lines as old ones
+5. Descendants of the updated ancestors get the same lines
+
+A binary file goes as a whole to the ancestor that wrote it last. Files on disk do not
+change.
 
 ---
 

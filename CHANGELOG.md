@@ -98,6 +98,12 @@
 - `operations.restore()` restores all bookmarks and tags. It dropped every
   bookmark that the target operation had not set itself, and left tags alone
   ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
+- `absorb()` compares files with a line diff and not by position. Deleted lines are
+  deleted in the change that wrote them, where they became empty lines, and lines
+  added or deleted near the top no longer make every later line count as changed.
+  Added lines between lines of two changes stay in the working copy, as in `jj`. The
+  changes above an updated one keep their own lines in the same way
+  ([#83](https://github.com/johnhenry/isomorphic-jj/issues/83)).
 - Types: Node's `fs` is accepted as the `fs` option
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
 - `simplifyParents()` removed every parent of a change with more than one. It
