@@ -4,19 +4,6 @@
 
 ### Changed
 
-- The working copy's large and binary files are copied to
-  `.jj/repo/store/files/` when an operation is recorded, one copy per distinct
-  content. In `change.fileSnapshot` and in conflict sides, such a file is a
-  reference that starts with a NUL character; `read({ path, changeId })` returns
-  its content. Do not open a repository with 1.15.0 or earlier after this version
-  has written to it: those versions write the reference into the file
-  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
-- `undo()`, `redo()` and `operations.restore()` throw `CANNOT_UNDO`, list the
-  `files`, and change nothing when the content to put back is not there: an
-  operation recorded by 1.15.0 or earlier with a file over 1 MB or a binary file,
-  or a stored copy that is missing or damaged. `edit()` leaves such files alone and
-  returns them as `notRestored`
-  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - `merge()` throws `INVALID_ARGUMENT` when `dest` names a change other than the
   working copy. It always merged into the working copy and ignored `dest`
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
@@ -31,6 +18,19 @@
   described ones too, as `operations.restore()` does. They stay resolvable by
   change ID, and `redo()` shows them again
   ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
+- The working copy's large and binary files are copied to
+  `.jj/repo/store/files/` when an operation is recorded, one copy per distinct
+  content. In `change.fileSnapshot` and in conflict sides, such a file is a
+  reference that starts with a NUL character; `read({ path, changeId })` returns
+  its content. Do not open a repository with 1.15.0 or earlier after this version
+  has written to it: those versions write the reference into the file
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- `undo()`, `redo()` and `operations.restore()` throw `CANNOT_UNDO`, list the
+  `files`, and change nothing when the content to put back is not there: an
+  operation recorded by 1.15.0 or earlier with a file over 1 MB or a binary file,
+  or a stored copy that is missing or damaged. `edit()` leaves such files alone and
+  returns them as `notRestored`
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - `moveFile()`, `remove()`, `conflicts.resolveAll()` and
   `conflicts.markResolved()` record an operation, so `undo()` reverts them and not
   the operation before. `restore()` records one operation and not one per file

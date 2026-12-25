@@ -93,19 +93,21 @@ describe('issue #77 — file contents survive every operation', () => {
 
     it('undo(), redo() and operations.restore() bring back changed files', async () => {
       const [head] = await jj.operations.list();
+      // Of each way to hold a file, one: every step below runs once per file.
+      const names = ['text-at.txt', 'text-over.txt', 'dir/big.dat', 'invalid.txt', 'empty.txt'];
       const changed = Object.fromEntries(
-        Object.entries(files).map(([name, bytes]) => [name, Buffer.concat([bytes, noise(3)])])
+        names.map((name) => [name, Buffer.concat([files[name], noise(3)])])
       );
       const before = await disk();
       for (const [name, bytes] of Object.entries(changed)) {
         await jj.write({ path: name, data: bytes });
       }
       const after = await disk();
-      expect(after).toEqual(digests(changed));
+      expect(after).toEqual(digests({ ...files, ...changed }));
 
-      for (const _ of Object.keys(files)) await jj.undo();
+      for (const _ of names) await jj.undo();
       expect(await disk()).toEqual(before);
-      for (const _ of Object.keys(files)) await jj.redo();
+      for (const _ of names) await jj.redo();
       expect(await disk()).toEqual(after);
       await jj.operations.restore({ operation: head.id });
       expect(await disk()).toEqual(before);
