@@ -261,6 +261,27 @@ test.each([
   expect(onDisk()).toEqual({ k: 'k\n', 'd/.git/config': 'mine\n' });
 });
 
+test.each([
+  ['a file', 'f', 'f'],
+  ['a directory', 'f', 'f/mine'],
+  ['a file for a directory', 'f/x', 'f'],
+])('undo() brings back %s that redo() replaced', async (_, name, mine) => {
+  await jj.write({ path: 'a', data: 'a\n' });
+  put(name, 'recorded\n');
+  await jj.describe({ message: 'one' });
+  await jj.undo();
+  put('f');
+  put(mine, 'mine\n');
+  const disk = onDisk();
+  expect(disk[mine]).toBe('mine\n');
+  await jj.redo();
+  const redone = onDisk();
+  await jj.undo();
+  expect(onDisk()).toEqual(disk);
+  await jj.redo();
+  expect(onDisk()).toEqual(redone);
+});
+
 test('files that nothing tracks come back with undo() after a file took their directory', async () => {
   const file = await make(null, { d: 'file\n' });
   await make([file], { 'd/f': '1\n' });
