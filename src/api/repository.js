@@ -210,6 +210,19 @@ export async function createJJ(options) {
    */
   let conflictsBefore = null;
 
+  /**
+   * The files in a snapshot from disk that nothing tracked. After an undo(), redo() brings
+   * them back so, or the redo() after it would take them for files of a change.
+   * @type {WeakMap<Record<string, string>, string[]>}
+   */
+  const untrackedIn = new WeakMap();
+
+  /**
+   * What decided whether files were recorded in a snapshot decides whether they may go.
+   * @type {WeakMap<Record<string, string>, ReturnType<typeof wayFinder>>}
+   */
+  const wayFinders = new WeakMap();
+
   /** Conflicts from separateFiles() that are not stored yet. @type {any[]} */
   let separated = [];
   /** Changes from separateFiles() that need another Git commit. */
@@ -297,6 +310,9 @@ export async function createJJ(options) {
         conflictsSnapshotAfter: snapshotConflicts(),
       }),
       changeSnapshot: { ...operation.changeSnapshot, ...changeSnapshot },
+      ...(untrackedIn.has(operation.view?.fileSnapshot) && {
+        untracked: untrackedIn.get(operation.view.fileSnapshot),
+      }),
       ...(createdChanges.length > 0 && { createdChanges }),
       stateBefore,
       snapshotFormat: SNAPSHOT_FORMAT,
@@ -462,12 +478,13 @@ export async function createJJ(options) {
     const linkAbove = contents.linkFinder();
     /** @type {string[]} */
     const links = [];
-    const names = new Set([...trackedFiles, ...Object.keys(alsoFiles)]);
-    const directories = new Set();
+    const modes = new Map();
+    const names = new Set(trackedFiles);
+    const mayGo = wayFinder();
+    wayFinders.set(fileSnapshot, mayGo);
     for (const filePath of Object.keys(alsoFiles)) {
-      const inTheWay = await contents.inTheWay(filePath, directories);
-      if (inTheWay.length === 0 || (await linkAbove(filePath))) continue;
-      for (const name of inTheWay) names.add(name);
+      const found = await mayGo(filePath);
+      if (found.canGo) for (const name of [filePath, ...found.names]) names.add(name);
     }
     for (const filePath of names) {
       if (!isWorkingCopyPath(filePath) || inSubmodule(filePath)) continue;
@@ -497,10 +514,16 @@ export async function createJJ(options) {
       inodes.set(name, stats?.ino);
       fileSnapshot[filePath] = entry;
       if (isInlineText(entry)) inlineSize += entry.length;
-      if (stats) executables.set(filePath, (stats.mode & 0o111) !== 0 && !linkTarget(entry));
+      if (!stats) continue;
+      executables.set(filePath, (stats.mode & 0o111) !== 0 && !linkTarget(entry));
+      if (linkTarget(entry) === null) modes.set(filePath, stats.mode);
     }
     await workingCopy.expectFiles(links);
     await workingCopy.rememberExecutables(executables);
+    await workingCopy.rememberModes(modes);
+    const known = new Set(trackedFiles);
+    const untracked = Object.keys(fileSnapshot).filter((name) => !known.has(name));
+    if (untracked.length > 0) untrackedIn.set(fileSnapshot, untracked);
     return fileSnapshot;
   };
 
@@ -574,24 +597,112 @@ export async function createJJ(options) {
   };
 
   /**
+   * The one rule for a directory where a file has to be, or the other way round: it is
+   * recorded completely and then replaced, or nothing there is touched. So it stays when
+   * something in it cannot be recorded, belongs to another repository, or is ignored, and
+   * with `autoSnapshot: false` also when something is not tracked.
+   *
+   * @returns {(filePath: string) => Promise<{
+   *   names: string[], canGo: boolean, because: string
+   * }>} For a file to write: what is in the way, whether that may go (or, with nothing in the
+   *   way, an untracked file of that name), and otherwise the name because of which it stays.
+   *   It remembers what it decided
+   */
+  const wayFinder = () => {
+    const directories = new Set();
+    /** @type {Map<string, string|undefined>} */
+    const stays = new Map();
+    /** @type {Set<string>|undefined} */
+    let known;
+
+    const findReason = async (/** @type {string[]} */ names) => {
+      const tracked = (known ??= new Set((await workingCopy.listFiles()).map(fold)));
+      const isForeign = (/** @type {string} */ name) =>
+        !isWorkingCopyPath(name) ||
+        workingCopy.submodules.some((submodule) => name.startsWith(`${submodule}/`)) ||
+        (!tracked.has(fold(name)) && (!autoSnapshot || name.split('/').includes('node_modules')));
+      const foreign = names.find(isForeign);
+      if (foreign !== undefined) return foreign;
+      const ignored = await findIgnored(names);
+      if (ignored !== undefined) return ignored;
+      for (const name of names) if (!(await contents.canCapture(name))) return name;
+      return undefined;
+    };
+
+    return async (filePath) => {
+      const names = await contents.inTheWay(filePath, directories);
+      const place = filePath.startsWith(`${names[0]}/`) ? names[0] : filePath;
+      if (names.length === 0) {
+        known ??= new Set((await workingCopy.listFiles()).map(fold));
+        if (known.has(fold(filePath)) || !(await contents.lstat(path.join(dir, filePath)))) {
+          return { names, canGo: true, because: '' };
+        }
+      }
+      if (!stays.has(place)) {
+        const reason = await findReason(names.length > 0 ? names : [filePath]);
+        // A link that nothing tracks: what is behind it is not ours.
+        const isLink = place !== filePath && (await contents.linkAbove(filePath)) !== null;
+        stays.set(place, reason ?? (isLink && !known?.has(fold(place)) ? place : undefined));
+      }
+      const because = stays.get(place);
+      return { names, canGo: because === undefined, because: because || '' };
+    };
+  };
+
+  /**
+   * @param {string[]} names - Files on disk
+   * @returns {Promise<string|undefined>} One that Git ignores, by the `.gitignore` files on
+   *   disk. As in Git, a file that the checked-out change has in its commit is not ignored
+   */
+  const findIgnored = async (names) => {
+    if (!gitBackend?.ignoredFiles) return undefined;
+    const change = baseGraph.nodes.get(workingCopy.getCurrentChangeId());
+    const commit =
+      isCommitId(change?.commitId) && (await gitBackend.readCommitFiles(change.commitId));
+    const readIgnoreFile = (/** @type {string} */ name) =>
+      fs.promises.readFile(path.join(dir, name), 'utf8').catch(() => null);
+    const candidates = names.filter((name) => !commit || !commit.files.has(name));
+    return [...(await gitBackend.ignoredFiles(candidates, readIgnoreFile))][0];
+  };
+
+  /**
+   * @param {Iterable<string>} names - Files that an operation replaces, and has recorded
+   * @param {string} [wayBack]
+   */
+  const warnReplaced = async (names, wayBack = 'undo()') => {
+    const tracked = new Set(await workingCopy.listFiles());
+    const untracked = [...names].filter((name) => !tracked.has(name));
+    if (untracked.length === 0) return;
+    console.warn(
+      `Replaced files that nothing tracked: ${listNames(untracked)}. ${wayBack} brings them back`
+    );
+  };
+
+  /** @param {string[]} names */
+  const listNames = (names) =>
+    names.slice(0, 10).join(', ') + (names.length > 10 ? ` and ${names.length - 10} more` : '');
+
+  /**
    * @param {string[]} filePaths - Files to write
    * @param {Record<string, string>} recorded - What the operation records from disk
    * @returns {Promise<Set<string>>} The files that have to go first. Throws when one of
-   *   them is not recorded
+   *   them has to stay
    */
   const recordedInTheWay = async (filePaths, recorded) => {
+    /** @type {Set<string>} */
     const found = new Set();
-    const directories = new Set();
+    const mayGo = wayFinders.get(recorded) || wayFinder();
     for (const filePath of filePaths) {
-      for (const name of await contents.inTheWay(filePath, directories)) {
-        if (entryOf(recorded, name) !== undefined) found.add(name);
-        else {
-          throw new JJError(
-            'FILE_RESTORE_FAILED',
-            `Cannot write ${filePath}: ${name} is in its place, and no change has it. Nothing was changed`,
-            { files: [name], suggestion: `Move ${name} somewhere else, and try again` }
-          );
-        }
+      const { names, canGo, because } = await mayGo(filePath);
+      const missing = names.find((name) => entryOf(recorded, name) === undefined);
+      if (canGo && missing === undefined) names.forEach((name) => found.add(name));
+      else {
+        const name = because || missing;
+        throw new JJError(
+          'FILE_RESTORE_FAILED',
+          `Cannot write ${filePath}: ${name} is in its place, and is not recorded. Nothing was changed`,
+          { files: [name], suggestion: `Move ${name} somewhere else, and try again` }
+        );
       }
     }
     return found;
@@ -619,8 +730,9 @@ export async function createJJ(options) {
    * @param {Record<string, string>} recorded - What the caller recorded from disk
    * @returns {Promise<{
    *   writes: string[], deletes: string[], kept: Array<{ path: string, reason: string }>,
-   *   waiting: string[]
-   * }>} `waiting` are the writes that need the deletes first
+   *   waiting: string[], replaced: string[]
+   * }>} `waiting` are the writes that need the deletes first, `replaced` the files that
+   *   nothing tracks and that go or get other content
    */
   const planSync = async (snapshot, legacy, recorded) => {
     /** @type {string[]} */
@@ -657,25 +769,38 @@ export async function createJJ(options) {
       } else deletes.push(filePath);
     }
 
+    const toDelete = new Set(deletes);
     /** @type {string[]} */
     const waiting = [];
-    const directories = new Set();
+    /** @type {string[]} */
+    const replaced = [];
+    /** @type {Set<string>} */
+    const staying = new Set();
+    const mayGo = wayFinders.get(recorded) || wayFinder();
     for (const [filePath, entry] of Object.entries(snapshot)) {
-      const inTheWay = await contents.inTheWay(filePath, directories);
-      if (inTheWay.length > 0) {
-        const link = await linkAbove(filePath);
+      const { names, canGo } = await mayGo(filePath);
+      if (names.length > 0) {
         const isRecorded = (/** @type {string} */ name) =>
-          entryOf(recorded, name) !== undefined && !tracked.has(name) && !link;
-        // A link that the snapshot does not have makes room for the directory.
-        const canGo = inTheWay.every((name) => deletes.includes(name) || isRecorded(name));
-        if (link && !canGo) kept.push({ path: filePath, reason: 'outside' });
-        else if (isUnreadable(entry)) kept.push({ path: filePath, reason: 'unknown' });
-        else if (!(await contents.isHeld(entry))) kept.push({ path: filePath, reason: 'missing' });
-        else if (canGo) {
-          deletes.push(...inTheWay.filter((name) => !deletes.includes(name)));
+          entryOf(recorded, name) !== undefined && !tracked.has(name);
+        const all = canGo && names.every((name) => toDelete.has(name) || isRecorded(name));
+        if (all && !isUnreadable(entry) && (await contents.isHeld(entry))) {
+          for (const name of names) {
+            if (toDelete.has(name)) continue;
+            toDelete.add(name);
+            deletes.push(name);
+            replaced.push(name);
+          }
           writes.push(filePath);
           waiting.push(filePath);
-        } else kept.push({ path: filePath, reason: 'untracked' });
+          continue;
+        }
+        names.forEach((name) => staying.add(name));
+        if (isUnreadable(entry)) kept.push({ path: filePath, reason: 'unknown' });
+        else if (all) kept.push({ path: filePath, reason: 'missing' });
+        else {
+          const link = await linkAbove(filePath);
+          kept.push({ path: filePath, reason: link ? 'outside' : 'untracked' });
+        }
         continue;
       }
       const captured = await contents.capture(filePath, { like: entry });
@@ -684,7 +809,8 @@ export async function createJJ(options) {
         if (!captured?.error) kept.push({ path: filePath, reason: 'unknown' });
       } else if (legacy && captured && linkTarget(captured.entry) !== null) {
         kept.push({ path: filePath, reason: 'link' });
-      } else if (captured?.error) kept.push({ path: filePath, reason: 'unreadable' });
+      } else if (captured && !canGo) kept.push({ path: filePath, reason: 'untracked' });
+      else if (captured?.error) kept.push({ path: filePath, reason: 'unreadable' });
       else if (legacy && entry.includes('\ufffd')) {
         // What those versions made of a byte that is not UTF-8.
         const fullPath = path.join(dir, filePath);
@@ -697,9 +823,18 @@ export async function createJJ(options) {
         entryOf(recorded, filePath) === undefined
       ) {
         kept.push({ path: filePath, reason: 'untracked' });
-      } else writes.push(filePath);
+      } else {
+        writes.push(filePath);
+        if (captured && !trackedNames.has(fold(filePath))) replaced.push(filePath);
+      }
     }
-    return { writes, deletes, kept, waiting };
+    return {
+      writes,
+      deletes: deletes.filter((name) => !staying.has(name)),
+      kept,
+      waiting,
+      replaced,
+    };
   };
 
   /**
@@ -723,16 +858,21 @@ export async function createJJ(options) {
    * @param {Record<string, string>} [recorded] - See planSync()
    * @param {string[]} [executables] - Which files of the target are executable.
    *   Without it, a file that comes back gets the mode it had last
+   * @param {{ untracked?: string[], wayBack?: string }} [options] - Files of the target that
+   *   nothing tracked, and are not tracked now either; and what brings replaced files back
    * @returns {Promise<string[]>} Files that do not match the target now
    */
   const syncWorkingCopyFiles = async (
     targetSnapshot,
     legacy = false,
     recorded = {},
-    executables = undefined
+    executables = undefined,
+    { untracked = [], wayBack = 'undo()' } = {}
   ) => {
     const { files: snapshot, invalid } = checkPaths(targetSnapshot);
-    const { writes, deletes, kept, waiting } = await planSync(snapshot, legacy, recorded);
+    const plan = await planSync(snapshot, legacy, recorded);
+    const { writes, deletes, kept, waiting } = plan;
+    await warnReplaced(plan.replaced, wayBack);
     for (const filePath of invalid) kept.push({ path: filePath, reason: 'invalid' });
     await workingCopy.expectFiles(writes);
 
@@ -744,7 +884,7 @@ export async function createJJ(options) {
       }
       const fullPath = path.join(dir, filePath);
       const isNew = !(await contents.lstat(fullPath));
-      await contents.write(fullPath, snapshot[filePath]);
+      await contents.write(fullPath, snapshot[filePath], workingCopy.modeOf(filePath));
       if (isNew && !executables && workingCopy.wasExecutable(filePath)) {
         await setExecutable(filePath, true);
       }
@@ -821,9 +961,16 @@ export async function createJJ(options) {
         if (!left.has(filePath)) await setExecutable(filePath, wanted.has(filePath));
       }
     }
-    const outside = new Set(kept.filter(({ reason }) => reason === 'outside').map((f) => f.path));
+    const notOurs = new Set(
+      kept.filter(({ reason }) => ['outside', 'untracked'].includes(reason)).map((f) => f.path)
+    );
     for (const filePath of Object.keys(snapshot)) {
-      if (outside.has(filePath)) continue;
+      if (notOurs.has(filePath)) continue;
+      if (untracked.includes(filePath)) {
+        // Brought back as it was.
+        await workingCopy.untrackFile(filePath);
+        continue;
+      }
       const fullPath = path.join(dir, filePath);
       const stats = await contents.lstat(fullPath);
       if (!stats || stats.isDirectory()) continue; // kept
@@ -905,7 +1052,10 @@ export async function createJJ(options) {
   /** For the methods that return a change. @param {string[]} files */
   const warnKept = (files) => {
     if (files.length > 0) {
-      console.warn(`Left as they are, their content is not in the change: ${files.join(', ')}`);
+      console.warn(
+        `Left as they are, their content is not in the change: ${listNames(files)}. The next ` +
+          'command records the change without them; undo() goes back'
+      );
     }
   };
 
@@ -1418,13 +1568,21 @@ export async function createJJ(options) {
    */
   const applyPathResolution = async (conflict, { strategy, resolution }, changeSnapshot) => {
     const name = conflict.path;
-    if (resolution === undefined && strategy === 'ours') return; // it has that already
+    const isOurs = resolution === undefined && strategy === 'ours';
+    if (isOurs) {
+      // It has that already, with what was edited since. Unless what was on disk is other.
+      const now = (await graph.getChange(conflict.changeId))?.fileSnapshot || {};
+      const hasDirectory = (/** @type {Record<string, string>} */ some) =>
+        Object.keys(some).some((file) => file.startsWith(`${name}/`));
+      if (hasDirectory(now) === hasDirectory(conflict.files.left)) return;
+    }
     const change = await changeWith(conflict);
     /** @type {Record<string, string>} */
     let files;
     /** @type {string[]} */
     let executables = [];
     if (resolution !== undefined) files = { [name]: await contents.encode(resolution) };
+    else if (isOurs) ({ files, executables } = conflictSide(conflict, 'left'));
     else if (strategy === 'theirs') ({ files, executables } = conflictSide(conflict, 'right'));
     else {
       throw new JJError(
@@ -1433,9 +1591,15 @@ export async function createJJ(options) {
         { strategy, suggestion: 'Use "ours" or "theirs"' }
       );
     }
+    const { files: allowed, invalid } = checkPaths(files);
+    if (invalid.length > 0) {
+      console.warn(
+        `Left out of ${name}, they are not files of the working copy: ${listNames(invalid)}`
+      );
+    }
     changeSnapshot[change.changeId] ??= structuredClone(change);
     const before = await contentOf(change);
-    change.fileSnapshot = withFilesAt(before.fileSnapshot, name, files);
+    change.fileSnapshot = withFilesAt(before.fileSnapshot, name, allowed);
     change.executables = executablesWith(before.executables, name, executables);
     await graph.updateChange(change);
     await rebaseChangesAbove(changeSnapshot, [change.changeId]);
@@ -4778,6 +4942,7 @@ export async function createJJ(options) {
         { cancelable: false }
       );
 
+      warnKept(kept);
       return { ...describeEdited(change), ...reportKept(kept) };
     },
 
@@ -4809,13 +4974,15 @@ export async function createJJ(options) {
 
       const reversal = computeGraphReversal(ops, landingOp);
       const head = ops[ops.length - 1];
+      const sinceUndo = ops.slice(ops.findIndex((op) => op.id === head.redoOf));
       if (
         reversal.fileSnapshot &&
         head.eventType === 'redo' &&
-        head.parents[0] === head.redoOf &&
+        sinceUndo.every((op) => op.eventType === 'undo' || op.eventType === 'redo') &&
         head.view?.fileSnapshot
       ) {
-        // With what the redo replaced and no other operation has.
+        // This goes back to where the redo started, so with what was edited there and no
+        // other operation has.
         reversal.fileSnapshot = head.view.fileSnapshot;
         reversal.legacyFiles = head.snapshotFormat !== SNAPSHOT_FORMAT;
       }
@@ -4908,7 +5075,9 @@ export async function createJJ(options) {
           : await syncWorkingCopyFiles(
               reversal.fileSnapshot,
               reversal.legacyFiles,
-              diskSnapshotBeforeThisOp
+              diskSnapshotBeforeThisOp,
+              undefined,
+              { wayBack: 'redo()' }
             );
 
       const restoredFileCount =
@@ -5053,7 +5222,9 @@ export async function createJJ(options) {
           : await syncWorkingCopyFiles(
               undoOp.redoFileSnapshot,
               legacyFiles,
-              diskSnapshotBeforeThisOp
+              diskSnapshotBeforeThisOp,
+              undefined,
+              { untracked: undoOp.untracked }
             );
 
       const restoredFileCount =
@@ -10715,6 +10886,7 @@ export async function createJJ(options) {
         },
       });
 
+      await warnReplaced(inTheWay);
       for (const name of inTheWay) {
         await fs.promises.unlink(path.join(dir, name));
         await workingCopy.untrackFile(name);
@@ -10722,7 +10894,11 @@ export async function createJJ(options) {
       for (const filePath of restoredPaths) {
         // Not through a link that has the name now, but in its place.
         const fullPath = path.join(dir, filePath);
-        await contents.write(fullPath, fromChange.fileSnapshot[filePath]);
+        await contents.write(
+          fullPath,
+          fromChange.fileSnapshot[filePath],
+          workingCopy.modeOf(filePath)
+        );
         const { mtime, size, mode } = await contents.lstat(fullPath);
         await workingCopy.trackFile(withoutLeadingSlash(filePath), { mtime, size, mode });
       }

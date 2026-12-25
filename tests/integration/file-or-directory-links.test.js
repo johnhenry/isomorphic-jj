@@ -77,6 +77,33 @@ afterEach(() => {
   fs.rmSync(base, { recursive: true, force: true });
 });
 
+test.each([
+  ['edit()', (link) => jj.edit({ changeId: link })],
+  ['new()', (link) => jj.new({ parents: [link] })],
+])('%s leaves a nested repository where the link would be', async (_, run) => {
+  if (!canLink) return;
+  const mine = checkedOut();
+  await jj.describe({ message: 'mine' });
+  await jj.new();
+  toLink();
+  await jj.describe({ message: 'link' });
+  const link = checkedOut();
+  await jj.edit({ changeId: mine });
+  expect(isLink()).toBe(false);
+  fs.mkdirSync(at('d/private'), { recursive: true });
+  await git.init({ fs, dir: at('d/private') });
+  fs.writeFileSync(at('d/private/.gitignore'), '.env\n');
+  fs.writeFileSync(at('d/private/.env'), 'SECRET');
+  await run(link);
+  expect(fs.readFileSync(at('d/private/.env'), 'utf8')).toBe('SECRET');
+  expect(await shapeOf(mine)).toEqual([]);
+  expect(warn.mock.calls.join()).toMatch(/Left as they are.*: d\./);
+  await jj.edit({ changeId: mine });
+  await jj.git.export();
+  expect(await shapeOf(mine)).toEqual([]);
+  await expectSound();
+});
+
 describe.each(['link', 'directory'])('a change that makes a %s out of the other one', (kind) => {
   const first = kind === 'link' ? () => toDirectory('1\n') : toLink;
   const other = kind === 'link' ? toLink : () => toDirectory('new\n');
@@ -176,6 +203,7 @@ describe('a repository of 1.15.0, which followed the link', () => {
     const [c1, c2] = ids;
     const { notRestored } = await jj.edit({ changeId: c1 });
     expect(notRestored).toEqual(expect.arrayContaining(['d/f']));
+    expect(warn.mock.calls.join()).toMatch(/Left as they are.*d\/f.*without them; undo\(\)/);
     expect(isLink()).toBe(true);
     fs.writeFileSync(at('work.txt'), 'work');
     await jj.commit({ message: 'more' });
