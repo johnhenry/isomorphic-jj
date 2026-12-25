@@ -79,12 +79,14 @@
   `.jj` on purpose, for example to another disk, make it a real directory, or move
   the whole repository there and open it by its real path. A `.jj` file, as in a
   workspace, still works.
-- They throw `TRACKED_METADATA` when Git tracks `.jj`, and `GIT_INDEX_DAMAGED` when
-  nobody can tell because the Git index is damaged, and so does an open repository after a pull that brings one:
-  the state in it may be made up by someone else. That is also so for a repository in a
-  subdirectory of the one that tracks its `.jj`. Take it out of Git with
-  `git rm -r --cached .jj` and commit that. Unless the files are your own, delete the
-  directory too.
+- They throw `TRACKED_METADATA` when Git tracks `.jj`, and so does an open repository after
+  a pull that brings one: the state in it may be made up by someone else. That is also so
+  for a repository in a subdirectory of the one that tracks its `.jj`. Take it out of Git
+  with `git rm -r --cached .jj` and commit that. Unless the files are your own, delete the
+  directory too. When the Git index does not tell, they refuse as well: with
+  `GIT_INDEX_DAMAGED` when it cannot be read, and with `TRACKED_METADATA` and a message that
+  says so when it is a sparse index that does not list the files of the directory. For that
+  one, run `git sparse-checkout reapply --no-sparse-index`.
 - `workspace.remove()` throws `NOT_A_WORKSPACE` and deletes nothing, also with
   `force`, when the `.jj` and `.git` files in the directory do not lead to this
   repository, or when the path of the workspace has `..` or a symbolic link of the
