@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- With sparse patterns set, `write()`, `remove()`, `moveFile()`, `restore({ paths })`, `merge()` and
+  the methods that resolve a conflict throw `FILE_NOT_IN_SPARSE`, and change nothing, when they would
+  change a file outside the patterns ([#78](https://github.com/johnhenry/isomorphic-jj/issues/78)).
+
+### Fixed
+
+- Data loss: with sparse patterns set, the next snapshot took every file outside them for deleted, and
+  after `sparse.reset()` old content on disk could become the content of a change. A change keeps its
+  files outside the patterns ([#78](https://github.com/johnhenry/isomorphic-jj/issues/78)).
+- `new()`, `edit()`, `undo()`, `redo()` and `operations.restore()` neither write nor delete files outside
+  the sparse patterns. The methods of `sparse` record the working copy first, and write the files that
+  are inside again as the change has them. One that another program changed meanwhile stays, and is in
+  `notRestored` ([#154](https://github.com/johnhenry/isomorphic-jj/issues/154), [#78](https://github.com/johnhenry/isomorphic-jj/issues/78)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed
