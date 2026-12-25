@@ -256,6 +256,37 @@ export class WorkingCopy {
   }
 
   /**
+   * Remember the permissions of files that not everybody may read, so that one that is
+   * brought back does not get open to all.
+   *
+   * @param {Map<string, number>} seen - path -> mode; other paths keep what is known
+   */
+  async rememberModes(seen) {
+    const modes = { ...this.state.modes };
+    let isChanged = false;
+    for (const [path, mode] of seen) {
+      const own = mode & 0o004 ? undefined : mode & 0o777;
+      const known = Object.prototype.hasOwnProperty.call(modes, path) ? modes[path] : undefined;
+      if (known === own) continue;
+      isChanged = true;
+      if (own === undefined) delete modes[path];
+      else modes[path] = own;
+    }
+    if (!isChanged) return;
+    this.state.modes = modes;
+    await this.save();
+  }
+
+  /**
+   * @param {string} path
+   * @returns {number|undefined} Its permissions, if not everybody may read it
+   */
+  modeOf(path) {
+    const modes = this.state.modes || {};
+    return Object.prototype.hasOwnProperty.call(modes, path) ? modes[path] : undefined;
+  }
+
+  /**
    * Get list of modified files
    *
    * Uses mtime + size comparison for fast detection.

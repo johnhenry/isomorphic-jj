@@ -235,11 +235,22 @@
   for it. Such a repository opens now: the directory is kept, the file is in a conflict,
   and a warning says so
   ([#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).
+- What is on disk stays when a command would have to put a file or a directory in its
+  place and it is ignored, in a nested repository, a pipe or a socket, over 2 GiB or not
+  readable. With `autoSnapshot: false`, so does everything that nothing tracks. `edit()`
+  and `new()` print a warning then, and the next command records the change without the
+  files that the warning names; `undo()` goes back. `merge()` and `restore()` throw
+  `FILE_RESTORE_FAILED` and change nothing. An ignored file that nothing tracked was
+  replaced, and recorded in the change that was left
+  ([#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).
+- A file that only its owner may read keeps its permissions when it is brought back
+  ([#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).
 - `edit()`, `new()`, `abandon()`, `undo()`, `redo()`, `restore()` and
   `operations.restore()` can replace a directory by a file and a file by a directory.
-  They threw `EISDIR` or `ENOTDIR`, some of them halfway. `undo()` also brings back files
-  that nothing tracked, also after a `redo()` that replaced one. `status()` works after a
-  directory was replaced by a file
+  They threw `EISDIR` or `ENOTDIR`, some of them halfway. What is in the way is recorded
+  completely and then replaced, or nothing there is touched. A warning names files that
+  nothing tracked, and `undo()` brings them back, also after a `redo()` that replaced
+  them. `status()` works after a directory was replaced by a file
   ([#88](https://github.com/johnhenry/isomorphic-jj/issues/88),
   [#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).
 - `duplicate()` of a change that has its files only in its Git commit, as older versions

@@ -117,7 +117,7 @@ describe('files that no change has', () => {
   beforeEach(async () => {
     await start({ autoSnapshot: false });
     const root = await make({ a: 'a\n' });
-    side = await make({ side: 's\n', '.env': 'of side\n' }, [root]);
+    side = await make({ side: 's\n', '.env': 'of side\n', new: 'of side\n' }, [root]);
     parent = await make({ b: 'b\n' }, [root]);
     await jj.new();
     put('a', 'edited\n');
@@ -142,13 +142,17 @@ describe('files that no change has', () => {
   it.each([
     ['new()', () => jj.new({ parents: [side] })],
     ['edit()', () => jj.edit({ changeId: side })],
-  ])('are recorded when %s writes over them', async (_, run) => {
+  ])('stay when %s has other files with their names', async (_, run) => {
     const left = current();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     await run();
-    expect(read('.env')).toBe('of side\n');
-    expect(await filesOf(left)).toHaveProperty(['.env'], 'SECRET\n');
+    expect(warn.mock.calls.join()).toMatch(/Left as they are.*\.env, new/);
+    warn.mockRestore();
+    expect([read('.env'), read('new'), read('side')]).toEqual(['SECRET\n', 'new\n', 's\n']);
+    expect(await filesOf(left)).not.toHaveProperty(['.env']);
+    expect(await filesOf(left)).not.toHaveProperty(['new']);
     await jj.edit({ changeId: left });
-    expect(read('.env')).toBe('SECRET\n');
+    expect([read('.env'), read('new')]).toEqual(['SECRET\n', 'new\n']);
   });
 });
 

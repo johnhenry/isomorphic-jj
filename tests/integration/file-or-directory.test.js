@@ -285,13 +285,11 @@ test.each([
 test('files that nothing tracks come back with undo() after a file took their directory', async () => {
   const file = await make(null, { d: 'file\n' });
   await make([file], { 'd/f': '1\n' });
-  put('d/ignored', 'mine\n');
-  put('.gitignore', 'ignored\n');
-  jj = await open({ autoSnapshot: false });
+  put('d/mine', 'mine\n');
   await jj.edit({ changeId: file });
   expect(onDisk()).toEqual({ d: 'file\n' });
   await jj.undo();
-  expect(onDisk()).toEqual({ 'd/f': '1\n', 'd/ignored': 'mine\n' });
+  expect(onDisk()).toEqual({ 'd/f': '1\n', 'd/mine': 'mine\n' });
 });
 
 test('a directory outside the sparse patterns', async () => {

@@ -710,7 +710,22 @@ Make a change the working copy.
 }
 ```
 
-**Returns**: `Promise<{ changeId: string }>`
+**Returns**: `Promise<{ changeId: string, notRestored?: string[], ... }>`
+
+Files on disk that nothing tracks can be in the way of a file or a directory of the change.
+They are recorded in the change that you leave and then replaced, and a warning names them;
+`undo()` brings them back. Nothing is touched, and `notRestored` and a warning name the
+files of the change that are not on disk, when something there
+
+- is ignored,
+- belongs to a nested repository, or is in `node_modules`,
+- cannot be read, is over 2 GiB, or is a pipe or a socket,
+- or is not tracked, with `autoSnapshot: false`.
+
+The next command records the change without the files in `notRestored`, or with what is on
+disk under their names. To keep them, call `undo()`, move away what is in the way, and try
+again. `new()`, `abandon()`, `undo()`, `redo()` and `operations.restore()` do the same;
+`merge()` and `restore()` throw `FILE_RESTORE_FAILED` instead and change nothing.
 
 **Example**:
 ```javascript
