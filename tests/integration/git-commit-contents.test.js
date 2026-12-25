@@ -543,6 +543,47 @@ describe('issue #82 — commits from Git and from older versions', () => {
     await jj.workingCopy.load();
   };
 
+  it.each(['stops before it makes the commit', 'runs without Git'])(
+    'names the files when a describe() %s',
+    async (how) => {
+      await put('a.txt', 'a');
+      await jj.describe({ message: 'one' });
+      const one = current();
+      await jj.bookmark.set({ name: 'feature', target: one });
+      await put('new.txt', 'n');
+      if (how === 'runs without Git') {
+        await (await createJJ({ fs, dir })).describe({ message: 'two' });
+      } else {
+        // As after a kill: nothing more happens once it writes to .git.
+        const stopped = new Promise((resolve) => {
+          const promises = { ...fs.promises };
+          for (const name of ['writeFile', 'mkdir', 'rename']) {
+            promises[name] = (place, ...rest) => {
+              if (!/[\\/]\.git[\\/]/.test(place)) return fs.promises[name](place, ...rest);
+              resolve();
+              return new Promise(() => {});
+            };
+          }
+          createJJ({ fs: { ...fs, promises }, dir, git, http: httpClient }).then((other) =>
+            other.describe({ message: 'two' })
+          );
+        });
+        await stopped;
+      }
+      jj = await open();
+      await jj.status();
+      expect(Object.keys((await change(one)).fileSnapshot)).toContain('new.txt');
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      expect((await jj.git.export()).mismatched).toMatchObject([
+        { changeId: one, files: ['new.txt'] },
+      ]);
+      await jj.describe({ message: 'two' });
+      expect(await names(one)).toEqual(['a.txt', 'new.txt']);
+      expect(await jj.git.export()).not.toHaveProperty('mismatched');
+      warn.mockRestore();
+    }
+  );
+
   it('names files that an old commit has and its change does not', async () => {
     await put('a.txt', 'a');
     await jj.describe({ message: 'one' });

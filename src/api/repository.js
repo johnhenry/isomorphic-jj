@@ -1658,6 +1658,9 @@ export async function createJJ(options) {
       },
 
       async updateChange(/** @type {any} */ change) {
+        // It says that the commit has the files of the change. That is known again when
+        // the commit is made, which a kill can prevent, and which needs the Git backend.
+        delete change.gitTree;
         await baseGraph.updateChange(change);
         if (hooks.onUpdateChange) {
           await hooks.onUpdateChange(change);

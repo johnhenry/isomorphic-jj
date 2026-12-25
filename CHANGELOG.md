@@ -85,6 +85,10 @@
 
 ### Fixed
 
+- `git.export()` and `git.push()` also report a commit without the latest files of its
+  change when the program was stopped before it made the new commit, or when
+  `createJJ()` was called without `git`
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
 - `rebase()` and `moveChange()` throw `INVALID_OPERATION` when the new parent is a
   descendant of the change. They made two changes ancestors of each other
   ([#101](https://github.com/johnhenry/isomorphic-jj/issues/101)).
