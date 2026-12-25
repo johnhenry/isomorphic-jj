@@ -85,6 +85,9 @@
 
 ### Fixed
 
+- `abandon()` of the checked-out change is one operation. It was two, so after one
+  `undo()` the abandoned change was checked out, and new work went into it
+  ([#80](https://github.com/johnhenry/isomorphic-jj/issues/80)).
 - `git.export()` and `git.push()` also report a commit without the latest files of its
   change when the program was stopped before it made the new commit, or when
   `createJJ()` was called without `git`
