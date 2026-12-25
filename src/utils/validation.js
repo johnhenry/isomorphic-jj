@@ -40,14 +40,14 @@ const IGNORED_IN_NAMES = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
  * place on a drive and `a:b` a hidden stream of the file `a`.
  *
  * @param {string} filePath - Path relative to the repository
+ * @param {boolean} [onWindows]
  * @returns {boolean} True for a file inside it that is not in .git or .jj, under
  *   any spelling that macOS or Windows take for those
  */
-export function isWorkingCopyPath(filePath) {
+export function isWorkingCopyPath(filePath, onWindows = globalThis.process?.platform === 'win32') {
   if (filePath === '' || filePath.startsWith('/') || filePath.includes('\0')) return false;
-  const isWindows = globalThis.process?.platform === 'win32';
   return filePath.split(/[/\\]/).every((part) => {
-    if (part === '..' || (isWindows && part.includes(':'))) return false;
+    if (part === '..' || (onWindows && part.includes(':'))) return false;
     const name = part
       .replace(IGNORED_IN_NAMES, '')
       .split(':')[0]

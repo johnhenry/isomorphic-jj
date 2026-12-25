@@ -51,6 +51,28 @@
   such a file, the snapshot prints a warning and `status()` lists it in
   `notRecorded`
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- When a change gets a new Git commit, its descendants get one too, so that each
+  commit has the commit of the parent change as its parent. **Rewording or editing a
+  change that you have pushed rewrites its commit and those of all its descendants,
+  so the remote rejects the next push unless you force it.** The current Git branch
+  follows the working-copy change: `edit()` and then `describe()` of an older change
+  move the branch to that change. It used to go to the change described last
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- Operations throw `GIT_INDEX_DAMAGED`, and change nothing, while Git's index file
+  cannot be read. A missing one is made again from the current commit
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- The files of a submodule that is checked out, and of any other Git repository in a
+  subdirectory, are not recorded, as in Git and `jj`. A submodule stays the
+  submodule that the parent commit has
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- The Git index has no influence on commits. What you staged yourself stays staged
+  and is not committed. It used to go into the next commit, and every operation
+  staged all files on disk again. Files that `.gitignore` names stay out of
+  commits unless Git tracks them already, and `node_modules` always does
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- `git.import()` records the files of the commits it imports in the changes, and
+  `absorb()` records what it finds on disk as an operation of its own
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
 - `moveFile()`, `remove()`, `conflicts.resolveAll()` and
   `conflicts.markResolved()` record an operation, so `undo()` reverts them and not
   the operation before. `restore()` records one operation and not one per file
@@ -63,6 +85,9 @@
 
 ### Fixed
 
+- `rebase()` and `moveChange()` throw `INVALID_OPERATION` when the new parent is a
+  descendant of the change. They made two changes ancestors of each other
+  ([#101](https://github.com/johnhenry/isomorphic-jj/issues/101)).
 - `edit()` of the change that is already checked out records the working copy, as
   `jj edit @` does. It removed files that `write()` had written and no command had
   recorded yet, and took back changes to others. A file that was deleted on disk is
@@ -108,6 +133,20 @@
   its `.git` when the clone failed, for example without a network. It throws
   `CLONE_FAILED` now before it does anything
   ([#99](https://github.com/johnhenry/isomorphic-jj/issues/99)).
+- The Git commit of a change holds exactly the files of the change. It was made
+  from the files on disk and in the Git index, so a deleted, moved or renamed file
+  stayed in later commits, and a commit made for a change that was not checked out
+  got the files of the working copy. If you used 1.15.0 or earlier with Git, look
+  at the commits you have pushed: a file that you deleted can still be in them.
+  `git.export()` and `git.push()` now warn about such commits and return them as
+  `mismatched`; `describe({ changeId })` of the oldest one makes it and the later
+  ones again. That does not remove anything from a remote
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- `duplicate()` of a change that has its files only in its Git commit, as older versions
+  imported them, gave the copy the files of the parent. `describe()` of the working copy
+  by its change ID records deleted files, and one that throws `SNAPSHOT_FILE_FAILED` no
+  longer changes the description
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
 - Types: Node's `fs` is accepted as the `fs` option
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
 - `simplifyParents()` removed every parent of a change with more than one. It

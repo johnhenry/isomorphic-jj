@@ -1772,6 +1772,8 @@ await jj.git.import();
 await jj.git.export();
 ```
 
+A Git commit is made from the files recorded in its change, with `.gitignore` applied to files that Git does not track yet. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`.
+
 ---
 
 ### `jj.git.remote.add()`, `jj.git.remote.list()`, `jj.git.remote.remove()`, etc.
