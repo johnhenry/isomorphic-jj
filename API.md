@@ -731,7 +731,18 @@ Combine changes together.
 }
 ```
 
-**Returns**: `Promise<{ changeId: string }>`
+**Returns**: `Promise<{ changeId: string, conflicts: Conflict[], ... }>`, the target
+change. When both changes edited the same lines of a file, the file gets conflict
+markers, and `conflicts` lists it. Of a binary file the target keeps its version.
+
+The changes above both changes are rebased. Edits to different lines of a file are put
+together. Where a change above edited the same lines, added a file with the same name, or
+edited a file that has a conflict now, its own version stays and no conflict is recorded.
+A change above that does not edit a file with a conflict gets the markers too, and
+`changes` of the conflict names it. All this also goes for `rebase()`.
+
+With `autoSnapshot: false`, files that
+nothing tracks stay on disk and are not recorded.
 
 **Example**:
 ```javascript
@@ -1772,7 +1783,7 @@ await jj.git.import();
 await jj.git.export();
 ```
 
-A Git commit is made from the files recorded in its change, with `.gitignore` applied to files that Git does not track yet. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`.
+A Git commit is made from the files recorded in its change, with `.gitignore` applied to files that Git does not track yet. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`. They also print a warning for every change whose files have the markers of an unresolved conflict, because its commit has them too.
 
 ---
 
@@ -1884,6 +1895,7 @@ List all conflicts in working copy.
     content: string;
     changeId: string;
   }>;
+  changes?: string[];    // The changes in which the file has the conflict markers
 }
 ```
 
@@ -1952,7 +1964,8 @@ console.log(markers);
 ---
 
 ### `jj.conflicts.resolve(options)`
-Resolve a single conflict.
+Resolve a single conflict, in every change that has its markers. The file on disk is
+written when the checked-out change is one of them.
 
 **CLI equivalent**: N/A (programmatic API)
 

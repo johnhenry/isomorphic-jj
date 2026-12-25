@@ -711,6 +711,15 @@ export async function createJJ(options) {
   };
 
   /**
+   * @param {string|undefined} entry
+   * @returns {boolean} Whether a file is what markersOf() made of a conflict, as a whole
+   */
+  const isMarked = (entry) =>
+    typeof entry === 'string' &&
+    entry.startsWith('<<<<<<< ours\n') &&
+    entry.endsWith('>>>>>>> theirs');
+
+  /**
    * One file of a descendant, replayed onto its parent's new content. An absent
    * file is `undefined`, which is not the same as an empty one.
    *
@@ -725,10 +734,141 @@ export async function createJJ(options) {
     if (own === oldParent) return newParent;
     // Deleted by the descendant, or written by it alone. Content that is not
     // text cannot be merged by line: the descendant's own version stays.
-    if (own === undefined || newParent === undefined) return own;
-    if (![own, oldParent ?? '', newParent].every(isInlineText)) return own;
+    // Neither can two files that were added under one name, or conflict markers.
+    if (own === undefined || oldParent === undefined || newParent === undefined) return own;
+    if (![own, oldParent, newParent].every((entry) => isInlineText(entry) && !isMarked(entry))) {
+      return own;
+    }
 
-    return mergeLines(oldParent ?? '', own, newParent);
+    return mergeLines(oldParent, own, newParent);
+  };
+
+  /**
+   * After an operation gave changes other files or other parents: replay the changes
+   * above them, parents first. Otherwise those look as if they took it back.
+   *
+   * @param {Record<string, any>} changeSnapshot - The changed ones as they were before.
+   *   Gets those that this function changes
+   * @param {string[]} settled - Changes that have the right files already
+   * @param {Record<string, string>} [insteadOf] - For a change that is gone, the one
+   *   that the changes above it are on now
+   * @returns {Promise<void>}
+   */
+  const rebaseChangesAbove = async (changeSnapshot, settled, insteadOf = {}) => {
+    const above = new Set();
+    for (const changeId of Object.keys(changeSnapshot)) {
+      above.add(changeId);
+      for (const id of await jj._findDescendants(changeId, /** @type {any} */ (null)))
+        above.add(id);
+    }
+    const before = async (/** @type {string} */ id) =>
+      modesOf(changeSnapshot[id] || (await graph.getChange(id)));
+
+    for (const changeId of await jj._topologicalSort([...above])) {
+      if (settled.includes(changeId)) continue;
+      const change = await graph.getChange(changeId);
+      let { fileSnapshot, executables } = await modesOf(change);
+      for (const parentId of (changeSnapshot[changeId] || change).parents || []) {
+        const was = await before(parentId);
+        const newParentId = insteadOf[parentId] || parentId;
+        const now = await modesOf(await graph.getChange(newParentId));
+        executables = replayExecutables({ fileSnapshot, executables }, was, now);
+        const files = { ...was.fileSnapshot, ...now.fileSnapshot, ...fileSnapshot };
+        /** @type {Record<string, string>} */
+        const replayed = {};
+        for (const name of Object.keys(files)) {
+          const [own, old, onto] = [fileSnapshot, was.fileSnapshot, now.fileSnapshot].map((from) =>
+            entryOf(from, name)
+          );
+          // What the parent did not change stays, also in a merge that lacks it.
+          const entry = old === onto ? own : replayFile(own, old, onto);
+          if (entry !== undefined) replayed[name] = entry;
+        }
+        fileSnapshot = replayed;
+      }
+      if (isSameContent({ fileSnapshot, executables }, await modesOf(change))) continue;
+      changeSnapshot[changeId] ??= structuredClone(change);
+      change.fileSnapshot = fileSnapshot;
+      change.executables = executables;
+      await graph.updateChange(change);
+    }
+  };
+
+  /**
+   * @param {{ fileSnapshot: Record<string, string>, executables: string[] }} a
+   * @param {{ fileSnapshot: Record<string, string>, executables: string[] }} b
+   * @returns {boolean}
+   */
+  const isSameContent = (a, b) =>
+    a.executables.length === b.executables.length &&
+    a.executables.every((name) => b.executables.includes(name)) &&
+    Object.keys({ ...a.fileSnapshot, ...b.fileSnapshot }).every(
+      (name) => entryOf(a.fileSnapshot, name) === entryOf(b.fileSnapshot, name)
+    );
+
+  /**
+   * @param {string|undefined} old
+   * @param {string|undefined} ours
+   * @param {string|undefined} theirs
+   * @returns {string|null} null when both changed the same lines, or a side is not text
+   */
+  const mergeCleanly = (old, ours, theirs) => {
+    if (old === undefined || ours === undefined || theirs === undefined) return null;
+    if (![old, ours, theirs].every((entry) => isInlineText(entry) && !isMarked(entry))) return null;
+    // On the same lines, the second one wins, so the order matters then.
+    const merged = mergeLines(old, ours, theirs);
+    return merged === mergeLines(old, theirs, ours) ? merged : null;
+  };
+
+  /**
+   * Three-way merge of the files of two changes. Edits to different lines of a text are
+   * put together. Otherwise there is a conflict: it is recorded, and a text gets markers.
+   *
+   * @param {{ id: string|undefined, files: Record<string, string> }} base
+   * @param {{ id: string, files: Record<string, string> }} left - Is kept where a file
+   *   that is not text differs
+   * @param {{ id: string, files: Record<string, string> }} right
+   * @returns {Promise<{ files: Record<string, string>, conflicts: any[] }>}
+   */
+  const mergeFiles = async (base, left, right) => {
+    /** @type {Record<string, string>} */
+    const files = {};
+    const sides = [base.files, left.files, right.files].map(
+      (side) => new Map(Object.entries(side))
+    );
+    const [baseFiles, leftFiles, rightFiles] = sides;
+    for (const name of new Set(sides.flatMap((side) => [...side.keys()]))) {
+      const [old, ours, theirs] = sides.map((side) => side.get(name));
+      let entry = ours === old ? theirs : ours;
+      if (ours !== old && theirs !== old && ours !== theirs) {
+        const merged = mergeCleanly(old, ours, theirs);
+        if (merged !== null) {
+          entry = merged;
+          leftFiles.set(name, merged);
+          rightFiles.set(name, merged);
+        }
+      }
+      if (entry !== undefined) files[name] = entry;
+    }
+    const found = await conflicts.detectConflicts({
+      baseFiles,
+      leftFiles,
+      rightFiles,
+      drivers: {},
+      // Not necessarily the checked-out working copy, so don't let merge drivers
+      // write to disk on its behalf.
+      workingCopyDir: /** @type {any} */ (null),
+      baseChange: /** @type {any} */ (base.id),
+      leftChange: left.id,
+      rightChange: right.id,
+    });
+    for (const conflict of found) {
+      await conflicts.addConflict(conflict);
+      // Markers only make sense in text. Anything else keeps its version.
+      if (!(await isTextConflict(conflict))) continue;
+      files[conflict.path] = await markersOf(conflict);
+    }
+    return { files, conflicts: found };
   };
 
   /**
@@ -846,6 +986,89 @@ export async function createJJ(options) {
       if (!(await contents.isHeld(side)) || (await contents.text(side)) === null) return false;
     }
     return true;
+  };
+
+  /**
+   * @param {any} conflict
+   * @returns {Promise<string>} The file with both sides and markers
+   */
+  const markersOf = async (conflict) => {
+    // Generate standard conflict markers. Force a newline before each
+    // boundary marker whenever there's non-empty content that doesn't
+    // already end in one — otherwise the content fuses onto the
+    // `=======`/`>>>>>>> theirs` marker, producing a corrupted/unparseable
+    // line (see issue #15). Empty sides (e.g. a modify-delete conflict)
+    // intentionally get no extra blank line before the marker.
+    const text = async (/** @type {any} */ side) => {
+      const value = await sideValue(side || '');
+      return typeof value === 'string' ? value : `(binary, ${value.length} bytes)`;
+    };
+    const ours = await text(conflict.sides.left);
+    const theirs = await text(conflict.sides.right);
+    const oursSep = ours && !ours.endsWith('\n') ? '\n' : '';
+    const theirsSep = theirs && !theirs.endsWith('\n') ? '\n' : '';
+
+    return `<<<<<<< ours\n${ours}${oursSep}=======\n${theirs}${theirsSep}>>>>>>> theirs`;
+  };
+
+  /**
+   * The changes in which a file still has the markers of a conflict: the one that got the
+   * conflict, and those above it that have the file from there.
+   *
+   * @param {any} conflict
+   * @returns {Promise<string[]>}
+   */
+  const changesWith = async (conflict) => {
+    const marked = await markersOf(conflict);
+    const ids = [];
+    for (const change of graph.getAll()) {
+      if (change.abandoned) continue;
+      if (entryOf(change.fileSnapshot, conflict.path) === marked) ids.push(change.changeId);
+    }
+    return ids;
+  };
+
+  /** @param {any[]} found @returns {Promise<any[]>} The conflicts with their `changes` */
+  const withChanges = async (found) =>
+    Promise.all(
+      found.map(async (conflict) => {
+        const changes = await changesWith(conflict);
+        return changes.length > 0 ? { ...conflict, changes } : conflict;
+      })
+    );
+
+  /**
+   * Put the resolution of a conflict into every change that has its markers, and on disk
+   * when the checked-out change is one of them.
+   *
+   * @param {any} conflict
+   * @param {string|Uint8Array} content
+   * @param {Record<string, any>} changeSnapshot - Gets the changes as they were
+   * @param {string|undefined} onDisk - What the file on disk has
+   * @returns {Promise<void>}
+   */
+  const applyResolution = async (conflict, content, changeSnapshot, onDisk) => {
+    const wcId = workingCopy.getCurrentChangeId();
+    const ids = new Set(await changesWith(conflict));
+    // merge() leaves the conflict on disk only. And somebody can be at work on the markers.
+    const isBeingEdited = typeof onDisk === 'string' && /^<<<<<<< /m.test(onDisk);
+    if (ids.size === 0 || isBeingEdited) ids.add(wcId);
+    const entry = ids.has(wcId)
+      ? await writeResolution(conflict.path, content)
+      : await contents.encode(content);
+    if (ids.has(wcId)) {
+      // Keep the tracker in line with this write (issue #48), or the next automatic
+      // snapshot reports the file as modified and records another operation.
+      const { mtime, size, mode } = await fs.promises.stat(path.join(dir, conflict.path));
+      await workingCopy.trackFile(conflict.path, { mtime, size, mode });
+    }
+    for (const changeId of ids) {
+      const change = await graph.getChange(changeId);
+      if (!change) continue;
+      changeSnapshot[changeId] ??= structuredClone(change);
+      change.fileSnapshot = { ...(await filesOf(change)), [conflict.path]: entry };
+      await graph.updateChange(change);
+    }
   };
 
   /** Conflict state in the form operations record it. */
@@ -1271,6 +1494,27 @@ export async function createJJ(options) {
   };
 
   /**
+   * Track what is new on disk, if `autoSnapshot` is on, without recording it.
+   *
+   * @returns {Promise<{added: string[], modified: string[], deleted: string[]} | null>}
+   */
+  const trackWorkingCopy = async () => {
+    if (!autoSnapshot) return null;
+    try {
+      await workingCopy.load();
+    } catch {
+      return null; // repo not initialized yet
+    }
+    try {
+      await graph.load();
+      await findSubmodules();
+      return await workingCopy.snapshot();
+    } catch {
+      return null; // best-effort; don't let snapshotting break the operation
+    }
+  };
+
+  /**
    * Automatic working-copy snapshot (v1.6).
    *
    * Walks the working directory on disk and reconciles tracked file state so
@@ -1281,21 +1525,7 @@ export async function createJJ(options) {
    * @returns {Promise<{added: string[], modified: string[], deleted: string[]} | null>}
    */
   const autoSnapshotWorkingCopy = async () => {
-    if (!autoSnapshot) return null;
-    try {
-      await workingCopy.load();
-    } catch {
-      return null; // repo not initialized yet
-    }
-
-    let result;
-    try {
-      await graph.load();
-      await findSubmodules();
-      result = await workingCopy.snapshot();
-    } catch {
-      return null; // best-effort; don't let snapshotting break the operation
-    }
+    const result = await trackWorkingCopy();
 
     // If the disk changed, refresh the working-copy change's content snapshot so
     // read()/file.list()/file.search()/diff() reflect out-of-band edits.
@@ -1370,6 +1600,68 @@ export async function createJJ(options) {
 
     return result;
   };
+
+  /**
+   * Record what is on disk in the working-copy change, as an operation of its own. For
+   * operations that replace files: what no change has would be gone. autoSnapshotWorkingCopy()
+   * is not enough, because it does not see what write() wrote. With `autoSnapshot: false`,
+   * files that nothing tracks are left alone, on disk too.
+   *
+   * @param {Record<string, any>} [within] - The operation that this is part of records it.
+   *   Gets the changes as they were
+   * @returns {Promise<Record<string, string>>} The files
+   */
+  const recordWorkingCopy = async (within) => {
+    const readFiles = () =>
+      snapshotFilesystem({
+        onUnreadable: (filePath, error) => {
+          if (!/^ENOENT/.test(error.message)) throw snapshotFailed(filePath, error);
+        },
+      });
+    await readFiles(); // it can fail, and nothing may be changed then
+    await (within ? trackWorkingCopy() : autoSnapshotWorkingCopy());
+    const files = await readFiles();
+    const changeId = workingCopy.getCurrentChangeId();
+    const change = await graph.getChange(changeId);
+    if (!change) return files;
+    const recorded = await filesOf(change);
+    const names = Object.keys({ ...files, ...recorded });
+    if (names.every((name) => entryOf(files, name) === entryOf(recorded, name))) return files;
+
+    const changeSnapshot = within || {};
+    changeSnapshot[changeId] = structuredClone(change);
+    recordFiles(change, files);
+    await graph.updateChange(change);
+    await rebaseChangesAbove(changeSnapshot, [changeId]);
+    if (within) return files;
+    await oplog.recordOperation({
+      timestamp: new Date().toISOString(),
+      user: await getUserOplogInfo(),
+      description: 'snapshot working copy',
+      parents: [],
+      changeSnapshot,
+      view: {
+        bookmarks: {},
+        remoteBookmarks: {},
+        heads: await computeCurrentHeads(),
+        workingCopy: changeId,
+        fileSnapshot: files,
+      },
+    });
+    return files;
+  };
+
+  /**
+   * @param {string} filePath
+   * @param {any} error
+   * @returns {JJError}
+   */
+  const snapshotFailed = (filePath, error) =>
+    new JJError('SNAPSHOT_FILE_FAILED', `Could not snapshot file ${filePath}: ${error.message}`, {
+      filePath,
+      originalError: error.message,
+      suggestion: 'File may be deleted or inaccessible',
+    });
 
   /**
    * Helper to dispatch events with async listener support and error handling
@@ -1612,7 +1904,16 @@ export async function createJJ(options) {
     const mismatched = [];
     for (const changeId of ids) {
       const change = baseGraph.nodes.get(changeId);
-      const files = change ? await commitFiles.mismatches(change) : [];
+      if (!change) continue;
+      const marked = Object.keys(change.fileSnapshot || {}).filter((name) =>
+        isMarked(entryOf(change.fileSnapshot, name))
+      );
+      if (marked.length > 0) {
+        console.warn(
+          `Change ${changeId.slice(0, 8)} has an unresolved conflict, and its Git commit has the conflict markers: ${marked.join(', ')}`
+        );
+      }
+      const files = await commitFiles.mismatches(change);
       if (files.length === 0) continue;
       mismatched.push({ changeId, commitId: change.commitId, files });
       console.warn(
@@ -2497,15 +2798,7 @@ export async function createJJ(options) {
      */
     async moveChange(args) {
       await graph.load();
-
-      // Capture disk state right before this rebase mutates anything, so
-      // undo()/redo()/operations.restore() can rewind past it — see issue
-      // #43(1): rebase()/moveChange() previously recorded no "files
-      // before" snapshot at all, so restoring to a point right before a
-      // rebase ran had no on-disk state to fall back to and would instead
-      // pick up whatever a LATER operation happened to record (the wrong
-      // point in time).
-      const fileSnapshotBefore = await snapshotFilesystem();
+      await workingCopy.load();
 
       // Support multiple parameter names for flexibility
       const changeId = args.changeId || args.from || args.source;
@@ -2545,7 +2838,7 @@ export async function createJJ(options) {
         );
       }
 
-      const change = await graph.getChange(changeId);
+      let change = await graph.getChange(changeId);
 
       if (!change) {
         throw new JJError('CHANGE_NOT_FOUND', `Change ${changeId} not found`, {
@@ -2555,7 +2848,7 @@ export async function createJJ(options) {
       }
 
       // Validate new parent exists
-      const newParentChange = await graph.getChange(newParent);
+      let newParentChange = await graph.getChange(newParent);
       if (!newParentChange) {
         throw new JJError('CHANGE_NOT_FOUND', `New parent change ${newParent} not found`, {
           newParent,
@@ -2583,100 +2876,54 @@ export async function createJJ(options) {
         );
       }
 
+      // Capture disk state right before this rebase mutates anything, so
+      // undo()/redo()/operations.restore() can rewind past it — see issue
+      // #43(1): rebase()/moveChange() previously recorded no "files
+      // before" snapshot at all, so restoring to a point right before a
+      // rebase ran had no on-disk state to fall back to and would instead
+      // pick up whatever a LATER operation happened to record (the wrong
+      // point in time).
+      // It is part of this operation: undo() must not stop between the two, where the
+      // change has its new files and its old parent.
+      /** @type {Record<string, any>} */
+      const recorded = {};
+      const fileSnapshotBefore = await recordWorkingCopy(recorded);
+      change = await graph.getChange(changeId);
+      newParentChange = await graph.getChange(newParent);
+
       // Snapshot BEFORE mutating so undo()/redo()/operations.restore() can
       // reverse the reparenting — see issue #29.
-      const changeSnapshotBefore = structuredClone(change);
+      const changeSnapshot = { [changeId]: structuredClone(change) };
 
-      // Three-way merge against the OLD base before reparenting (issue #31):
-      // real jj's rebase re-derives the rebased change's content as
-      // (old base, old commit, new base) — if a sibling changed the same
-      // lines differently, that's a genuine conflict, not something
-      // reparenting-and-copying-verbatim can silently paper over. This
-      // reuses the exact same detectConflicts() machinery merge() already
-      // uses (see merge(), a few hundred lines down) rather than
-      // duplicating three-way-merge logic a third time in this codebase.
+      // Three-way merge against the OLD base before reparenting (issue #31), as
+      // jj's rebase: (new base) + (what the change did relative to its old base).
       const oldParentId = change.parents[0];
       const oldParentChange = oldParentId ? await graph.getChange(oldParentId) : null;
-      const baseFiles = new Map(
-        Object.entries((oldParentChange && oldParentChange.fileSnapshot) || {})
-      );
-      const leftFiles = new Map(Object.entries(change.fileSnapshot || {}));
-      const rightFiles = new Map(Object.entries(newParentChange.fileSnapshot || {}));
 
       await conflicts.load();
-      const conflictsSnapshot = {
-        conflicts: Object.fromEntries(conflicts.conflicts),
-        fileConflicts: Object.fromEntries(conflicts.fileConflicts),
-      };
-
-      const detectedConflicts = oldParentChange
-        ? await conflicts.detectConflicts({
-            baseFiles,
-            leftFiles,
-            rightFiles,
-            drivers: {},
-            // Not necessarily the checked-out working copy, so don't let
-            // merge drivers write to disk on its behalf.
-            workingCopyDir: /** @type {any} */ (null),
-            baseChange: oldParentId,
-            leftChange: changeId,
-            rightChange: newParent,
-          })
-        : [];
-
-      for (const conflict of detectedConflicts) {
-        await conflicts.addConflict(conflict);
-      }
-
-      // The rebased change's content, path by path: (new base) + (what the
-      // change itself did relative to its old base), as jj's rebase. It
-      // used to keep its own full tree verbatim — keeping every file only
-      // the OLD base had and never picking up what only the NEW base
-      // changed. A path both sides changed differently keeps the change's
-      // own value here; if that's a real conflict, detectConflicts() above
-      // reported it and the marker text below replaces it.
+      const conflictsSnapshot = snapshotConflicts();
+      /** @type {any[]} */
+      let detectedConflicts = [];
       const contentChanged = Boolean(oldParentChange);
       if (oldParentChange) {
-        /** @type {Record<string, string>} */
-        const rebased = {};
-        const allPaths = new Set([...baseFiles.keys(), ...leftFiles.keys(), ...rightFiles.keys()]);
-        for (const filePath of allPaths) {
-          const baseValue = baseFiles.get(filePath);
-          const ownValue = leftFiles.get(filePath);
-          const value = ownValue === baseValue ? rightFiles.get(filePath) : ownValue;
-          if (value !== undefined) rebased[filePath] = value;
-        }
         change.executables = replayExecutables(
           await modesOf(change),
           await modesOf(oldParentChange),
           await modesOf(newParentChange)
         );
-        change.fileSnapshot = rebased;
-      }
-
-      // Materialize real conflict-marker text into the moved change's file
-      // content — issue #43(3): rebase()/moveChange() used to record the
-      // conflict correctly as DATA (via conflicts.addConflict() above) but
-      // left the file's content exactly as it was pre-rebase ("ours"),
-      // never writing marker text into change.fileSnapshot or, when this
-      // change is the checked-out working copy, onto disk. Reuses
-      // conflicts.markers()'s own marker-formatting logic (the same format
-      // jj.conflicts.markers() already returns) instead of re-deriving
-      // marker text a second way.
-      if (detectedConflicts.length > 0) {
-        change.fileSnapshot = { ...(change.fileSnapshot || {}) };
-        for (const conflict of detectedConflicts) {
-          // Markers only make sense in text. Anything else keeps the change's
-          // own version, with the conflict recorded.
-          if (!(await isTextConflict(conflict))) continue;
-          const markerText = await jj.conflicts.markers({ conflictId: conflict.conflictId });
-          change.fileSnapshot[conflict.path] = markerText;
-        }
+        const merged = await mergeFiles(
+          { id: oldParentId, files: oldParentChange.fileSnapshot || {} },
+          { id: changeId, files: change.fileSnapshot || {} },
+          { id: newParent, files: newParentChange.fileSnapshot || {} }
+        );
+        change.fileSnapshot = merged.files;
+        detectedConflicts = merged.conflicts;
       }
 
       // Update parent
       change.parents = [newParent];
       await graph.updateChange(change);
+      await rebaseChangesAbove(changeSnapshot, [changeId]);
 
       // Issue #48 (R2): the AFTER state, for landing exactly on THIS op
       // when nothing later also touches conflicts — see
@@ -2693,7 +2940,7 @@ export async function createJJ(options) {
         user: await getUserOplogInfo(),
         description: `move change ${changeId.slice(0, 8)} to ${newParent.slice(0, 8)}`,
         parents: [],
-        changeSnapshot: { [changeId]: changeSnapshotBefore },
+        changeSnapshot: { ...changeSnapshot, ...recorded },
         conflictsSnapshot,
         conflictsSnapshotAfter,
         view: {
@@ -2708,18 +2955,13 @@ export async function createJJ(options) {
       // A checked-out change's files on disk are its content: bring them in
       // line with the rebased snapshot (markers included), tracked, so the
       // next command's auto-snapshot finds nothing to re-record.
-      if (contentChanged && changeId === workingCopy.getCurrentChangeId()) {
-        warnKept(
-          await syncWorkingCopyFiles(
-            change.fileSnapshot || {},
-            change.legacySnapshot,
-            {},
-            change.executables
-          )
-        );
+      const checkedOutId = workingCopy.getCurrentChangeId();
+      if (contentChanged && checkedOutId in changeSnapshot) {
+        const { fileSnapshot, legacySnapshot, executables } = await graph.getChange(checkedOutId);
+        warnKept(await syncWorkingCopyFiles(fileSnapshot || {}, legacySnapshot, {}, executables));
       }
 
-      return { ...change, conflicts: detectedConflicts };
+      return { ...change, conflicts: await withChanges(detectedConflicts) };
     },
 
     /**
@@ -2900,15 +3142,7 @@ export async function createJJ(options) {
         // Throw on file read errors - don't silently skip
         const fileSnapshot = await snapshotFilesystem({
           onUnreadable: (filePath, error) => {
-            throw new JJError(
-              'SNAPSHOT_FILE_FAILED',
-              `Could not snapshot file ${filePath}: ${error.message}`,
-              {
-                filePath,
-                originalError: error.message,
-                suggestion: 'File may be deleted or inaccessible',
-              }
-            );
+            throw snapshotFailed(filePath, error);
           },
         });
         recordFiles(change, fileSnapshot);
@@ -3105,28 +3339,6 @@ export async function createJJ(options) {
       await workingCopy.load();
       await userConfig.load();
 
-      // Snapshot filesystem BEFORE operation (for undo). With preserveSnapshot the
-      // change does not get these files, and the checkout below replaces them, so
-      // the operation is then the only place that has them.
-      /** @type {any} */
-      let fileSnapshot = await snapshotFilesystem();
-      /** @type {Record<string, any>} */
-      const changeSnapshot = {};
-      if (!args.preserveSnapshot) {
-        // Update current working copy change with the file snapshot
-        // This ensures files written before jj.new() are captured
-        const currentChangeId = workingCopy.getCurrentChangeId();
-        const currentChange = await graph.getChange(currentChangeId);
-        if (currentChange && fileSnapshot) {
-          // Snapshot BEFORE mutating so undo()/redo() can revert this
-          // in-place update too, not just the pointer/new-change creation
-          // below — see issue #29.
-          changeSnapshot[currentChangeId] = structuredClone(currentChange);
-          recordFiles(currentChange, fileSnapshot);
-          await graph.updateChange(currentChange);
-        }
-      }
-
       // Determine parents
       let parents;
       if (args.insertAfter) {
@@ -3145,21 +3357,38 @@ export async function createJJ(options) {
         parents = [workingCopy.getCurrentChangeId()];
       }
 
+      const first = parents?.length > 0 ? await graph.getChange(parents[0]) : null;
+
+      // Snapshot filesystem BEFORE operation (for undo). With preserveSnapshot the
+      // change does not get these files, and the checkout below replaces them, so
+      // the operation is then the only place that has them.
+      // With files that nothing tracks and the checkout below would write over.
+      const fileSnapshot = await snapshotFilesystem({ also: await filesOf(first) });
+      /** @type {Record<string, any>} */
+      const changeSnapshot = {};
+      if (!args.preserveSnapshot) {
+        // Update current working copy change with the file snapshot
+        // This ensures files written before jj.new() are captured
+        const currentChangeId = workingCopy.getCurrentChangeId();
+        const currentChange = await graph.getChange(currentChangeId);
+        if (currentChange && fileSnapshot) {
+          // Snapshot BEFORE mutating so undo()/redo() can revert this
+          // in-place update too, not just the pointer/new-change creation
+          // below — see issue #29.
+          changeSnapshot[currentChangeId] = structuredClone(currentChange);
+          recordFiles(currentChange, fileSnapshot);
+          await graph.updateChange(currentChange);
+        }
+      }
+
       const newChangeId = generateChangeId();
       const user = /** @type {any} */ (userConfig.getUser());
 
       // Initialize with parent's file snapshot
       /** @type {Record<string, string>} */
       let initialSnapshot = {};
-      if (parents && parents.length > 0) {
-        const parent = await graph.getChange(parents[0]);
-        initialSnapshot = { ...(await filesOf(parent)) };
-      }
-
-      // Files that the checkout below would write over have to be recorded too.
-      if (Object.keys(initialSnapshot).some((name) => entryOf(fileSnapshot, name) === undefined)) {
-        fileSnapshot = await snapshotFilesystem({ also: initialSnapshot });
-      }
+      // Again, as it can have got the files above.
+      if (first) initialSnapshot = { ...(await filesOf(await graph.getChange(parents[0]))) };
 
       const newChange = {
         changeId: newChangeId,
@@ -3299,7 +3528,7 @@ export async function createJJ(options) {
         else if (recorded[filePath] !== content) changed.add(filePath);
       }
       // Only show unresolved conflicts in status
-      const activeConflicts = conflicts.listConflicts({ resolved: false });
+      const activeConflicts = await withChanges(conflicts.listConflicts({ resolved: false }));
 
       return {
         workingCopy: change,
@@ -4707,7 +4936,7 @@ export async function createJJ(options) {
       // recorded on-disk state and would fall through to whatever a LATER
       // operation happened to record instead (the repro: a forward
       // restore to "edit tip" lost `style.css`).
-      const fileSnapshotBefore = await snapshotFilesystem();
+      const fileSnapshotBefore = await recordWorkingCopy();
 
       // Support 'into' as alias for 'dest' (matches JJ CLI)
       const dest = args.into || args.dest;
@@ -4778,41 +5007,39 @@ export async function createJJ(options) {
       // dest's whole snapshot with source's — a path source never touched
       // (inherited unchanged from that parent) must not clobber a
       // dest-specific version of the same path.
-      const sourceParentId = sourceChange.parents && sourceChange.parents[0];
+      // Both can have changed a file: that is a three-way merge. A dest above the
+      // source has its files already.
+      const sourceParentId = sourceChange.parents?.[0];
       const sourceParentChange = sourceParentId ? await graph.getChange(sourceParentId) : null;
-      const sourceBaseSnapshot = (sourceParentChange && sourceParentChange.fileSnapshot) || {};
-      const sourceSnapshot = sourceChange.fileSnapshot || {};
-      const mergedSnapshot = { ...(destChange.fileSnapshot || {}) };
-      const touchedPaths = new Set([
-        ...Object.keys(sourceBaseSnapshot),
-        ...Object.keys(sourceSnapshot),
-      ]);
-      for (const filePath of touchedPaths) {
-        const baseValue = sourceBaseSnapshot[filePath];
-        const sourceValue = sourceSnapshot[filePath];
-        if (sourceValue === baseValue) {
-          // source never touched this path (inherited as-is from its own
-          // parent) — leave whatever dest already had for it alone.
-          continue;
-        }
-        if (sourceValue === undefined) {
-          // source deleted a file it inherited from its parent.
-          delete mergedSnapshot[filePath];
-        } else {
-          // source added or modified this path.
-          mergedSnapshot[filePath] = sourceValue;
-        }
+      await conflicts.load();
+      const conflictsSnapshot = snapshotConflicts();
+      /** @type {any[]} */
+      let detectedConflicts = [];
+      if (!graph.getAncestors(destChangeId).includes(source)) {
+        destChange.executables = replayExecutables(
+          await modesOf(sourceChange),
+          await modesOf(sourceParentChange),
+          await modesOf(destChange)
+        );
+        const merged = await mergeFiles(
+          { id: sourceParentId, files: sourceParentChange?.fileSnapshot || {} },
+          { id: destChangeId, files: destChange.fileSnapshot || {} },
+          { id: source, files: sourceChange.fileSnapshot || {} }
+        );
+        destChange.fileSnapshot = merged.files;
+        detectedConflicts = merged.conflicts;
       }
-      destChange.executables = replayExecutables(
-        await modesOf(sourceChange),
-        await modesOf(sourceParentChange),
-        await modesOf(destChange)
-      );
-      destChange.fileSnapshot = mergedSnapshot;
 
       // Update description of dest to indicate squash (middleware will sync to Git)
       destChange.description += `\n\n(squashed from ${source.slice(0, 8)})`;
       await graph.updateChange(destChange);
+      // The source is gone: the changes above it go onto its parents, as in abandon().
+      const destBefore = changeSnapshot[destChangeId];
+      await reparentChildrenOnto(source, sourceChange.parents || [], changeSnapshot);
+      changeSnapshot[destChangeId] = destBefore;
+      await rebaseChangesAbove(changeSnapshot, [source, destChangeId], {
+        ...(sourceParentId && { [source]: sourceParentId }),
+      });
 
       let newWorkingCopyId = currentWorkingCopyId;
       /** @type {any} */
@@ -4865,6 +5092,8 @@ export async function createJJ(options) {
         newChangeToCheckOut = newChange;
         await workingCopy.setCurrentChange(newChangeId);
         newWorkingCopyId = newChangeId;
+      } else if (currentWorkingCopyId in changeSnapshot) {
+        newChangeToCheckOut = await graph.getChange(currentWorkingCopyId);
       }
 
       // Record operation
@@ -4874,6 +5103,8 @@ export async function createJJ(options) {
         description: `squash ${source.slice(0, 8)} into ${destChangeId.slice(0, 8)}`,
         parents: [],
         changeSnapshot,
+        conflictsSnapshot,
+        conflictsSnapshotAfter: snapshotConflicts(),
         view: {
           bookmarks: {},
           remoteBookmarks: {},
@@ -4895,7 +5126,8 @@ export async function createJJ(options) {
       // Sync the working directory to match (issue #30's fix for
       // new()/edit(); squash()'s own synthetic post-squash change never
       // did this) — a no-op when source's parent was already dest (the
-      // common case), but necessary whenever source/dest aren't adjacent.
+      // common case), but necessary whenever source/dest aren't adjacent. Also
+      // when dest is checked out: the next snapshot would drop what it got.
       if (newChangeToCheckOut) {
         const { fileSnapshot, legacySnapshot, executables } = newChangeToCheckOut;
         warnKept(await syncWorkingCopyFiles(fileSnapshot, legacySnapshot, {}, executables));
@@ -4916,7 +5148,7 @@ export async function createJJ(options) {
         { cancelable: false }
       );
 
-      return destChange;
+      return { ...destChange, conflicts: await withChanges(detectedConflicts) };
     },
 
     /**
@@ -5526,13 +5758,10 @@ export async function createJJ(options) {
         };
       }
 
-      // Record what is on disk now, as an operation of its own: nothing may be left
-      // to absorb. This is safe even in dry-run mode since we're just syncing the
-      // graph with reality.
-      if (JSON.stringify(workingChange.fileSnapshot) !== JSON.stringify(currentSnapshot)) {
-        await jj.snapshot();
-        workingChange = await graph.getChange(workingChangeId);
-      }
+      // Nothing may be left to absorb. This is safe even in dry-run mode since we're
+      // just syncing the graph with reality.
+      await recordWorkingCopy();
+      workingChange = await graph.getChange(workingChangeId);
 
       // Get parent snapshot to determine what's modified
       /** @type {Record<string, any>} */
@@ -7228,7 +7457,8 @@ export async function createJJ(options) {
         await conflicts.load();
         // By default, only show unresolved conflicts
         const resolved = opts.includeResolved ? undefined : false;
-        return conflicts.listConflicts({ resolved });
+        await graph.load();
+        return await withChanges(conflicts.listConflicts({ resolved }));
       },
 
       /**
@@ -7270,10 +7500,8 @@ export async function createJJ(options) {
           fileConflicts: Object.fromEntries(conflicts.fileConflicts),
         });
         const fileSnapshotBefore = await snapshotFilesystem();
-        const wcId = workingCopy.getCurrentChangeId();
-        const wcChange = await graph.getChange(wcId);
         /** @type {Record<string, any>} */
-        const changeSnapshot = wcChange ? { [wcId]: structuredClone(wcChange) } : {};
+        const changeSnapshot = {};
 
         let resolvedContent;
 
@@ -7311,43 +7539,12 @@ export async function createJJ(options) {
           throw new JJError('INVALID_ARGUMENT', 'Must provide resolution, driver, or strategy');
         }
 
-        // Write resolved content to file
-        const resolvedEntry = await writeResolution(conflict.path, resolvedContent);
-        // Keep the working-copy tracker in sync with this out-of-band
-        // write (issue #48, discovered via R2's fix) — otherwise the NEXT
-        // autoSnapshotWorkingCopy() call (status()/read()/etc.) sees a
-        // stale tracked mtime for this file, reports a false "modified",
-        // and records a spurious extra "auto-snapshot working copy"
-        // operation immediately after this one (autoSnapshotWorkingCopy()
-        // now records a real op for that — see its own doc comment).
-        // write()/syncWorkingCopyFiles already do this for every OTHER
-        // direct-to-disk write in this file; this was a gap.
-        {
-          const resolvedStats = await fs.promises.stat(path.join(dir, conflict.path));
-          await workingCopy.trackFile(conflict.path, {
-            mtime: resolvedStats.mtime,
-            size: resolvedStats.size,
-            mode: resolvedStats.mode,
-          });
-        }
+        const onDisk = entryOf(fileSnapshotBefore, conflict.path);
+        await applyResolution(conflict, resolvedContent, changeSnapshot, onDisk);
 
         // Mark conflict as resolved
         await conflicts.resolveConflict(args.conflictId, 'manual');
         await conflicts.save();
-
-        // Refresh the working-copy change's own fileSnapshot to match the
-        // resolved on-disk content (conflicted files always live under
-        // the checked-out working copy — see the writeFile above), so
-        // undo()/restore() has an accurate "after" state to compare
-        // against, and log()/read() see the resolution immediately rather
-        // than waiting for the next auto-snapshot.
-        if (wcChange) {
-          wcChange.fileSnapshot = {
-            ...(wcChange.fileSnapshot || {}),
-            [conflict.path]: resolvedEntry,
-          };
-          await graph.updateChange(wcChange);
-        }
 
         // Issue #48 (R2): `computeGraphReversal` recovers "the state right
         // after landingOp" for conflicts by scanning for a LATER op's
@@ -7379,7 +7576,7 @@ export async function createJJ(options) {
             bookmarks: {},
             remoteBookmarks: {},
             heads: await computeCurrentHeads(),
-            workingCopy: wcId,
+            workingCopy: workingCopy.getCurrentChangeId(),
             fileSnapshot: fileSnapshotBefore,
           },
         });
@@ -7397,6 +7594,8 @@ export async function createJJ(options) {
           throw new JJError('INVALID_ARGUMENT', 'Missing strategy');
         }
 
+        await graph.load();
+        await workingCopy.load();
         await conflicts.load();
         const allConflicts = conflicts.listConflicts({ resolved: false });
 
@@ -7417,23 +7616,17 @@ export async function createJJ(options) {
         const conflictsBefore = snapshotConflicts();
         const fileSnapshotBefore = await snapshotFilesystem();
 
+        /** @type {Record<string, any>} */
+        const changeSnapshot = {};
+
         // Resolve each conflict
         let resolvedCount = 0;
         for (const conflict of toResolve) {
           try {
             const resolvedContent = await _resolveWithStrategy(conflict, args.strategy);
 
-            // Write resolved content
-            const resolvedPath = path.join(dir, conflict.path);
-            await writeResolution(conflict.path, resolvedContent);
-            // Keep the working-copy tracker in sync — see resolve()'s
-            // matching comment (issue #48).
-            const resolvedStats = await fs.promises.stat(resolvedPath);
-            await workingCopy.trackFile(conflict.path, {
-              mtime: resolvedStats.mtime,
-              size: resolvedStats.size,
-              mode: resolvedStats.mode,
-            });
+            const onDisk = entryOf(fileSnapshotBefore, conflict.path);
+            await applyResolution(conflict, resolvedContent, changeSnapshot, onDisk);
 
             // Mark as resolved
             await conflicts.resolveConflict(conflict.conflictId, args.strategy);
@@ -7451,6 +7644,7 @@ export async function createJJ(options) {
             user: await getUserOplogInfo(),
             description: `resolve ${resolvedCount} conflict(s) with ${args.strategy}`,
             parents: [],
+            changeSnapshot,
             conflictsSnapshot: conflictsBefore,
             conflictsSnapshotAfter: snapshotConflicts(),
             view: {
@@ -7484,22 +7678,7 @@ export async function createJJ(options) {
           throw new JJError('CONFLICT_NOT_FOUND', `Conflict ${args.conflictId} not found`);
         }
 
-        // Generate standard conflict markers. Force a newline before each
-        // boundary marker whenever there's non-empty content that doesn't
-        // already end in one — otherwise the content fuses onto the
-        // `=======`/`>>>>>>> theirs` marker, producing a corrupted/unparseable
-        // line (see issue #15). Empty sides (e.g. a modify-delete conflict)
-        // intentionally get no extra blank line before the marker.
-        const text = async (/** @type {any} */ side) => {
-          const value = await sideValue(side || '');
-          return typeof value === 'string' ? value : `(binary, ${value.length} bytes)`;
-        };
-        const ours = await text(conflict.sides.left);
-        const theirs = await text(conflict.sides.right);
-        const oursSep = ours && !ours.endsWith('\n') ? '\n' : '';
-        const theirsSep = theirs && !theirs.endsWith('\n') ? '\n' : '';
-
-        return `<<<<<<< ours\n${ours}${oursSep}=======\n${theirs}${theirsSep}>>>>>>> theirs`;
+        return await markersOf(conflict);
       },
 
       /**
