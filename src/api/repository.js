@@ -4703,6 +4703,17 @@ export async function createJJ(options) {
       assertUndoable(targetOp, landingOp);
 
       const reversal = computeGraphReversal(ops, landingOp);
+      const head = ops[ops.length - 1];
+      if (
+        reversal.fileSnapshot &&
+        head.eventType === 'redo' &&
+        head.parents[0] === head.redoOf &&
+        head.view?.fileSnapshot
+      ) {
+        // With what the redo replaced and no other operation has.
+        reversal.fileSnapshot = head.view.fileSnapshot;
+        reversal.legacyFiles = head.snapshotFormat !== SNAPSHOT_FORMAT;
+      }
       await assertFilesRestorable(reversal.fileSnapshot, reversal.legacyFiles);
       const landingView = landingOp.view || {};
 

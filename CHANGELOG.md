@@ -238,7 +238,8 @@
 - `edit()`, `new()`, `abandon()`, `undo()`, `redo()`, `restore()` and
   `operations.restore()` can replace a directory by a file and a file by a directory.
   They threw `EISDIR` or `ENOTDIR`, some of them halfway. `undo()` also brings back files
-  that nothing tracked. `status()` works after a directory was replaced by a file
+  that nothing tracked, also after a `redo()` that replaced one. `status()` works after a
+  directory was replaced by a file
   ([#88](https://github.com/johnhenry/isomorphic-jj/issues/88),
   [#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).
 - `duplicate()` of a change that has its files only in its Git commit, as older versions
