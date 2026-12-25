@@ -1648,8 +1648,9 @@ export async function createJJ(options) {
       // of which op you targeted — the change kept its post-edit content
       // forever. Mirrors the "snapshot before, record after" pattern every
       // other mutator in this file uses (see describe(), moveChange()).
+      const written = await contents.followLinks(withoutLeadingSlash(args.path));
       const fileSnapshotBefore = await snapshotFilesystem({
-        also: { [withoutLeadingSlash(args.path)]: '' },
+        also: Object.fromEntries(written.map((name) => [name, ''])),
       });
 
       const fullPath = `${dir}/${args.path}`;
@@ -1664,7 +1665,7 @@ export async function createJJ(options) {
 
       // Recorded first: what the file holds now may be nowhere else.
       if (!(await contents.lstat(fullPath))?.isDirectory()) {
-        await workingCopy.expectFiles([withoutLeadingSlash(args.path)]);
+        await workingCopy.expectFiles(written);
         await oplog.recordOperation({
           timestamp: new Date().toISOString(),
           user: await getUserOplogInfo(),

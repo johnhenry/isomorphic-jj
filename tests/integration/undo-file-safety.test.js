@@ -229,6 +229,26 @@ describe('issue #77 — files are safe when something goes wrong', () => {
       expect(await disk()).toEqual({});
     });
 
+    it('write() to a link', async () => {
+      await fs.promises.mkdir(at('dir'));
+      await put('dir/target.txt', 'mine');
+      try {
+        await fs.promises.symlink('dir/target.txt', at('link'));
+        await fs.promises.symlink('created.txt', at('dangling'));
+      } catch {
+        return; // Windows without the right to create links
+      }
+      await jj.write({ path: 'link', data: 'x' });
+      expect(await read('dir/target.txt')).toBe('x');
+      await jj.undo();
+      expect(await read('dir/target.txt')).toBe('mine');
+      await jj.write({ path: 'dangling', data: 'x' });
+      expect(await read('created.txt')).toBe('x');
+      await jj.undo();
+      expect(await isThere('created.txt')).toBe(false);
+      expect(await isThere('dangling')).toBe(true);
+    });
+
     it('moveFile(), over another one', async () => {
       await put('u.txt', 'mine');
       await put('v.txt', 'theirs');

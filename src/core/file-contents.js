@@ -357,6 +357,24 @@ export class FileContents {
   }
 
   /**
+   * @param {string} filePath - Path relative to the repository
+   * @returns {Promise<string[]>} The path itself and, when it is a symbolic link,
+   *   what that leads to inside the repository
+   */
+  async followLinks(filePath) {
+    const paths = [filePath];
+    for (let at = filePath; paths.length < 40; paths.push(at)) {
+      const stats = await this.lstat(path.join(this.dir, at)).catch(() => null);
+      if (!stats?.isSymbolicLink?.()) break;
+      const target = await this.fs.promises.readlink(path.join(this.dir, at));
+      if (target.startsWith('/')) break;
+      at = path.join(path.dirname(at), target);
+      if (!isWorkingCopyPath(at) || paths.includes(at)) break;
+    }
+    return paths;
+  }
+
+  /**
    * Write what an entry stands for to a file, replacing a symbolic link
    * itself and not the file it points to. The file has either its old or its new
    * content at any time, also when the disk is full or the process ends.
