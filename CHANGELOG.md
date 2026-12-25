@@ -63,6 +63,11 @@
 
 ### Fixed
 
+- `edit()` of the change that is already checked out records the working copy, as
+  `jj edit @` does. It removed files that `write()` had written and no command had
+  recorded yet, and took back changes to others. A file that was deleted on disk is
+  now recorded as deleted, not written again
+  ([#86](https://github.com/johnhenry/isomorphic-jj/issues/86)).
 - Data loss: `undo()`, `redo()`, `operations.restore()`, `edit()`, `new()`,
   `squash()`, `rebase()` and `workspace.add()` deleted or left out every file over
   1 MB, and every file past 10 MB in total, and rewrote files that are not valid
