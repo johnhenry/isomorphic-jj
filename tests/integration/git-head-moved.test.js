@@ -188,6 +188,25 @@ describe.each(cases)('%s with Git, %s', (name, when) => {
     expect(run('log', '-2', '--format=%s')).toBe('mine again\nother words');
   });
 
+  it.each([false, true])(
+    'is protected after rebase() onto it and undo(), edited on disk: %s',
+    async (isEdited) => {
+      if (isEdited) fs.writeFileSync(path.join(dir, 'mine'), 'edited');
+      await jj.git.import();
+      const { changeId } = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === made);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      await jj.rebase({ changeId: current(), newParent: changeId });
+      const warnings = warn.mock.calls.flat();
+      warn.mockRestore();
+      expect(warnings).toEqual([]);
+      expect(run('log', '-1', '--format=%P')).toBe(made);
+      await jj.undo();
+      expect(reaches(made)).toBe(true);
+      await expect(jj.describe({ message: 'x' })).rejects.toMatchObject(refused);
+      expect(reaches(made)).toBe(true);
+    }
+  );
+
   it.each([
     ['edit()', (changeId) => jj.edit({ changeId })],
     ['new()', (changeId) => jj.new({ parents: [changeId] })],

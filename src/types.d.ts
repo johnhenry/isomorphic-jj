@@ -183,6 +183,11 @@ export interface Conflict {
   message: string;
   resolved: boolean;
   timestamp: string;
+  /**
+   * The changes in which the file has the markers of this conflict: the one that got the
+   * conflict, and those above it that do not edit the file.
+   */
+  changes?: string[];
   /** Present when a merge driver attempted and failed to resolve this conflict. */
   driverFailed?: boolean;
   driverError?: string;
