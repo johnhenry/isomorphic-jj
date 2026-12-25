@@ -10,7 +10,8 @@ import git from 'isomorphic-git';
 import { createJJ } from '../../src/index.js';
 
 const user = { userName: 'T', userEmail: 't@example.com' };
-const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull };
+// Not os.devNull: Git on Windows cannot open that.
+const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
 
 let base;
 let dir;
