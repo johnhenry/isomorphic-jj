@@ -2846,8 +2846,8 @@ export async function createJJ(options) {
       await userConfig.load();
 
       // v1.6: pick up files created/changed on disk out-of-band so they are
-      // captured by this describe (unless a specific revision is targeted).
-      if (!args.revision) {
+      // captured by this describe (unless another change is targeted).
+      if (!args.revision || args.revision === workingCopy.getCurrentChangeId()) {
         await autoSnapshotWorkingCopy();
       }
 
@@ -2880,17 +2880,7 @@ export async function createJJ(options) {
         timestamp: new Date().toISOString(),
       });
 
-      // Update description
-      if (args.message !== undefined) {
-        change.description = args.message;
-        change.timestamp = new Date().toISOString();
-      }
-
-      // Update metadata
-      if (args.metadata !== undefined) {
-        change.metadata = args.metadata;
-      }
-
+      // First, as it can fail, and nothing may be changed then.
       // Only snapshot files if describing working copy AND preserveSnapshot is not true
       if (isWorkingCopy && !args.preserveSnapshot) {
         // Snapshot current file contents for conflict detection
@@ -2910,6 +2900,17 @@ export async function createJJ(options) {
           },
         });
         recordFiles(change, fileSnapshot);
+      }
+
+      // Update description
+      if (args.message !== undefined) {
+        change.description = args.message;
+        change.timestamp = new Date().toISOString();
+      }
+
+      // Update metadata
+      if (args.metadata !== undefined) {
+        change.metadata = args.metadata;
       }
 
       // Save the updated change (middleware will sync to Git)
@@ -9758,6 +9759,11 @@ export async function createJJ(options) {
           description: originalChange.description + ' (duplicate)',
           timestamp: new Date().toISOString(),
         };
+        if (!originalChange.fileSnapshot && isCommitId(originalChange.commitId)) {
+          // Its files are in its commit only, which the copy does not have.
+          newChange.fileSnapshot = await filesOf(originalChange);
+          newChange.executables = await commitFiles.executables(originalChange);
+        }
 
         await graph.addChange(newChange);
         duplicatedChanges.push({
