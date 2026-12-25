@@ -52,8 +52,10 @@ export class TagStore {
   /**
    * @param {any} fs - Filesystem interface
    * @param {string} jjDir - Path to .jj directory
+   * @param {() => Promise<void>} [beforeSave] - Called before the tags file is written
    */
-  constructor(fs, jjDir) {
+  constructor(fs, jjDir, beforeSave) {
+    this.beforeSave = beforeSave;
     this.fs = fs;
     this.jjDir = jjDir;
     this.tagsFile = `${jjDir}/store/tags.json`;
@@ -99,6 +101,7 @@ export class TagStore {
    * @returns {Promise<void>}
    */
   async save(tags) {
+    if (this.beforeSave) await this.beforeSave();
     // Ensure the store directory exists
     const storeDir = `${this.jjDir}/store`;
     await mkdirp(this.fs, storeDir);

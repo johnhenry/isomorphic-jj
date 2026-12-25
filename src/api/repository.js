@@ -20,6 +20,16 @@ import { generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
+// Files under .jj/ whose previous content every operation records, so undo()
+// can bring it back whatever the operation was.
+const GRAPH_PATH = 'repo/store/graph.json';
+const BOOKMARKS_PATH = 'repo/store/bookmarks.json';
+const WORKSPACES_PATH = 'repo/store/workspaces.json';
+const WORKING_COPY_PATH = 'working_copy/default/state.json';
+const TAGS_PATH = 'store/tags.json';
+// Not a file under .jj/: the remotes in Git's own configuration.
+const REMOTES_KEY = 'git/remotes';
+
 /**
  * Create and initialize a JJ repository instance
  *
@@ -74,11 +84,154 @@ export async function createJJ(options) {
   const workingCopy = new WorkingCopy(storage, fs, dir);
   const oplog = new OperationLog(storage);
   const bookmarks = new BookmarkStore(storage);
-  const tags = new TagStore(fs, `${dir}/.jj`);
+  const tags = new TagStore(fs, `${dir}/.jj`, () => storage.keepBeforeImage(TAGS_PATH));
   const mergeDrivers = new MergeDriverRegistry(); // v0.5: merge drivers
   const conflicts = new ConflictModel(storage, fs, mergeDrivers); // v0.5: pass registry
   const workspaces = new WorkspaceManager(storage, fs, dir);
   const userConfig = new UserConfig(storage, options.author);
+
+  storage.undoPaths = new Set([
+    GRAPH_PATH,
+    BOOKMARKS_PATH,
+    WORKSPACES_PATH,
+    WORKING_COPY_PATH,
+    TAGS_PATH,
+  ]);
+
+  /** @returns {Promise<Array<{remote: string, url: string}>>} */
+  const listGitRemotes = async () => {
+    const isomorphicGit = (await import('isomorphic-git')).default;
+    return isomorphicGit.listRemotes({ fs, dir });
+  };
+
+  /** Call before changing the Git remotes, so the operation can be undone. */
+  const keepRemotes = async () => {
+    if (!storage.beforeImages.has(REMOTES_KEY)) {
+      storage.beforeImages.set(REMOTES_KEY, await listGitRemotes());
+    }
+  };
+
+  /**
+   * Turn the before images collected since the last operation into what an
+   * operation records:
+   *   - changeSnapshot: the previous record of every change it modified
+   *   - createdChanges: the changes it added
+   *   - stateBefore: bookmarks, tags, workspaces, sparse patterns and Git
+   *     remotes, each only when the operation changed it
+   */
+  const describeStateChange = async () => {
+    const images = storage.takeBeforeImages();
+    const same = (/** @type {any} */ a, /** @type {any} */ b) =>
+      JSON.stringify(a) === JSON.stringify(b);
+
+    /** @type {Record<string, any>} */
+    const changeSnapshot = {};
+    /** @type {string[]} */
+    const createdChanges = [];
+    const graphBefore = images.get(GRAPH_PATH);
+    if (graphBefore) {
+      for (const [key, change] of Object.entries(graphBefore.changes)) {
+        if (!same(change, baseGraph.nodes.get(key))) changeSnapshot[key] = change;
+      }
+      for (const key of baseGraph.nodes.keys()) {
+        if (!(key in graphBefore.changes)) createdChanges.push(key);
+      }
+    }
+
+    /** @type {Record<string, any>} */
+    const stateBefore = {};
+    for (const path of [BOOKMARKS_PATH, WORKSPACES_PATH]) {
+      if (images.has(path) && !same(images.get(path), await storage.read(path))) {
+        stateBefore[path] = images.get(path);
+      }
+    }
+    if (images.has(TAGS_PATH)) {
+      const before = images.get(TAGS_PATH) || {};
+      // tags.json used to be a plain { name: changeId } map (see TagStore).
+      const normal = 'tags' in before ? before : { tags: before, tracked: {} };
+      const now = await tags.load();
+      if (!same([normal.tags, normal.tracked || {}], [now, tags.tracking])) {
+        stateBefore[TAGS_PATH] = normal;
+      }
+    }
+    const stateFile = images.get(WORKING_COPY_PATH);
+    if (stateFile) {
+      const patterns = stateFile.sparsePatterns || [];
+      if (!same(patterns, workingCopy.getSparsePatterns())) {
+        stateBefore[WORKING_COPY_PATH] = patterns;
+      }
+    }
+    if (images.has(REMOTES_KEY) && !same(images.get(REMOTES_KEY), await listGitRemotes())) {
+      stateBefore[REMOTES_KEY] = images.get(REMOTES_KEY);
+    }
+    return { changeSnapshot, createdChanges, stateBefore };
+  };
+
+  /**
+   * Set while a method made of several recorded steps runs as one operation.
+   * @type {{ fileSnapshot?: Record<string, string> } | null}
+   */
+  let openOperation = null;
+
+  // Every operation records what it changed here, in one place, instead of
+  // each method remembering to: a method that forgot used to make undo()
+  // report success and revert nothing (issue #71).
+  const appendOperation = oplog.recordOperation.bind(oplog);
+  oplog.recordOperation = async (/** @type {any} */ operation) => {
+    if (openOperation) {
+      openOperation.fileSnapshot ??= operation.view?.fileSnapshot;
+      return operation;
+    }
+    const { changeSnapshot, createdChanges, stateBefore } = await describeStateChange();
+    return appendOperation({
+      ...operation,
+      changeSnapshot: { ...operation.changeSnapshot, ...changeSnapshot },
+      ...(createdChanges.length > 0 && { createdChanges }),
+      stateBefore,
+    });
+  };
+
+  /**
+   * Put back bookmarks, tags, workspaces, sparse patterns and Git remotes from
+   * a `stateBefore` record.
+   *
+   * @param {Record<string, any>} recorded
+   * @returns {Promise<void>}
+   */
+  const applyState = async (recorded) => {
+    const state = structuredClone(recorded);
+    if (BOOKMARKS_PATH in state) {
+      await storage.write(
+        BOOKMARKS_PATH,
+        state[BOOKMARKS_PATH] || { version: 1, local: {}, remote: {}, tracked: {} }
+      );
+      await bookmarks.load();
+    }
+    if (WORKSPACES_PATH in state) {
+      await storage.write(WORKSPACES_PATH, state[WORKSPACES_PATH] || { workspaces: {} });
+      await workspaces.load();
+    }
+    if (TAGS_PATH in state) {
+      await tags.load();
+      tags.tracking = state[TAGS_PATH].tracked || {};
+      await tags.save(state[TAGS_PATH].tags || {});
+    }
+    if (WORKING_COPY_PATH in state) {
+      await workingCopy.load();
+      await workingCopy.setSparsePatterns(state[WORKING_COPY_PATH]);
+      await workingCopy.save();
+    }
+    if (REMOTES_KEY in state) {
+      await keepRemotes();
+      const isomorphicGit = (await import('isomorphic-git')).default;
+      for (const { remote } of await listGitRemotes()) {
+        await isomorphicGit.deleteRemote({ fs, dir, remote });
+      }
+      for (const { remote, url } of state[REMOTES_KEY]) {
+        await isomorphicGit.addRemote({ fs, dir, remote, url });
+      }
+    }
+  };
 
   /**
    * Helper to get user info for oplog operations
@@ -187,6 +340,13 @@ export async function createJJ(options) {
     }
   };
 
+  /** Conflict state in the form operations record it. */
+  const snapshotConflicts = () =>
+    structuredClone({
+      conflicts: Object.fromEntries(conflicts.conflicts),
+      fileConflicts: Object.fromEntries(conflicts.fileConflicts),
+    });
+
   /**
    * Compute the ChangeGraph/file/conflicts state that existed right after
    * `landingOp` finished — i.e. what undo()/redo()/operations.restore()
@@ -225,6 +385,9 @@ export async function createJJ(options) {
    *   - changeSnapshot: first (earliest / closest-to-landingOp) entry per
    *     changeId wins — later entries in the range reflect that changeId's
    *     state at a LATER point than we're restoring to.
+   *   - stateBefore: first entry per store (bookmarks, tags, ...) wins, for
+   *     the same reason (see describeStateChange()).
+   *   - createdChanges: all of them; the caller hides them.
    *   - fileSnapshot / conflictsSnapshot: the first op in the range that
    *     recorded one, since whole-state snapshots aren't per-changeId and
    *     an op that didn't record one simply didn't change that state.
@@ -240,6 +403,8 @@ export async function createJJ(options) {
    *   changeSnapshotToApply: Record<string, any>,
    *   fileSnapshot: Record<string, string>|undefined,
    *   conflictsSnapshot: any,
+   *   stateBefore: Record<string, any>,
+   *   createdChanges: string[],
    * }}
    */
   const computeGraphReversal = (/** @type {any[]} */ ops, /** @type {any} */ landingOp) => {
@@ -251,6 +416,10 @@ export async function createJJ(options) {
     let fileSnapshot;
     /** @type {any} */
     let conflictsSnapshot;
+    /** @type {Record<string, any>} */
+    const stateBefore = {};
+    /** @type {string[]} */
+    const createdChanges = [];
 
     for (let i = landingIndex + 1; i < ops.length; i++) {
       const op = ops[i];
@@ -262,6 +431,11 @@ export async function createJJ(options) {
           }
         }
       }
+
+      for (const [key, before] of Object.entries(op.stateBefore || {})) {
+        if (!(key in stateBefore)) stateBefore[key] = before;
+      }
+      createdChanges.push(...(op.createdChanges || []));
 
       // `!= null` (not `!== undefined`) on purpose: some operations record
       // an explicit `null` for "I ran, and I deliberately took no snapshot"
@@ -291,35 +465,67 @@ export async function createJJ(options) {
       conflictsSnapshot = landingOp.conflictsSnapshotAfter;
     }
 
-    return { changeSnapshotToApply, fileSnapshot, conflictsSnapshot };
+    return {
+      changeSnapshotToApply,
+      fileSnapshot,
+      conflictsSnapshot,
+      stateBefore,
+      createdChanges,
+    };
   };
 
   /**
+   * Write change records back exactly as recorded.
+   *
+   * Bypasses the git-sync middleware (baseGraph, not the wrapped `graph`):
+   * undo/redo/restore are pure reverts, and a record already carries the
+   * change's ORIGINAL commitId from before the reverted operation(s) ran.
+   * Going through graph.updateChange() would fire onUpdateChange ->
+   * syncChangeToGit(), which mints a brand-new commit (and thus a new
+   * commitId) from the CURRENT tree instead of restoring the one that was
+   * actually there — see issue #37(c). Keys are graph keys, so a divergent
+   * copy (see ChangeGraph.addDivergentCopy()) comes back too.
+   *
+   * @param {Record<string, any>} records
+   * @returns {Promise<void>}
+   */
+  const putChanges = async (records) => {
+    if (Object.keys(records).length === 0) return;
+    await graph.load();
+    for (const [key, record] of Object.entries(records)) {
+      baseGraph.nodes.set(key, structuredClone(record));
+    }
+    await baseGraph.save();
+    await graph.load();
+  };
+
+  /**
+   * Current records for the given graph keys (missing ones left out).
+   *
+   * @param {string[]} keys
+   * @returns {Record<string, any>}
+   */
+  const pickChanges = (keys) =>
+    Object.fromEntries(
+      keys
+        .filter((key) => baseGraph.nodes.has(key))
+        .map((key) => [key, structuredClone(baseGraph.nodes.get(key))])
+    );
+
+  /**
    * Apply a reversal computed by computeGraphReversal() to the live graph,
-   * working-copy files, and conflict state. Does NOT touch the working-copy
-   * pointer or bookmarks — callers set those from the landing op's own
-   * `view` directly (pointers, unlike file/graph/conflict content, are
-   * already correct as recorded, see computeGraphReversal's doc comment).
+   * bookmarks, tags and other recorded state, working-copy files, and
+   * conflict state. Does NOT touch the working-copy pointer — callers set it
+   * from the landing op's own `view` directly (it, unlike file/graph/conflict
+   * content, is already correct as recorded, see computeGraphReversal's doc
+   * comment).
    *
    * @param {ReturnType<typeof computeGraphReversal>} reversal
    * @returns {Promise<void>}
    */
   const applyGraphReversal = async (reversal) => {
-    await graph.load();
-    for (const [changeId, snapshot] of Object.entries(reversal.changeSnapshotToApply)) {
-      if (await graph.getChange(changeId)) {
-        // Bypass the git-sync middleware (baseGraph, not the wrapped
-        // `graph`): undo/restore are pure reverts, and `snapshot` already
-        // carries the change's ORIGINAL commitId from before the reverted
-        // operation(s) ran. Going through graph.updateChange() would fire
-        // onUpdateChange -> syncChangeToGit(), which mints a brand-new
-        // commit (and thus a new commitId) from the CURRENT tree instead
-        // of restoring the one that was actually there — see issue #37(c):
-        // "undo/restore give reverted commits new commit IDs". Writing the
-        // snapshot verbatim via baseGraph puts the original commitId back.
-        await baseGraph.updateChange(snapshot);
-      }
-    }
+    await putChanges(reversal.changeSnapshotToApply);
+    await applyState(reversal.stateBefore);
 
     if (reversal.fileSnapshot !== undefined) {
       await syncWorkingCopyFiles(reversal.fileSnapshot);
@@ -406,6 +612,7 @@ export async function createJJ(options) {
       for (const id of view.heads || []) knownSeeds.add(id);
       if (view.workingCopy) knownSeeds.add(view.workingCopy);
       for (const id of Object.keys(op.changeSnapshot || {})) knownSeeds.add(id);
+      for (const id of op.createdChanges || []) knownSeeds.add(id);
     }
     const known = ancestorsOf(knownSeeds);
 
@@ -514,6 +721,40 @@ export async function createJJ(options) {
     }
 
     return head;
+  };
+
+  /**
+   * Throw unless undo() can revert `op`. It must never report success for an
+   * operation it leaves in place (issue #71).
+   *
+   * @param {any} op
+   * @param {any} landingOp - The operation before it
+   */
+  const assertUndoable = (op, landingOp) => {
+    const refuse = (/** @type {string} */ reason) => {
+      throw new JJError('CANNOT_UNDO', `Cannot undo "${op.description}": ${reason}`, {
+        operation: op.id,
+        suggestion: landingOp
+          ? `operations.restore({ operation: '${landingOp.id}' }) goes back to the operation before it and leaves in place what cannot be undone`
+          : 'There is no earlier state to go back to',
+      });
+    };
+
+    if (!landingOp) refuse('it is the first operation');
+    if (op.irreversible) refuse(op.irreversible);
+
+    // Written by 1.15.0 or earlier. Those versions recorded nothing about the
+    // previous state for a number of operations, bookmarks and tags included.
+    const recordsPreviousState =
+      op.stateBefore ||
+      op.eventType === 'undo' ||
+      op.eventType === 'redo' ||
+      Object.keys(op.changeSnapshot || {}).length > 0 ||
+      op.conflictsSnapshot != null ||
+      (op.view && op.view.fileSnapshot != null);
+    if (!recordsPreviousState) {
+      refuse('the version that recorded it did not save what it changed');
+    }
   };
 
   /**
@@ -1463,6 +1704,8 @@ export async function createJJ(options) {
         );
       }
 
+      const fileSnapshotBefore = await snapshotFilesystem();
+
       // Move the file
       try {
         await fs.promises.rename(fromPath, toPath);
@@ -1482,6 +1725,20 @@ export async function createJJ(options) {
         mtime: stats.mtime,
         size: stats.size,
         mode: stats.mode,
+      });
+
+      await oplog.recordOperation({
+        timestamp: new Date().toISOString(),
+        user: await getUserOplogInfo(),
+        description: `move file ${args.from} to ${args.to}`,
+        parents: [],
+        view: {
+          bookmarks: {},
+          remoteBookmarks: {},
+          heads: await computeCurrentHeads(),
+          workingCopy: workingCopy.getCurrentChangeId(),
+          fileSnapshot: fileSnapshotBefore,
+        },
       });
 
       return {
@@ -1809,12 +2066,28 @@ export async function createJJ(options) {
       // Get file stats before removing
       const stats = await fs.promises.stat(fullPath);
 
+      const fileSnapshotBefore = await snapshotFilesystem();
+
       // Remove the file
       await fs.promises.unlink(fullPath);
 
       // Untrack from working copy
       await workingCopy.load();
       await workingCopy.untrackFile(args.path);
+
+      await oplog.recordOperation({
+        timestamp: new Date().toISOString(),
+        user: await getUserOplogInfo(),
+        description: `remove ${args.path}`,
+        parents: [],
+        view: {
+          bookmarks: {},
+          remoteBookmarks: {},
+          heads: await computeCurrentHeads(),
+          workingCopy: workingCopy.getCurrentChangeId(),
+          fileSnapshot: fileSnapshotBefore,
+        },
+      });
 
       // Return information about the removed file
       return {
@@ -2825,6 +3098,9 @@ export async function createJJ(options) {
      * (`jj-undo(1)`): called again with nothing else in between, it steps
      * one further operation into the past rather than undoing itself.
      *
+     * Throws CANNOT_UNDO, and changes nothing, for an operation that cannot be
+     * reverted (see assertUndoable()).
+     *
      * @returns {Promise<Object>} Information about the undo including the undone operation and restored state
      */
     async undo() {
@@ -2837,25 +3113,10 @@ export async function createJJ(options) {
       const targetOp = resolveUndoTarget(ops);
       const landingOpId = targetOp.parents && targetOp.parents[0];
       const landingOp = landingOpId ? ops.find((op) => op.id === landingOpId) : null;
+      assertUndoable(targetOp, landingOp);
 
-      /** @type {ReturnType<typeof computeGraphReversal>} */
-      let reversal;
-      /** @type {any} */
-      let landingView;
-      if (landingOp) {
-        reversal = computeGraphReversal(ops, landingOp);
-        landingView = landingOp.view || {};
-      } else {
-        // Undoing the very first (root) operation: there's nothing before
-        // it to restore to, so land on its own recorded state rather than
-        // throwing (mirrors the previous no-parent fallback).
-        reversal = {
-          changeSnapshotToApply: {},
-          fileSnapshot: undefined,
-          conflictsSnapshot: undefined,
-        };
-        landingView = targetOp.view || {};
-      }
+      const reversal = computeGraphReversal(ops, landingOp);
+      const landingView = landingOp.view || {};
 
       // Capture EXACTLY what's about to be overwritten, from ground truth,
       // before applying the reversal — this is what redo() re-applies
@@ -2867,12 +3128,7 @@ export async function createJJ(options) {
       // "nothing touched it since targetOp" means the opposite — its
       // effect is still live and needs to be captured now, not rederived.
       await graph.load();
-      /** @type {Record<string, any>} */
-      const redoChangeSnapshot = {};
-      for (const changeId of Object.keys(reversal.changeSnapshotToApply)) {
-        const current = await graph.getChange(changeId);
-        if (current) redoChangeSnapshot[changeId] = current;
-      }
+      const redoChangeSnapshot = pickChanges(Object.keys(reversal.changeSnapshotToApply));
       // Capture disk state right before this undo() runs. Used both as
       // `redoFileSnapshot` (for a later redo() — only meaningful when this
       // reversal actually touches files) AND, unconditionally, as THIS
@@ -2900,6 +3156,12 @@ export async function createJJ(options) {
         await workingCopy.setCurrentChange(landingView.workingCopy);
       }
       await applyGraphReversal(reversal);
+
+      // Changes the undone operation created stay resolvable by ID but leave
+      // log(), like the ones operations.restore() hides (issue #56).
+      const hiddenChanges = [
+        ...new Set([...(landingView.hiddenChanges || []), ...reversal.createdChanges]),
+      ];
 
       // Record undo as its own operation (matching real jj) — tagged with
       // which operation it targeted so a following undo() can walk one
@@ -2930,7 +3192,7 @@ export async function createJJ(options) {
         view: {
           ...landingView,
           fileSnapshot: diskSnapshotBeforeThisOp,
-          hiddenChanges: landingView.hiddenChanges || [],
+          hiddenChanges,
         },
       });
 
@@ -3009,22 +3271,11 @@ export async function createJJ(options) {
       // does for its own changeSnapshot (issue #37a) — lets a later
       // undo() targeting THIS redo op restore what redo() is about to
       // clobber, instead of finding no changeSnapshot at all.
-      /** @type {Record<string, any>} */
-      const undoChangeSnapshot = {};
-      for (const changeId of Object.keys(undoOp.redoChangeSnapshot || {})) {
-        const current = await graph.getChange(changeId);
-        if (current) undoChangeSnapshot[changeId] = current;
-      }
+      const undoChangeSnapshot = pickChanges(Object.keys(undoOp.redoChangeSnapshot || {}));
 
-      for (const [changeId, snapshot] of Object.entries(undoOp.redoChangeSnapshot || {})) {
-        if (await graph.getChange(changeId)) {
-          // Bypass the git-sync middleware — see the matching comment in
-          // applyGraphReversal(). `snapshot` already carries the change's
-          // correct commitId from before the undo it's reversing ran
-          // (issue #37c applies to redo() too).
-          await baseGraph.updateChange(snapshot);
-        }
-      }
+      await putChanges(undoOp.redoChangeSnapshot || {});
+      // What the undo recorded as the state before it is the state to return to.
+      await applyState(undoOp.stateBefore || {});
 
       // Capture disk state right before THIS redo() mutates it — see issue
       // #43(1)/the matching fix in undo(): `view: redoneView` below reuses
@@ -3046,6 +3297,22 @@ export async function createJJ(options) {
         await conflicts.save();
       }
 
+      // Hidden now, except what the re-applied operation created or brought
+      // back, plus what it hid. Changes created by operations that are still
+      // undone stay hidden.
+      const hiddenIn = (/** @type {any} */ op) => (op && op.view && op.view.hiddenChanges) || [];
+      const landingOp = targetOp && ops.find((op) => op.id === targetOp.parents[0]);
+      const shown = new Set([
+        ...((targetOp && targetOp.createdChanges) || []),
+        ...hiddenIn(landingOp),
+      ]);
+      const hiddenChanges = [
+        ...new Set([
+          ...hiddenIn(ops[ops.length - 1]).filter((/** @type {string} */ id) => !shown.has(id)),
+          ...hiddenIn(targetOp),
+        ]),
+      ];
+
       await oplog.recordOperation({
         timestamp: new Date().toISOString(),
         user: await getUserOplogInfo(),
@@ -3057,7 +3324,7 @@ export async function createJJ(options) {
         view: {
           ...redoneView,
           fileSnapshot: diskSnapshotBeforeThisOp,
-          hiddenChanges: redoneView.hiddenChanges || [],
+          hiddenChanges,
         },
       });
 
@@ -3336,8 +3603,11 @@ export async function createJJ(options) {
           throw new JJError('OPERATION_NOT_FOUND', `Operation ${args.operation} not found`);
         }
 
-        // Restore bookmarks from the target operation
-        if (targetOp.view && targetOp.view.bookmarks) {
+        // Operations written by 1.15.0 or earlier say nothing about earlier
+        // bookmarks except the ones the target itself set. Later versions
+        // record them, and the reversal below brings all of them back.
+        const legacy = ops.slice(ops.indexOf(targetOp) + 1).some((op) => !op.stateBefore);
+        if (legacy && targetOp.view && targetOp.view.bookmarks) {
           await bookmarks.load();
           // Clear current bookmarks
           const currentBookmarks = await jj.bookmark.list();
@@ -3370,12 +3640,7 @@ export async function createJJ(options) {
         // restore had just overwritten (e.g. a change's description)
         // exactly as the restore left it. See issue #37(a).
         await graph.load();
-        /** @type {Record<string, any>} */
-        const changeSnapshot = {};
-        for (const changeId of Object.keys(reversal.changeSnapshotToApply)) {
-          const current = await graph.getChange(changeId);
-          if (current) changeSnapshot[changeId] = current;
-        }
+        const changeSnapshot = pickChanges(Object.keys(reversal.changeSnapshotToApply));
 
         // Capture disk state right before THIS restore() mutates it — see
         // issue #43(1)/the matching fix in undo()/redo(): recording
@@ -3590,6 +3855,7 @@ export async function createJJ(options) {
           timestamp: new Date().toISOString(),
           user: await getUserOplogInfo(),
           description: `abandon operation ${args.operation}`,
+          irreversible: 'the operation is no longer in the log',
           parents: [],
           view: {
             bookmarks: {},
@@ -5666,6 +5932,7 @@ export async function createJJ(options) {
           timestamp: new Date().toISOString(),
           user: await getUserOplogInfo(),
           description: `git fetch from ${args.remote}`,
+          irreversible: 'fetched objects and remote refs stay in the Git repository',
           parents: [],
           view: {
             bookmarks: {},
@@ -5704,6 +5971,7 @@ export async function createJJ(options) {
           timestamp: new Date().toISOString(),
           user: await getUserOplogInfo(),
           description: `git push to ${args.remote}`,
+          irreversible: 'the remote already has the pushed commits',
           parents: [],
           view: {
             bookmarks: {},
@@ -5791,6 +6059,7 @@ export async function createJJ(options) {
           timestamp: new Date().toISOString(),
           user: await getUserOplogInfo(),
           description: `git clone from ${args.url}`,
+          irreversible: 'the clone is a separate directory',
           parents: [],
           view: {
             bookmarks: {},
@@ -5917,6 +6186,7 @@ export async function createJJ(options) {
           timestamp: new Date().toISOString(),
           user: await getUserOplogInfo(),
           description: `git export (${exportedRefs.length} refs)`,
+          irreversible: 'the previous Git refs were not recorded',
           parents: [],
           view: {
             bookmarks: {},
@@ -5970,6 +6240,7 @@ export async function createJJ(options) {
           }
 
           const git = (await import('isomorphic-git')).default;
+          await keepRemotes();
           await git.addRemote({
             fs,
             dir,
@@ -6014,6 +6285,7 @@ export async function createJJ(options) {
           }
 
           const git = (await import('isomorphic-git')).default;
+          await keepRemotes();
           await git.deleteRemote({
             fs,
             dir,
@@ -6065,6 +6337,7 @@ export async function createJJ(options) {
             throw new JJError('NOT_FOUND', `Remote ${args.oldName} not found`);
           }
 
+          await keepRemotes();
           // Remove old and add new
           await git.deleteRemote({ fs, dir, remote: args.oldName });
           await git.addRemote({ fs, dir, remote: args.newName, url: remote.url });
@@ -6114,6 +6387,7 @@ export async function createJJ(options) {
             throw new JJError('NOT_FOUND', `Remote ${args.name} not found`);
           }
 
+          await keepRemotes();
           // Remove and re-add with new URL
           await git.deleteRemote({ fs, dir, remote: args.name });
           await git.addRemote({ fs, dir, remote: args.name, url: args.url });
@@ -6521,6 +6795,9 @@ export async function createJJ(options) {
           });
         }
 
+        const conflictsBefore = snapshotConflicts();
+        const fileSnapshotBefore = await snapshotFilesystem();
+
         // Resolve each conflict
         let resolvedCount = 0;
         for (const conflict of toResolve) {
@@ -6548,6 +6825,24 @@ export async function createJJ(options) {
         }
 
         await conflicts.save();
+
+        if (resolvedCount > 0) {
+          await oplog.recordOperation({
+            timestamp: new Date().toISOString(),
+            user: await getUserOplogInfo(),
+            description: `resolve ${resolvedCount} conflict(s) with ${args.strategy}`,
+            parents: [],
+            conflictsSnapshot: conflictsBefore,
+            conflictsSnapshotAfter: snapshotConflicts(),
+            view: {
+              bookmarks: {},
+              remoteBookmarks: {},
+              heads: await computeCurrentHeads(),
+              workingCopy: workingCopy.getCurrentChangeId(),
+              fileSnapshot: fileSnapshotBefore,
+            },
+          });
+        }
 
         return { resolved: resolvedCount, total: toResolve.length };
       },
@@ -6593,8 +6888,24 @@ export async function createJJ(options) {
         }
 
         await conflicts.load();
+        const conflictsBefore = snapshotConflicts();
         await conflicts.resolveConflict(args.conflictId, 'manual');
         await conflicts.save();
+
+        await oplog.recordOperation({
+          timestamp: new Date().toISOString(),
+          user: await getUserOplogInfo(),
+          description: `mark conflict ${args.conflictId} as resolved`,
+          parents: [],
+          conflictsSnapshot: conflictsBefore,
+          conflictsSnapshotAfter: snapshotConflicts(),
+          view: {
+            bookmarks: {},
+            remoteBookmarks: {},
+            heads: await computeCurrentHeads(),
+            workingCopy: workingCopy.getCurrentChangeId(),
+          },
+        });
 
         return { resolved: true };
       },
@@ -7034,6 +7345,7 @@ export async function createJJ(options) {
           timestamp: new Date().toISOString(),
           user: await getUserOplogInfo(),
           description: `remove workspace ${args.id}`,
+          irreversible: 'the files of the workspace were deleted',
           parents: [],
           view: {
             bookmarks: {},
@@ -8904,27 +9216,37 @@ export async function createJJ(options) {
       const restoredPaths = [];
       const filesToRestore = args.paths || Object.keys(fromChange.fileSnapshot || {});
 
-      for (const filePath of filesToRestore) {
-        const content = fromChange.fileSnapshot[filePath];
-        if (content !== undefined) {
-          await jj.write({ path: filePath, data: content });
-          restoredPaths.push(filePath);
+      // The writes are part of this operation, not operations of their own:
+      // one undo() has to revert all of them.
+      openOperation = {};
+      let fileSnapshot;
+      try {
+        for (const filePath of filesToRestore) {
+          const content = fromChange.fileSnapshot[filePath];
+          if (content !== undefined) {
+            await jj.write({ path: filePath, data: content });
+            restoredPaths.push(filePath);
+          }
         }
-      }
+      } finally {
+        fileSnapshot = openOperation.fileSnapshot;
+        openOperation = null;
 
-      // Record operation
-      await oplog.recordOperation({
-        timestamp: new Date().toISOString(),
-        user: await getUserOplogInfo(),
-        description: `restore ${restoredPaths.length} path(s) from ${fromChangeId}`,
-        parents: [],
-        view: {
-          bookmarks: {},
-          remoteBookmarks: {},
-          heads: [],
-          workingCopy: toChangeId,
-        },
-      });
+        // Record operation
+        await oplog.recordOperation({
+          timestamp: new Date().toISOString(),
+          user: await getUserOplogInfo(),
+          description: `restore ${restoredPaths.length} path(s) from ${fromChangeId}`,
+          parents: [],
+          view: {
+            bookmarks: {},
+            remoteBookmarks: {},
+            heads: [],
+            workingCopy: workingCopy.getCurrentChangeId(),
+            fileSnapshot,
+          },
+        });
+      }
 
       return {
         from: fromChangeId,

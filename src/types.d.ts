@@ -1248,6 +1248,13 @@ export interface JJ extends EventTarget {
   obslog(opts?: ObslogOptions): Promise<Operation[]>;
 
   // Operations
+  /**
+   * Revert the last operation; called again, the one before it. Throws
+   * `CANNOT_UNDO` for an operation that cannot be reverted: `git.fetch`, `push`,
+   * `clone` and `export`, `workspace.remove`, `operations.abandon`, the one that
+   * created the repository, and operations recorded by 1.15.0 or earlier that
+   * did not save the state they replaced.
+   */
   undo(opts?: UndoOptions): Promise<UndoResult>;
   /** Re-apply an operation previously reverted by {@link JJ.undo} (matches `jj redo`, v1.5). */
   redo(): Promise<{

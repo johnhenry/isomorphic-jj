@@ -7,6 +7,21 @@
 - `merge()` throws `INVALID_ARGUMENT` when `dest` names a change other than the
   working copy. It always merged into the working copy and ignored `dest`
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
+- `undo()` throws `CANNOT_UNDO` and changes nothing for an operation it cannot
+  revert, where it used to report success: `git.fetch()`, `git.push()`,
+  `git.clone()`, `git.export()`, `workspace.remove()`, `operations.abandon()`, the
+  operation that created the repository, and operations recorded by 1.15.0 or
+  earlier that did not save what they changed (bookmark and tag operations among
+  them). `operations.restore()` still goes back past them
+  ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
+- `undo()` hides the changes that the undone operation created from `log()`,
+  described ones too, as `operations.restore()` does. They stay resolvable by
+  change ID, and `redo()` shows them again
+  ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
+- `moveFile()`, `remove()`, `conflicts.resolveAll()` and
+  `conflicts.markResolved()` record an operation, so `undo()` reverts them and not
+  the operation before. `restore()` records one operation and not one per file
+  ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
 
 ### Added
 
@@ -15,6 +30,16 @@
 
 ### Fixed
 
+- `undo()` and `redo()` of bookmark and tag operations, tracking included,
+  reported success and changed nothing. The same was true of `metaedit()`,
+  `unabandon()`, `split()`, `backout()`, `duplicate()`, `parallelize()`, `sign()`,
+  `unsign()`, `absorb()`, `simplifyParents()`, `restore()`, `git.import()`,
+  `git.remote.*`, `workspace.add()`/`rename()`/`forget()`/`updateStale()`,
+  `sparse.*` and `operations.revert()`. All of them are reverted now
+  ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
+- `operations.restore()` restores all bookmarks and tags. It dropped every
+  bookmark that the target operation had not set itself, and left tags alone
+  ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
 - Types: Node's `fs` is accepted as the `fs` option
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
 - The README's JavaScript examples run as written, and the tests now run them

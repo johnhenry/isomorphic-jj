@@ -544,8 +544,9 @@ console.log(`Total: ${stats.changes.total}, Mine: ${stats.changes.mine}`);
 // View operation history
 const ops = await jj.obslog({ limit: 20 });
 
-// Undo last operation. Bookmark and tag changes are not undone yet:
-// https://github.com/johnhenry/isomorphic-jj/issues/71
+// Undo last operation: history, files, bookmarks, tags, workspaces, sparse
+// patterns or Git remotes. git.fetch/push/clone/export, workspace.remove and
+// operations.abandon cannot be undone: undo() then throws CANNOT_UNDO.
 await jj.undo();
 
 // Undo again to go back one more operation
