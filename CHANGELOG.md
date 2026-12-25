@@ -17,6 +17,9 @@
 
 - Types: Node's `fs` is accepted as the `fs` option
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
+- `simplifyParents()` removed every parent of a change with more than one. It
+  removes only parents that are ancestors of another parent
+  ([#76](https://github.com/johnhenry/isomorphic-jj/issues/76)).
 - The README's JavaScript examples run as written, and the tests now run them
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
 

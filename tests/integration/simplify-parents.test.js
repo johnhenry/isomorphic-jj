@@ -78,6 +78,33 @@ describe('simplifyParents()', () => {
     });
   });
 
+  describe('Redundant parents', () => {
+    let a;
+    let b;
+    let side;
+
+    beforeEach(async () => {
+      a = (await jj.describe({ message: 'A' })).changeId;
+      b = (await jj.new({ message: 'B' })).changeId;
+      side = (await jj.new({ message: 'side', parents: [a] })).changeId;
+    });
+
+    const parentsAfter = async (parents) => {
+      const { changeId } = await jj.new({ message: 'M', parents });
+      const { simplified } = await jj.simplifyParents({ revision: changeId });
+      return { simplified, parents: (await jj.show({ change: changeId })).parents };
+    };
+
+    it('removes only the parent that is an ancestor of another parent', async () => {
+      expect(await parentsAfter([a, b])).toEqual({ simplified: true, parents: [b] });
+      expect(await parentsAfter([side, a, b])).toEqual({ simplified: true, parents: [side, b] });
+    });
+
+    it('keeps the parents of a merge of two branches', async () => {
+      expect(await parentsAfter([b, side])).toEqual({ simplified: false, parents: [b, side] });
+    });
+  });
+
   describe('Error handling', () => {
     it('should throw error when revision not found', async () => {
       await expect(jj.simplifyParents({ revision: '0'.repeat(32) })).rejects.toMatchObject({
