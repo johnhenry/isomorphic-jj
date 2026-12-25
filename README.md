@@ -460,7 +460,7 @@ await jj.split({
 
 // ✨ NEW in v1.0: abandon() defaults to working copy
 await jj.abandon();  // Abandons @ (no changeId needed)
-await jj.abandon({ changeId: experimental });  // Or specify explicit change
+await jj.abandon({ changeId: experimental });  // Or specify explicit change; abandon(experimental) is the same
 
 // ✨ RENAMED in v1.0: unabandon() (was restore() - correct JJ semantics)
 await jj.unabandon({ changeId: experimental });

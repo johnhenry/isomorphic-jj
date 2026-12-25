@@ -361,7 +361,7 @@ export async function run(argv, io = {}) {
     // Map CLI flags to API options. Every parsed flag is passed through so new
     // commands work without special-casing; a few common shorthands are then
     // normalized on top.
-    const { dir: _dir, json: _json, _positional, ...passthrough } = opts;
+    const { dir: _dir, json: _json, m: _m, r: _r, _positional, ...passthrough } = opts;
     const apiOpts = { ...passthrough };
 
     // Common shorthand mappings
@@ -419,6 +419,7 @@ export async function run(argv, io = {}) {
         apiOpts.to = apiOpts.revision;
       }
     }
+    if (command === 'diff') delete apiOpts.revision; // not an option of diff()
 
     // Execute the command
     const result = await method.call(jj, apiOpts);

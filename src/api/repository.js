@@ -19,6 +19,7 @@ import { JJError } from '../utils/errors.js';
 import { generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
 import { mkdirp } from '../utils/mkdirp.js';
+import { readOptions } from '../utils/arguments.js';
 
 /**
  * Create and initialize a JJ repository instance
@@ -1500,6 +1501,7 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Updated change object
      */
     async moveChange(args) {
+      args = readOptions('moveChange', args);
       await graph.load();
 
       // Capture disk state right before this rebase mutates anything, so
@@ -1830,9 +1832,15 @@ export async function createJJ(options) {
      * @param {Record<string, any>} [args]
      */
     async describe(args = {}) {
-      // Documented option is `changeId`; `revision` is the older spelling.
-      if (args.changeId && !args.revision) {
-        args = { ...args, revision: args.changeId };
+      args = readOptions('describe', args, {
+        targets: ['changeId', 'revision', 'change'],
+        options: ['message', 'author', 'metadata', 'preserveSnapshot'],
+        needsValue: true,
+      });
+      // Documented option is `changeId`; `revision` is the older spelling, and
+      // `change` is what metaedit() and abandon() take as well.
+      if (!args.revision && (args.changeId || args.change)) {
+        args = { ...args, revision: args.changeId || args.change };
       }
 
       await graph.load();
@@ -1984,6 +1992,11 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Updated change object
      */
     async metaedit(args = {}) {
+      args = readOptions('metaedit', args, {
+        targets: ['changeId', 'revision', 'change'],
+        options: ['description', 'message', 'author', 'committer', 'resetChangeId'],
+        needsValue: true,
+      });
       // Normalize: accept 'change' / 'changeId' as aliases for 'revision'
       if (args.change && !args.revision) {
         args = { ...args, revision: args.change };
@@ -2108,6 +2121,10 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} The new change object including changeId, description, parents, author, and timestamp
      */
     async new(args = {}) {
+      args = readOptions('new', args, {
+        targets: ['parents', 'from', 'insertAfter', 'insertBefore'],
+        options: ['message', 'preserveSnapshot'],
+      });
       await graph.load();
       await workingCopy.load();
       await userConfig.load();
@@ -2544,6 +2561,7 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Detailed change information
      */
     async show(args) {
+      args = readOptions('show', args, { string: 'change' });
       if (!args || !args.change) {
         throw new JJError('INVALID_ARGUMENT', 'Missing change argument', {
           suggestion: 'Provide { change: changeId }',
@@ -2630,6 +2648,11 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Updated change
      */
     async amend(args = {}) {
+      args = readOptions('amend', args, {
+        targets: ['changeId', 'revision', 'change'],
+        options: ['message', 'author', 'metadata', 'preserveSnapshot'],
+        needsValue: true,
+      });
       // Amend is essentially the same as describe in JJ
       return await this.describe(args);
     },
@@ -2641,6 +2664,9 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} The newly created change
      */
     async commit(args = {}) {
+      args = readOptions('commit', args, {
+        options: ['message', 'nextMessage', 'author', 'metadata', 'preserveSnapshot'],
+      });
       await this.describe({
         message: args.message,
         author: args.author,
@@ -2660,6 +2686,7 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Information about the edited change including changeId, description, and file count
      */
     async edit(args) {
+      args = readOptions('edit', args, { string: 'changeId' });
       // Normalize: accept both 'change' and 'changeId' parameters
       if (args && args.change && !args.changeId) {
         args = { ...args, changeId: args.change };
@@ -3622,6 +3649,12 @@ export async function createJJ(options) {
      * @param {Record<string, any>} args - Arguments
      */
     async squash(args = {}) {
+      args = readOptions('squash', args, {
+        targets: ['source', 'from'],
+        options: ['into', 'to', 'dest', 'interactive'],
+        needsValue: true,
+      });
+      readOptions('squash', args, { targets: ['into', 'to', 'dest'], needsValue: true });
       // Check for interactive mode (not supported)
       if (args.interactive) {
         throw new JJError(
@@ -3649,11 +3682,11 @@ export async function createJJ(options) {
       // restore to "edit tip" lost `style.css`).
       const fileSnapshotBefore = await snapshotFilesystem();
 
-      // Support 'into' as alias for 'dest' (matches JJ CLI)
-      const dest = args.into || args.dest;
+      // `into`/`to` and `from` are the JJ CLI's names for `dest` and `source`
+      const dest = args.into || args.to || args.dest;
 
       // Default source to @ (working copy) if not provided
-      const source = args.source || workingCopy.getCurrentChangeId();
+      const source = args.source || args.from || workingCopy.getCurrentChangeId();
 
       // If no dest specified and source is @, default dest to parent of @
       let destChangeId = dest;
@@ -3867,6 +3900,7 @@ export async function createJJ(options) {
      * });
      */
     async rebase(args) {
+      args = readOptions('rebase', args);
       return await this.moveChange(args);
     },
 
@@ -3877,6 +3911,12 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} The abandoned change object including changeId, description, and abandoned flag
      */
     async abandon(args = {}) {
+      args = readOptions('abandon', args, {
+        string: 'changeId',
+        targets: ['changeId', 'revision', 'change'],
+        options: [],
+        needsValue: true,
+      });
       await graph.load();
       await workingCopy.load();
       await userConfig.load();
@@ -4199,6 +4239,7 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} The new backout change including changeId, description, and backedOut field
      */
     async backout(args) {
+      args = readOptions('backout', args, { string: 'revision' });
       // Normalize: accept common parameter aliases
       if (args && args.change && !args.revision) {
         args = { ...args, revision: args.change };
@@ -4301,6 +4342,7 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Result including `revertedFrom`
      */
     async revert(args) {
+      args = readOptions('revert', args, { string: 'revision' });
       const result = await jj.backout(args);
       return {
         changeId: result.changeId,
@@ -4324,6 +4366,12 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} { changeId, signed, signature }
      */
     async sign(args = {}) {
+      args = readOptions('sign', args, {
+        string: 'changeId',
+        targets: ['changeId', 'revision', 'change'],
+        options: ['backend', 'key'],
+        needsValue: true,
+      });
       await graph.load();
       await workingCopy.load();
 
@@ -4366,6 +4414,12 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} { changeId, signed }
      */
     async unsign(args = {}) {
+      args = readOptions('unsign', args, {
+        string: 'changeId',
+        targets: ['changeId', 'revision', 'change'],
+        options: [],
+        needsValue: true,
+      });
       await graph.load();
       await workingCopy.load();
 
@@ -4414,6 +4468,7 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Result with affected changes
      */
     async absorb(args = {}) {
+      args = readOptions('absorb', args, { options: ['dryRun'] });
       await graph.load();
       await workingCopy.load();
       await userConfig.load();
@@ -5306,6 +5361,7 @@ export async function createJJ(options) {
      * @returns {Promise<{changeId: string, simplified: boolean, removedParents?: string[]}>}
      */
     async simplifyParents(args) {
+      args = readOptions('simplifyParents', args, { string: 'revision' });
       if (!args || !args.revision) {
         throw new JJError('INVALID_ARGUMENT', 'Missing revision argument', {
           suggestion: 'Provide: { revision: "abc123..." }',
@@ -5400,6 +5456,7 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} The un-abandoned change object including changeId, description, and abandoned flag (now false)
      */
     async unabandon(args) {
+      args = readOptions('unabandon', args, { string: 'changeId' });
       // Normalize: accept both 'change' and 'changeId' parameters
       if (args && args.change && !args.changeId) {
         args = { ...args, changeId: args.change };
@@ -5474,6 +5531,7 @@ export async function createJJ(options) {
      * @param {Record<string, any>} args - Arguments
      */
     async split(args) {
+      args = readOptions('split', args);
       // Normalize: accept common parameter aliases
       if (args && args.change && !args.changeId) {
         args = { ...args, changeId: args.change };
@@ -6948,6 +7006,10 @@ export async function createJJ(options) {
        * @param {Record<string, any>} args - Workspace arguments
        */
       async add(args) {
+        args = readOptions('workspace.add', args, {
+          targets: ['changeId'],
+          options: ['path', 'name'],
+        });
         await workspaces.load();
 
         // If no changeId specified, default to current working copy change
@@ -7349,6 +7411,7 @@ export async function createJJ(options) {
        * @returns {Promise<Object>} Bookmark info
        */
       async set(args) {
+        args = readOptions('bookmark.set', args);
         // Normalize: accept common parameter aliases
         if (args) {
           if (args.target && !args.changeId) {
@@ -7398,6 +7461,10 @@ export async function createJJ(options) {
        * @returns {Promise<Object>} Bookmark info
        */
       async create(args) {
+        args = readOptions('bookmark.create', args, {
+          targets: ['changeId', 'target', 'change', 'revision'],
+          options: ['name'],
+        });
         // Normalize: accept common parameter aliases
         if (args) {
           if (args.target && !args.changeId) {
@@ -7461,6 +7528,7 @@ export async function createJJ(options) {
        * @returns {Promise<Object>} Move result
        */
       async move(args) {
+        args = readOptions('bookmark.move', args);
         // Normalize: accept common parameter aliases
         if (args) {
           if (args.target && !args.to) {
@@ -7517,6 +7585,10 @@ export async function createJJ(options) {
        * @returns {Promise<Object>} { name, from, to }
        */
       async advance(args) {
+        args = readOptions('bookmark.advance', args, {
+          targets: ['to', 'target', 'changeId', 'change', 'revision'],
+          options: ['name'],
+        });
         if (args) {
           const alias = args.to || args.target || args.changeId || args.change || args.revision;
           if (alias) args = { ...args, to: alias };
@@ -7572,6 +7644,7 @@ export async function createJJ(options) {
        * @returns {Promise<Object>} Deletion result
        */
       async delete(args) {
+        args = readOptions('bookmark.delete', args);
         if (!args || !args.name) {
           throw new JJError('INVALID_ARGUMENT', 'Missing name', {
             suggestion: 'Provide bookmark name: { name: "feature" }',
@@ -7611,6 +7684,7 @@ export async function createJJ(options) {
        * @returns {Promise<Object>} Rename result
        */
       async rename(args) {
+        args = readOptions('bookmark.rename', args);
         if (!args || !args.oldName || !args.newName) {
           throw new JJError('INVALID_ARGUMENT', 'Missing oldName or newName', {
             suggestion: 'Provide both: { oldName: "feature", newName: "feature-v2" }',
@@ -7652,6 +7726,7 @@ export async function createJJ(options) {
        * @returns {Promise<Object>} Track result
        */
       async track(args) {
+        args = readOptions('bookmark.track', args);
         if (!args || !args.name) {
           throw new JJError('INVALID_ARGUMENT', 'Missing bookmark name', {
             suggestion: 'Provide bookmark name: { name: "main", remote: "origin" }',
@@ -7693,6 +7768,7 @@ export async function createJJ(options) {
        * @returns {Promise<Object>} Untrack result
        */
       async untrack(args) {
+        args = readOptions('bookmark.untrack', args);
         if (!args || !args.name) {
           throw new JJError('INVALID_ARGUMENT', 'Missing bookmark name', {
             suggestion: 'Provide bookmark name: { name: "main" }',
@@ -7732,6 +7808,7 @@ export async function createJJ(options) {
        * @returns {Promise<Object>} Forget result
        */
       async forget(args) {
+        args = readOptions('bookmark.forget', args);
         if (!args || !args.name) {
           throw new JJError('INVALID_ARGUMENT', 'Missing bookmark name', {
             suggestion: 'Provide bookmark name: { name: "feature", remote: "origin" }',
@@ -7794,6 +7871,10 @@ export async function createJJ(options) {
        * @throws {JJError} If tag already exists or name is invalid
        */
       async create(args) {
+        args = readOptions('tag.create', args, {
+          targets: ['changeId', 'target', 'change', 'revision'],
+          options: ['name'],
+        });
         if (!args || args.name === undefined || args.name === null) {
           throw new JJError('INVALID_ARGUMENT', 'Missing name argument', {
             suggestion:
@@ -7802,7 +7883,7 @@ export async function createJJ(options) {
         }
 
         // Default to working copy if no changeId provided
-        let changeId = args.changeId;
+        let changeId = args.changeId || args.target || args.change || args.revision;
         if (!changeId) {
           await workingCopy.load();
           changeId = workingCopy.getCurrentChangeId();
@@ -7842,13 +7923,17 @@ export async function createJJ(options) {
        * @returns {Promise<{name: string, changeId: string, updated: boolean}>}
        */
       async set(args) {
+        args = readOptions('tag.set', args, {
+          targets: ['changeId', 'target', 'change', 'revision'],
+          options: ['name'],
+        });
         if (!args || args.name === undefined || args.name === null) {
           throw new JJError('INVALID_ARGUMENT', 'Missing name argument', {
             suggestion: 'Provide: { name: "v1.0.0", changeId: "abc123..." }',
           });
         }
 
-        let changeId = args.changeId || args.change || args.revision;
+        let changeId = args.changeId || args.target || args.change || args.revision;
         if (!changeId || changeId === '@') {
           await workingCopy.load();
           changeId = workingCopy.getCurrentChangeId();
@@ -7898,6 +7983,7 @@ export async function createJJ(options) {
        * @throws {JJError} If tag doesn't exist
        */
       async delete(args) {
+        args = readOptions('tag.delete', args);
         if (!args || !args.name) {
           throw new JJError('INVALID_ARGUMENT', 'Missing name', {
             suggestion: 'Provide tag name: { name: "v1.0.0" }',
@@ -7940,6 +8026,7 @@ export async function createJJ(options) {
        * @returns {Promise<{name: string, remote: string, tracking: boolean}>}
        */
       async track(args) {
+        args = readOptions('tag.track', args);
         if (!args || !args.name) {
           throw new JJError('INVALID_ARGUMENT', 'Missing tag name', {
             suggestion: 'Provide tag name: { name: "v1.0.0", remote: "origin" }',
@@ -7981,6 +8068,7 @@ export async function createJJ(options) {
        * @returns {Promise<{name: string, tracking: boolean, wasTracking: boolean}>}
        */
       async untrack(args) {
+        args = readOptions('tag.untrack', args);
         if (!args || !args.name) {
           throw new JJError('INVALID_ARGUMENT', 'Missing tag name', {
             suggestion: 'Provide tag name: { name: "v1.0.0" }',
@@ -8658,6 +8746,7 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Diff result with changed files
      */
     async diff(args = {}) {
+      args = readOptions('diff', args, { options: ['from', 'to', 'paths'] });
       // v1.6: snapshot the working copy first so diffs against @ reflect
       // out-of-band edits (only when diffing the working copy, i.e. no explicit `to`).
       if (!args.to) {
@@ -8727,6 +8816,7 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Updated working copy info
      */
     async next(args = {}) {
+      args = readOptions('next', args, { options: ['offset'] });
       await graph.load();
       await workingCopy.load();
 
@@ -8781,6 +8871,7 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Updated working copy info
      */
     async prev(args = {}) {
+      args = readOptions('prev', args, { options: ['offset'] });
       await graph.load();
       await workingCopy.load();
 
@@ -8820,13 +8911,19 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Duplication result with new change IDs
      */
     async duplicate(args = {}) {
+      args = readOptions('duplicate', args, {
+        string: 'changeId',
+        targets: ['changes', 'changeId', 'revision', 'change'],
+        options: ['destination'],
+      });
       await graph.load();
       await workingCopy.load();
       await userConfig.load();
 
       // Support both changeId (singular) and changes (plural)
-      const changesToDup =
-        args.changes || (args.changeId ? [args.changeId] : [workingCopy.getCurrentChangeId()]);
+      const changesToDup = args.changes || [
+        args.changeId || args.revision || args.change || workingCopy.getCurrentChangeId(),
+      ];
       const duplicatedChanges = [];
 
       for (const changeId of changesToDup) {
@@ -8881,6 +8978,11 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Restore result
      */
     async restore(args = {}) {
+      args = readOptions('restore', args, {
+        targets: ['from'],
+        options: ['to', 'paths'],
+        needsValue: true,
+      });
       await graph.load();
       await workingCopy.load();
 
@@ -8888,6 +8990,18 @@ export async function createJJ(options) {
       const toChange = await graph.getChange(toChangeId);
       if (!toChange) {
         throw new JJError('CHANGE_NOT_FOUND', `Target change ${toChangeId} not found`);
+      }
+      // The files are written to the working copy. Say so, rather than write
+      // there when `to` names another change.
+      if (toChangeId !== workingCopy.getCurrentChangeId()) {
+        throw new JJError(
+          'INVALID_ARGUMENT',
+          `restore() writes to the working copy, and "${toChangeId}" is another change`,
+          {
+            to: toChangeId,
+            suggestion: 'Leave out to, or make that change the working copy first with edit()',
+          }
+        );
       }
 
       // Default 'from' to parent
@@ -8955,6 +9069,7 @@ export async function createJJ(options) {
      * });
      */
     async parallelize(args) {
+      args = readOptions('parallelize', args);
       if (!args || !args.changes || !Array.isArray(args.changes)) {
         throw new JJError('INVALID_ARGUMENT', 'Missing or invalid changes array', {
           suggestion: 'Provide an array of change IDs: { changes: [changeId1, changeId2, ...] }',
