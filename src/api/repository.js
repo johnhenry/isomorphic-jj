@@ -3218,36 +3218,6 @@ export async function createJJ(options) {
       await workingCopy.load();
       await userConfig.load();
 
-      // Snapshot filesystem BEFORE operation (for undo). With preserveSnapshot the
-      // change does not get these files, and the checkout below replaces them, so
-      // the operation is then the only place that has them.
-      const onto = args.insertAfter || (args.insertBefore ? null : (args.parents ?? args.from));
-      const first = await graph.getChange(
-        args.insertBefore
-          ? (await graph.getChange(args.insertBefore))?.parents?.[0]
-          : Array.isArray(onto)
-            ? onto[0]
-            : onto
-      );
-      // With files that nothing tracks and the checkout below would write over.
-      const fileSnapshot = await snapshotFilesystem({ also: first ? await filesOf(first) : {} });
-      /** @type {Record<string, any>} */
-      const changeSnapshot = {};
-      if (!args.preserveSnapshot) {
-        // Update current working copy change with the file snapshot
-        // This ensures files written before jj.new() are captured
-        const currentChangeId = workingCopy.getCurrentChangeId();
-        const currentChange = await graph.getChange(currentChangeId);
-        if (currentChange && fileSnapshot) {
-          // Snapshot BEFORE mutating so undo()/redo() can revert this
-          // in-place update too, not just the pointer/new-change creation
-          // below — see issue #29.
-          changeSnapshot[currentChangeId] = structuredClone(currentChange);
-          recordFiles(currentChange, fileSnapshot);
-          await graph.updateChange(currentChange);
-        }
-      }
-
       // Determine parents
       let parents;
       if (args.insertAfter) {
@@ -3266,16 +3236,38 @@ export async function createJJ(options) {
         parents = [workingCopy.getCurrentChangeId()];
       }
 
+      const first = parents?.length > 0 ? await graph.getChange(parents[0]) : null;
+
+      // Snapshot filesystem BEFORE operation (for undo). With preserveSnapshot the
+      // change does not get these files, and the checkout below replaces them, so
+      // the operation is then the only place that has them.
+      // With files that nothing tracks and the checkout below would write over.
+      const fileSnapshot = await snapshotFilesystem({ also: await filesOf(first) });
+      /** @type {Record<string, any>} */
+      const changeSnapshot = {};
+      if (!args.preserveSnapshot) {
+        // Update current working copy change with the file snapshot
+        // This ensures files written before jj.new() are captured
+        const currentChangeId = workingCopy.getCurrentChangeId();
+        const currentChange = await graph.getChange(currentChangeId);
+        if (currentChange && fileSnapshot) {
+          // Snapshot BEFORE mutating so undo()/redo() can revert this
+          // in-place update too, not just the pointer/new-change creation
+          // below — see issue #29.
+          changeSnapshot[currentChangeId] = structuredClone(currentChange);
+          recordFiles(currentChange, fileSnapshot);
+          await graph.updateChange(currentChange);
+        }
+      }
+
       const newChangeId = generateChangeId();
       const user = /** @type {any} */ (userConfig.getUser());
 
       // Initialize with parent's file snapshot
       /** @type {Record<string, string>} */
       let initialSnapshot = {};
-      if (parents && parents.length > 0) {
-        const parent = await graph.getChange(parents[0]);
-        initialSnapshot = { ...(await filesOf(parent)) };
-      }
+      // Again, as it can have got the files above.
+      if (first) initialSnapshot = { ...(await filesOf(await graph.getChange(parents[0]))) };
 
       const newChange = {
         changeId: newChangeId,
