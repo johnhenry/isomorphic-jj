@@ -414,7 +414,8 @@ export class WorkingCopy {
     for (const rel of trackedBefore) {
       if (!seen.has(rel)) {
         delete this.state.fileStates[rel];
-        deleted.push(rel);
+        // Tracked by an older version: it is still there.
+        if (!refused.includes(rel)) deleted.push(rel);
       }
     }
 

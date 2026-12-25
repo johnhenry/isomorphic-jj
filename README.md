@@ -584,6 +584,11 @@ await jj.git.push({ remote: 'origin', refs: ['main'] });
 // Import Git refs as bookmarks
 await jj.git.import();
 
+// The Git commit of a change holds the files of the change, not what is on disk or
+// staged now. A push or export warns about commits that 1.15.0 or earlier made with
+// other files, and returns them as `mismatched`; describe({ changeId }) of the
+// oldest one makes it and the later ones again.
+
 // Git users see normal commits
 // JJ users get superior UX
 // Full bidirectional compatibility!
