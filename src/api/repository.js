@@ -1666,6 +1666,20 @@ export async function createJJ(options) {
   };
 
   /**
+   * Whether a change had the commit earlier, for example after `git reset` to it. Then
+   * git.import() can have imported it again.
+   *
+   * @param {string} commitId
+   * @returns {Promise<boolean>}
+   */
+  const wasMadeHere = async (commitId) =>
+    (await oplog.list()).some((/** @type {any} */ operation) =>
+      Object.values(operation.changeSnapshot || {}).some(
+        (earlier) => earlier?.commitId === commitId && !isImported(earlier)
+      )
+    );
+
+  /**
    * The commit on the branch of HEAD that Git made, and that a new commit of the working
    * copy would leave behind: moving the branch there would take it off the branch.
    *
@@ -1692,13 +1706,7 @@ export async function createJJ(options) {
     const change = baseGraph.nodes.get(workingCopy.state?.changeId);
     if (!change || (await isOnTopOf(change, found))) return null;
     if (found !== head) return found;
-    // One that a change had earlier, for example `git reset` to it.
-    const isEarlier = (await oplog.list()).some((/** @type {any} */ operation) =>
-      Object.values(operation.changeSnapshot || {}).some(
-        (earlier) => earlier?.commitId === head && !isImported(earlier)
-      )
-    );
-    return isEarlier ? null : head;
+    return (await wasMadeHere(head)) ? null : head;
   };
 
   /**
@@ -1824,12 +1832,11 @@ export async function createJJ(options) {
       return;
     }
     await gitBackend.moveHead(commitId);
-    const gitCommit =
-      mark && mark.commit === head
-        ? mark.gitCommit
-        : [...baseGraph.nodes.values()].some(
-            (change) => change.commitId === head && isImported(change)
-          ) && head;
+    let gitCommit = mark?.commit === head ? mark?.gitCommit : undefined;
+    const isFromGit = [...baseGraph.nodes.values()].some(
+      (change) => change.commitId === head && isImported(change)
+    );
+    if (mark?.commit !== head && isFromGit && !(await wasMadeHere(head))) gitCommit = head;
     await storage.write(GIT_HEAD_PATH, { commit: commitId, ...(gitCommit && { gitCommit }) });
   };
 
