@@ -169,7 +169,8 @@ describe('a link in .jj', () => {
 
 describe('a .jj that Git tracks', () => {
   const refused = { code: 'TRACKED_METADATA' };
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull };
+  // Not os.devNull: Git on Windows cannot open that.
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
   const run = (...args) => {
     const identity = ['-c', 'user.name=T', '-c', 'user.email=t@example.com'];
     return execFileSync('git', [...identity, ...args], { cwd: dir, env, stdio: 'pipe' });
@@ -266,7 +267,7 @@ describe('a .jj that Git tracks', () => {
 });
 
 describe('git.clone()', () => {
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull };
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
   const bare = () => path.join(base, 'server/r.git');
   const run = (args, input) =>
     execFileSync('git', args, { cwd: bare(), env, input, stdio: 'pipe' }).toString().trim();
