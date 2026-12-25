@@ -417,6 +417,28 @@ export async function createJJ(options) {
   };
 
   /**
+   * After an operation gave a change other files: carry the difference to the changes
+   * above it. Otherwise those look as if they took it back.
+   *
+   * @param {string} changeId
+   * @param {Record<string, any>} changeSnapshot - Has the change as it was before.
+   *   Gets the changes above it as they were
+   * @param {string|null} [except] - Leave out this change and those above it
+   * @returns {Promise<void>}
+   */
+  const rebaseChangesAbove = async (changeId, changeSnapshot, except = null) => {
+    if ((await jj._findDescendants(changeId, except)).length === 0) return;
+    const before = await modesOf(changeSnapshot[changeId]);
+    const now = await modesOf(await graph.getChange(changeId));
+    const isSame =
+      Object.keys({ ...before.fileSnapshot, ...now.fileSnapshot }).every(
+        (name) => entryOf(before.fileSnapshot, name) === entryOf(now.fileSnapshot, name)
+      ) && before.executables.sort().join('\0') === now.executables.sort().join('\0');
+    if (isSame) return;
+    await jj._rebuildDescendants(changeId, except, before.fileSnapshot, changeSnapshot);
+  };
+
+  /**
    * @param {any} change
    * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[] }>}
    *   For replayExecutables(): a copy that stays as it is when the change goes on
@@ -2601,7 +2623,7 @@ export async function createJJ(options) {
 
       // Snapshot BEFORE mutating so undo()/redo()/operations.restore() can
       // reverse the reparenting — see issue #29.
-      const changeSnapshotBefore = structuredClone(change);
+      const changeSnapshot = { [changeId]: structuredClone(change) };
 
       // Three-way merge against the OLD base before reparenting (issue #31):
       // real jj's rebase re-derives the rebased change's content as
@@ -2693,6 +2715,7 @@ export async function createJJ(options) {
       // Update parent
       change.parents = [newParent];
       await graph.updateChange(change);
+      await rebaseChangesAbove(changeId, changeSnapshot);
 
       // Issue #48 (R2): the AFTER state, for landing exactly on THIS op
       // when nothing later also touches conflicts — see
@@ -2709,7 +2732,7 @@ export async function createJJ(options) {
         user: await getUserOplogInfo(),
         description: `move change ${changeId.slice(0, 8)} to ${newParent.slice(0, 8)}`,
         parents: [],
-        changeSnapshot: { [changeId]: changeSnapshotBefore },
+        changeSnapshot,
         conflictsSnapshot,
         conflictsSnapshotAfter,
         view: {
@@ -2724,15 +2747,10 @@ export async function createJJ(options) {
       // A checked-out change's files on disk are its content: bring them in
       // line with the rebased snapshot (markers included), tracked, so the
       // next command's auto-snapshot finds nothing to re-record.
-      if (contentChanged && changeId === workingCopy.getCurrentChangeId()) {
-        warnKept(
-          await syncWorkingCopyFiles(
-            change.fileSnapshot || {},
-            change.legacySnapshot,
-            {},
-            change.executables
-          )
-        );
+      const checkedOutId = workingCopy.getCurrentChangeId();
+      if (contentChanged && checkedOutId in changeSnapshot) {
+        const { fileSnapshot, legacySnapshot, executables } = await graph.getChange(checkedOutId);
+        warnKept(await syncWorkingCopyFiles(fileSnapshot || {}, legacySnapshot, {}, executables));
       }
 
       return { ...change, conflicts: detectedConflicts };
@@ -4829,6 +4847,7 @@ export async function createJJ(options) {
       // Update description of dest to indicate squash (middleware will sync to Git)
       destChange.description += `\n\n(squashed from ${source.slice(0, 8)})`;
       await graph.updateChange(destChange);
+      await rebaseChangesAbove(destChangeId, changeSnapshot, source);
 
       let newWorkingCopyId = currentWorkingCopyId;
       /** @type {any} */
@@ -4881,8 +4900,8 @@ export async function createJJ(options) {
         newChangeToCheckOut = newChange;
         await workingCopy.setCurrentChange(newChangeId);
         newWorkingCopyId = newChangeId;
-      } else if (destChangeId === currentWorkingCopyId) {
-        newChangeToCheckOut = destChange;
+      } else if (currentWorkingCopyId in changeSnapshot) {
+        newChangeToCheckOut = await graph.getChange(currentWorkingCopyId);
       }
 
       // Record operation

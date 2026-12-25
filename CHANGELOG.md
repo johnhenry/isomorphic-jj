@@ -85,6 +85,10 @@
 
 ### Fixed
 
+- `squash()` and `rebase()` carry the new files to the changes above, as `jj` does.
+  Those kept the files they had, so their commits looked as if they took the squashed
+  or rebased work back
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
 - Data loss: `squash()`, `rebase()` and `moveChange()` of the working copy took back
   changes that no `describe()` or `commit()` had recorded yet: edited files got their
   old content, and files made with `write()` were deleted. They record the working copy
