@@ -1,0 +1,245 @@
+/**
+ * What the sparse patterns do to the files of a change and to those on disk (issue #78).
+ */
+
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import git from 'isomorphic-git';
+import { jest } from '@jest/globals';
+import { createJJ } from '../../src/index.js';
+
+const SRC = { patterns: ['src/**'] };
+const outside = { code: 'FILE_NOT_IN_SPARSE' };
+
+let dir;
+let jj;
+let one;
+let two;
+const at = (name) => path.join(dir, name);
+const onDisk = () =>
+  Object.fromEntries(
+    ['README', 'src/a']
+      .filter((name) => fs.existsSync(at(name)))
+      .map((name) => [name, fs.readFileSync(at(name), 'utf8')])
+  );
+const recorded = async (changeId = jj.workingCopy.getCurrentChangeId()) =>
+  (await jj.graph.getChange(changeId)).fileSnapshot;
+const describeAs = async (message, files) => {
+  for (const [name, data] of Object.entries(files)) await jj.write({ path: name, data });
+  return (await jj.describe({ message })).changeId;
+};
+const open = async () => {
+  jj = await createJJ({ fs, dir });
+  return jj;
+};
+
+beforeEach(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sparse-'));
+  await (await open()).init({ userName: 'T', userEmail: 't@example.com' });
+  one = await describeAs('one', { README: 'r1', 'src/a': 'a1' });
+  await jj.new();
+  two = await describeAs('two', { README: 'r2', 'src/a': 'a2' });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('a change keeps its files outside the patterns', () => {
+  it('whatever is recorded, and nothing outside changes on disk', async () => {
+    await jj.sparse.set(SRC);
+    const r2 = (rest) => ({ README: 'r2', ...rest });
+    expect(await jj.status()).toMatchObject({ added: [], modified: [], removed: [] });
+    expect(await recorded()).toEqual(r2({ 'src/a': 'a2' }));
+
+    await jj.new({ message: 'three' });
+    await jj.write({ path: 'src/a', data: 'a3' });
+    await jj.snapshot();
+    expect(await recorded()).toEqual(r2({ 'src/a': 'a3' }));
+    await jj.describe({ message: 'three' });
+    expect(await recorded()).toEqual(r2({ 'src/a': 'a3' }));
+    expect((await jj.show({ change: two })).fileSnapshot).toEqual(r2({ 'src/a': 'a2' }));
+
+    await jj.edit({ changeId: one });
+    expect(onDisk()).toEqual(r2({ 'src/a': 'a1' }));
+    expect(await recorded()).toEqual({ README: 'r1', 'src/a': 'a1' });
+    await jj.status();
+    expect(await recorded(one)).toEqual({ README: 'r1', 'src/a': 'a1' });
+    await jj.undo();
+    expect(onDisk()).toEqual(r2({ 'src/a': 'a3' }));
+  });
+
+  it('absorb() does not take them for deleted', async () => {
+    await jj.new();
+    await jj.sparse.set(SRC);
+    await jj.write({ path: 'src/a', data: 'absorbed' });
+    await jj.absorb();
+    expect(await recorded(two)).toEqual({ README: 'r2', 'src/a': 'absorbed' });
+    expect(await recorded(one)).toEqual({ README: 'r1', 'src/a': 'a1' });
+  });
+
+  it('a file that another program changes or deletes there is not looked at', async () => {
+    await jj.sparse.set(SRC);
+    fs.writeFileSync(at('README'), 'mine');
+    fs.writeFileSync(at('NEW'), 'new');
+    await jj.status();
+    await jj.new();
+    await jj.edit({ changeId: one });
+    await jj.edit({ changeId: two });
+    expect(await recorded()).toEqual({ README: 'r2', 'src/a': 'a2' });
+    expect(onDisk().README).toBe('mine');
+    fs.unlinkSync(at('README'));
+    await jj.status();
+    expect(await recorded()).toEqual({ README: 'r2', 'src/a': 'a2' });
+  });
+
+  it('is so in the Git commits, also for a file that was deleted before', async () => {
+    const other = path.join(dir, 'with-git');
+    fs.mkdirSync(other);
+    dir = other;
+    jj = await createJJ({ fs, dir, git, http: {} });
+    await jj.git.init({ userName: 'T', userEmail: 't@example.com' });
+    const files = async (id) => {
+      const { commitId } = await jj.graph.getChange(id);
+      return await git.listFiles({ fs, dir, ref: commitId });
+    };
+    await describeAs('one', { README: 'r1', OLD: 'old', 'src/a': 'a1' });
+    await jj.new();
+    await jj.remove({ path: 'OLD' });
+    await jj.describe({ message: 'two' });
+    await jj.sparse.set(SRC);
+    const id = await describeAs('two', { 'src/a': 'a2' });
+    expect(await files(id)).toEqual(['.gitignore', 'README', 'src/a']);
+    await jj.new();
+    const next = await describeAs('three', { 'src/b': 'b' });
+    expect(await files(next)).toEqual(['.gitignore', 'README', 'src/a', 'src/b']);
+  });
+});
+
+describe('files that get inside the patterns again', () => {
+  // The case in the issue: README ended as "r1" in change two.
+  it.each([
+    ['reset()', () => jj.sparse.reset()],
+    ['clear()', () => jj.sparse.clear()],
+    ['add()', () => jj.sparse.add({ patterns: ['README'] })],
+    ['set()', () => jj.sparse.set({ patterns: ['README', 'src/**'] })],
+    ['remove() of the last one', () => jj.sparse.remove(SRC)],
+    ['undo()', () => jj.undo()],
+  ])('%s keeps the content of the change', async (name, widen) => {
+    if (name !== 'undo()') {
+      await jj.edit({ changeId: one });
+      await jj.edit({ changeId: two });
+    }
+    await jj.sparse.set(SRC);
+    if (name !== 'undo()') {
+      await jj.edit({ changeId: one });
+      await jj.status();
+      expect(onDisk()).toEqual({ README: 'r2', 'src/a': 'a1' });
+    }
+    const change = jj.workingCopy.getCurrentChangeId();
+    const files = await recorded();
+    await open();
+    await widen();
+    expect(onDisk()).toEqual(files);
+    await jj.status();
+    expect(await recorded(change)).toEqual(files);
+    expect(await recorded(two)).toEqual({ README: 'r2', 'src/a': 'a2' });
+  });
+
+  it('is written again when it is gone, and removed when the change has none', async () => {
+    await jj.new();
+    await jj.remove({ path: 'README' });
+    const three = await describeAs('three', {});
+    await jj.edit({ changeId: two });
+    await jj.sparse.set(SRC);
+    fs.unlinkSync(at('README'));
+    await jj.sparse.reset();
+    expect(onDisk()).toEqual({ README: 'r2', 'src/a': 'a2' });
+
+    await jj.sparse.set(SRC);
+    await jj.edit({ changeId: three });
+    expect(onDisk()).toEqual({ README: 'r2', 'src/a': 'a2' });
+    await jj.sparse.reset();
+    expect(onDisk()).toEqual({ 'src/a': 'a2' });
+    await jj.status();
+    expect(await recorded(three)).toEqual({ 'src/a': 'a2' });
+  });
+
+  it('is left alone and reported when it was changed on disk meanwhile', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await jj.sparse.set(SRC);
+    fs.writeFileSync(at('README'), 'mine');
+    expect(await jj.sparse.reset()).toEqual({ patterns: [], notRestored: ['README'] });
+    expect(warn.mock.calls.join()).toContain('README');
+    expect(onDisk().README).toBe('mine');
+    // It is an edit now, that can be taken back.
+    expect((await jj.status()).modified).toEqual(['README']);
+    await jj.snapshot();
+    expect(await recorded()).toEqual({ README: 'mine', 'src/a': 'a2' });
+    expect(await recorded(one)).toEqual({ README: 'r1', 'src/a': 'a1' });
+  });
+
+  it('works with undo(), redo() and operations.restore()', async () => {
+    await jj.sparse.set(SRC);
+    const [{ id: narrow }] = (await jj.operations.list()).filter((op) =>
+      op.description.startsWith('sparse set')
+    );
+    await jj.edit({ changeId: one });
+    await jj.sparse.reset();
+    expect(onDisk()).toEqual({ README: 'r1', 'src/a': 'a1' });
+    await jj.undo();
+    expect(await jj.sparse.list()).toEqual(SRC.patterns);
+    await jj.status();
+    expect(await recorded(one)).toEqual({ README: 'r1', 'src/a': 'a1' });
+    await jj.operations.restore({ operation: narrow });
+    expect(await jj.sparse.list()).toEqual(SRC.patterns);
+    await jj.sparse.reset();
+    expect(onDisk()).toEqual({ README: 'r2', 'src/a': 'a2' });
+    await jj.status();
+    expect(await recorded(one)).toEqual({ README: 'r1', 'src/a': 'a1' });
+    expect(await recorded(two)).toEqual({ README: 'r2', 'src/a': 'a2' });
+  });
+
+  it('content that no command has recorded yet is recorded before set()', async () => {
+    await jj.write({ path: 'README', data: 'not recorded' });
+    fs.writeFileSync(at('NEW'), 'new');
+    await jj.sparse.set(SRC);
+    expect(await recorded()).toEqual({ README: 'not recorded', NEW: 'new', 'src/a': 'a2' });
+  });
+});
+
+describe('commands that would change a file outside', () => {
+  it.each([
+    ['write()', () => jj.write({ path: 'README', data: 'x' })],
+    ['remove()', () => jj.remove({ path: 'README' })],
+    ['moveFile() from', () => jj.moveFile({ from: 'README', to: 'src/b' })],
+    ['moveFile() to', () => jj.moveFile({ from: 'src/a', to: 'b' })],
+    ['restore()', () => jj.restore({ from: one, paths: ['README'] })],
+    ['merge()', () => jj.merge({ source: one })],
+  ])('%s throws and changes nothing', async (name, run) => {
+    if (name === 'merge()') {
+      await jj.new({ parents: [one] });
+      one = await describeAs('side', { README: 'side' });
+      await jj.edit({ changeId: two });
+    }
+    await jj.sparse.set(SRC);
+    const before = [onDisk(), await recorded()];
+    await expect(run()).rejects.toMatchObject(outside);
+    expect([onDisk(), await recorded()]).toEqual(before);
+  });
+
+  it('merge() and restore() of files inside work', async () => {
+    await jj.new({ parents: [one] });
+    const side = await describeAs('side', { 'src/b': 'b' });
+    await jj.edit({ changeId: two });
+    await jj.sparse.set(SRC);
+    await jj.merge({ source: side });
+    await jj.status();
+    expect(await recorded()).toEqual({ README: 'r2', 'src/a': 'a2', 'src/b': 'b' });
+    await jj.restore({ from: one });
+    await jj.snapshot();
+    expect(await recorded()).toEqual({ README: 'r2', 'src/a': 'a1', 'src/b': 'b' });
+  });
+});

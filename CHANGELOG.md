@@ -68,6 +68,15 @@
   the operation before. `restore()` records one operation and not one per file
   ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
 
+- `sparse.set()`, `add()`, `remove()`, `reset()` and `clear()` record the working
+  copy first, and then write the files of the change that are inside the patterns
+  again. A file that was changed on disk meanwhile is left alone and returned in
+  `notRestored`. Files that get outside the patterns stay on disk; nothing reads,
+  writes or deletes them there. `write()`, `remove()`, `moveFile()`, `merge()`,
+  `restore({ paths })` and conflict resolution throw `FILE_NOT_IN_SPARSE` before they
+  change anything when they would change such a file
+  ([#78](https://github.com/johnhenry/isomorphic-jj/issues/78)).
+
 ### Added
 
 - `merge({ source })` accepts a bookmark name or a revset for one change, not only
@@ -114,6 +123,11 @@
   `mismatched`; `describe({ changeId })` of the oldest one makes it and the later
   ones again. That does not remove anything from a remote
   ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- Data loss: with sparse patterns set, the next snapshot took every file outside them
+  for deleted, and `edit()` and `undo()` wrote files outside the patterns. After
+  `sparse.reset()`, old content on disk could become the content of a change. A
+  change now keeps its files outside the patterns
+  ([#78](https://github.com/johnhenry/isomorphic-jj/issues/78)).
 - Types: Node's `fs` is accepted as the `fs` option
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
 - `simplifyParents()` removed every parent of a change with more than one. It
