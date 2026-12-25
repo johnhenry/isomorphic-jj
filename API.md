@@ -1712,8 +1712,9 @@ Create `.jj`, and `.git` when there is none.
 In a Git repository that has commits, the working copy becomes a new change on top of
 the commit that is checked out. No branch moves, and the Git index and your files stay
 as they are; only `.jj/` is added to `.gitignore`. The next command that records the
-change, such as `describe()`, makes a commit and moves the current branch to it, as
-`git commit` does. With a detached `HEAD`, only `HEAD` moves.
+change, such as `describe()`, makes a commit on top of it and moves the current branch
+there. Later ones make that commit again, as `git commit --amend` does, and `new()` adds
+one. With a detached `HEAD`, only `HEAD` moves.
 
 Throws, and changes nothing:
 - `ALREADY_INITIALIZED` when there is a `.jj` repository, also one made by `jj`. Open
@@ -1793,6 +1794,17 @@ await jj.git.import();
 // Export JJ bookmarks to Git
 await jj.git.export();
 ```
+
+**Commits made with Git**: after `git commit`, `git commit --amend`, `git merge`, `git rebase`, `git pull`, or a switch to a branch with commits of its own, `HEAD` is at a commit that isomorphic-jj does not know. Its next commit would take that one off the branch, so `describe()`, `commit()`, `new()` and the other methods that make commits throw `GIT_HEAD_MOVED` and change nothing. `status()` and `diff()` work, but do not record files then. Go on from the commit like this:
+
+```javascript
+await jj.git.import();
+const commitId = '…'; // error.context.commitId, or `git rev-parse HEAD`
+const change = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === commitId);
+await jj.new({ parents: [change.changeId] });
+```
+
+What you changed since the last `describe()` is in the change that was checked out before, also when the Git commit has it too. A switch to an older branch, a new branch and `git reset` to an earlier commit need none of this.
 
 A Git commit is made from the files recorded in its change, with `.gitignore` applied to files that Git does not track yet. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`.
 

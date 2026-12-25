@@ -42,6 +42,8 @@ const BOOKMARKS_PATH = 'repo/store/bookmarks.json';
 const WORKSPACES_PATH = 'repo/store/workspaces.json';
 const WORKING_COPY_PATH = 'working_copy/default/state.json';
 const TAGS_PATH = 'store/tags.json';
+/** The commit that this library put HEAD on last. */
+const GIT_HEAD_PATH = 'repo/git_head.json';
 // Not a file under .jj/: the remotes in Git's own configuration.
 const REMOTES_KEY = 'git/remotes';
 
@@ -1314,6 +1316,8 @@ export async function createJJ(options) {
     if (result && (result.added.length || result.modified.length || result.deleted.length)) {
       try {
         await graph.load();
+        // Recording makes a commit. The next operation says so, or records it.
+        if (await findForeignHead()) return result;
         const wcId = workingCopy.getCurrentChangeId();
         const change = await graph.getChange(wcId);
         if (change) {
@@ -1626,6 +1630,65 @@ export async function createJJ(options) {
   };
 
   /**
+   * Whether HEAD is at a commit that Git made since, and that a new commit of the working
+   * copy would leave behind: moving the branch there would take it off the branch.
+   *
+   * @param {Set<string>} [before] - Commits that were in the graph until now
+   * @returns {Promise<string|null>} The commit
+   */
+  const findForeignHead = async (before) => {
+    if (!gitBackend?.descendsFrom) return null;
+    const head = await gitBackend.readRef('HEAD');
+    if (!head) return null;
+    // Not through `storage`, which remembers what it read: another process may have
+    // moved HEAD. Without a file, no version that writes it has moved HEAD yet.
+    const mark = await fs.promises
+      .readFile(`${dir}/.jj/${GIT_HEAD_PATH}`, 'utf8')
+      .then((/** @type {any} */ text) => JSON.parse(String(text)))
+      .catch(() => null);
+    if (!mark || mark.commit === head || before?.has(head)) return null;
+    if ([...baseGraph.nodes.values()].some((change) => change.commitId === head)) return null;
+
+    const change = baseGraph.nodes.get(workingCopy.state?.changeId);
+    if (!change) return null;
+    for (const parent of commitParents(change)) {
+      if (parent === head || (await gitBackend.descendsFrom(parent, head))) return null;
+    }
+    // One that a change had earlier, for example `git reset` to it.
+    const isEarlier = (await oplog.list()).some((/** @type {any} */ operation) =>
+      Object.values(operation.changeSnapshot || {}).some((earlier) => earlier?.commitId === head)
+    );
+    return isEarlier ? null : head;
+  };
+
+  /**
+   * Call before an operation writes anything that makes a commit of the working copy.
+   *
+   * @returns {Promise<void>}
+   */
+  const assertNoForeignHead = async () => {
+    try {
+      await graph.load();
+      await workingCopy.load();
+    } catch {
+      return; // The operation itself says what is wrong.
+    }
+    const head = await findForeignHead();
+    if (!head) return;
+    throw new JJError(
+      'GIT_HEAD_MOVED',
+      `Git moved HEAD to commit ${head.slice(0, 7)}, which isomorphic-jj does not know. The ` +
+        'next commit would take it off the branch, so nothing was changed',
+      {
+        commitId: head,
+        suggestion:
+          'First call git.import(), then new({ parents: [changeId] }) with the change that has ' +
+          `commitId ${head}`,
+      }
+    );
+  };
+
+  /**
    * Bring the Git side in line at the end of an operation. A commit names its
    * parents, so the descendants of a change with a new commit need one too; their
    * content stays the same. Then the current branch follows: to the commit of the
@@ -1687,11 +1750,20 @@ export async function createJJ(options) {
     const checkedOut = workingCopy.state?.changeId;
     const head = await gitBackend.readRef('HEAD');
     const target = recommitted.has(checkedOut) ? checkedOut : replaced.get(head);
+    const before = new Set(replaced.keys());
     recommitted.clear();
     replaced.clear();
     restored.clear();
     const commitId = baseGraph.nodes.get(target)?.commitId;
-    if (isCommitId(commitId)) await gitBackend.moveHead(commitId);
+    if (!isCommitId(commitId) || commitId === head) return;
+    // The operation has been carried out by now, so leave the branch and go on.
+    const foreign = await findForeignHead(before);
+    if (foreign) {
+      console.warn(`The Git branch stays at ${foreign}, a commit that isomorphic-jj did not make`);
+      return;
+    }
+    await gitBackend.moveHead(commitId);
+    await storage.write(GIT_HEAD_PATH, { commit: commitId });
   };
 
   /**
@@ -6570,6 +6642,7 @@ export async function createJJ(options) {
           await graph.addChange(rootChange);
           await workingCopy.init(rootChangeId);
         }
+        await storage.write(GIT_HEAD_PATH, { commit: headCommitId || null });
 
         // Record init operation
         await oplog.recordOperation({
@@ -6798,6 +6871,15 @@ export async function createJJ(options) {
         // Get all Git refs
         const refs = await gitBackend.listRefs('refs/heads');
         const importedBookmarks = [];
+        // A detached HEAD can be at a commit that no branch has.
+        const head = gitBackend.readCommitFiles && (await gitBackend.readRef('HEAD'));
+        if (
+          head &&
+          !refs.some((/** @type {any} */ ref) => ref.oid === head) &&
+          !(await graph.findChangeByCommitId(head))
+        ) {
+          await graph.addChange(await readGitCommit(head));
+        }
 
         for (const ref of refs) {
           const bookmarkName = ref.name.replace('refs/heads/', '');
@@ -7352,6 +7434,7 @@ export async function createJJ(options) {
        * @param {Record<string, any>} args - Resolution arguments
        */
       async resolve(args) {
+        await assertNoForeignHead();
         if (!args || !args.conflictId) {
           throw new JJError('INVALID_ARGUMENT', 'Missing conflictId');
         }
@@ -10257,6 +10340,32 @@ export async function createJJ(options) {
 
   // Set jj instance on merge drivers for event emission
   mergeDrivers.jj = jj;
+
+  // The methods that make a commit of the working copy, for themselves or for a change
+  // above it. commit(), amend() and rebase() call one of them.
+  for (const name of [
+    'absorb',
+    'abandon',
+    'converge',
+    'describe',
+    'metaedit',
+    'moveChange',
+    'new',
+    'parallelize',
+    'sign',
+    'simplifyParents',
+    'snapshot',
+    'split',
+    'squash',
+    'unabandon',
+    'unsign',
+  ]) {
+    const method = jj[name];
+    jj[name] = async function (/** @type {any[]} */ ...args) {
+      await assertNoForeignHead();
+      return method.apply(this, args);
+    };
+  }
 
   return jj;
 }

@@ -1377,6 +1377,7 @@ export interface JJ extends EventTarget {
     init(opts?: InitOptions): Promise<void>;
     fetch(args?: RemoteFetchArgs): Promise<void>;
     push(args?: RemotePushArgs): Promise<{ mismatched?: CommitMismatch[]; [key: string]: any }>;
+    /** Also needed to go on after `GIT_HEAD_MOVED`: a commit was made with Git. */
     import(): Promise<{ imported: string[] }>;
     export(
       args?: GitExportArgs

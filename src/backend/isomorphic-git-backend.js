@@ -443,6 +443,16 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * @param {string} commitId
+   * @param {string} ancestor
+   * @returns {Promise<boolean>} False also when the history is not there to tell
+   */
+  async descendsFrom(commitId, ancestor) {
+    const { fs, dir } = this;
+    return git.isDescendent({ fs, dir, oid: commitId, ancestor, depth: -1 }).catch(() => false);
+  }
+
+  /**
    * Point the current branch, or a detached HEAD, at a commit, and make the
    * index follow: entries of files that differ between the two commits are set
    * to the new one. Any other entry stays, whatever the user has staged there.

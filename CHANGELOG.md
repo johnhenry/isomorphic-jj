@@ -94,6 +94,14 @@
 
 ### Fixed
 
+- A commit that Git made is not taken off its branch any more. After `git commit`,
+  `--amend`, `merge`, `rebase` or `pull`, the next `describe()` moved the branch to a
+  commit without it, also when it was someone else's. All methods that make commits
+  throw `GIT_HEAD_MOVED` then, before they change anything. Call `git.import()`, and
+  then `new({ parents: [changeId] })` with the change that has the commit in the error.
+  An existing repository is protected from its first new commit on. `git.import()` also
+  imports the commit of a detached `HEAD`
+  ([#103](https://github.com/johnhenry/isomorphic-jj/issues/103)).
 - Data loss: `git.init()` and `init()` in a Git repository with commits moved the
   checked-out branch to a new root commit, so the commits before were on no branch.
   The working copy is now a change on top of the checked-out commit, and no branch
