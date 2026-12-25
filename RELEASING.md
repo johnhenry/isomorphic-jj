@@ -5,28 +5,29 @@ version: the scoped `@johnhenry/isomorphic-jj` (the canonical name) and the unsc
 `isomorphic-jj` (kept alive as a first-class mirror, not a deprecated legacy pointer).
 One release process drives both.
 
-1. Bump `version` in `package.json` and add an entry to `CHANGELOG.md`.
-2. Commit the changes on `main` (e.g. `git commit -am "release: v0.2.0"`).
-3. Tag the release: `git tag v0.2.0`.
-4. Push the tag: `git push --tags`.
+1. In a pull request, bump `version` in `package.json` and `package-lock.json`, and add an
+   entry to `CHANGELOG.md`.
+2. Merge it into `main`. That releases both packages. Do not push a tag or run
+   `gh release create`: no workflow listens for either.
 
-Pushing a `v*.*.*` tag triggers both workflows in parallel:
+Both workflows run on every push to `main`, and can be started by hand with
+`workflow_dispatch`:
 
-- [`.github/workflows/publish.yml`](.github/workflows/publish.yml) checks that the tag
-  matches `package.json`, runs lint/format/typecheck/tests/build, and publishes to npm as
-  `@johnhenry/isomorphic-jj` with `--provenance`. If the `npm-publish` GitHub Environment
-  has required reviewers configured, the run pauses for approval before publishing.
+- [`.github/workflows/publish.yml`](.github/workflows/publish.yml) runs
+  lint/format/typecheck/tests/build and publishes `@johnhenry/isomorphic-jj` with
+  `--provenance`. It then creates the `v<version>` tag and the GitHub Release.
 - [`.github/workflows/publish-unscoped.yml`](.github/workflows/publish-unscoped.yml) runs
-  the identical gates (lint/format/typecheck/tests/build) in its own job, then sets only
-  `name` in a throwaway `package.json` (version is whatever the tag already checked out)
-  and publishes the same build as `isomorphic-jj` with `--provenance --access public`.
+  the same checks in its own job, sets only `name` in its copy of `package.json`, and
+  publishes the same build as `isomorphic-jj` with `--provenance --access public`. It
+  creates no tag or Release. It runs in the `npm-publish` GitHub Environment, so it waits
+  for approval if that environment has required reviewers.
 
-Not a matrix: the two publishes share one identical build/test and differ only in the
-package name at the very end, so running them as two full matrix legs would just pay for
-that build/test twice. Each has its own `npm view` idempotency guard, so if one succeeds
-and the other fails, re-running is safe — it only publishes the one that's still missing.
-Both need `secrets.NPM_TOKEN` to cover both package names (see the `isomorphic-jj` entry
-in `~/Projects/@johnhenry/ecosystem/npm-tokens/tokens.json`).
+Both first check that the version is not lower than the one either package has on npm.
+Each skips a version that is already published. So if one succeeds and the other fails,
+re-running is safe: it only publishes the one that is still missing.
+
+`publish-unscoped.yml` needs `secrets.NPM_TOKEN` to cover `isomorphic-jj`. `publish.yml` uses
+the token if there is one, and npm trusted publishing otherwise.
 
 ## Verifying a publish
 
