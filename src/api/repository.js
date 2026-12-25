@@ -3308,7 +3308,27 @@ export async function createJJ(options) {
         });
       }
 
+      const describeEdited = (/** @type {any} */ edited) => ({
+        changeId: edited.changeId,
+        description: edited.description,
+        parents: edited.parents,
+        fileCount: Object.keys(edited.fileSnapshot || {}).length,
+        timestamp: edited.timestamp,
+      });
+
       const previousChangeId = workingCopy.getCurrentChangeId();
+
+      // Already checked out: record what is on disk, as `jj edit @` does. Writing
+      // the recorded files back would delete what no command has recorded yet.
+      if (previousChangeId === args.changeId) {
+        const files = await snapshotFilesystem();
+        const recorded = change.fileSnapshot || {};
+        const names = Object.keys({ ...recorded, ...files });
+        if (names.some((name) => entryOf(files, name) !== entryOf(recorded, name))) {
+          await this.snapshot();
+        }
+        return describeEdited(await graph.getChange(args.changeId));
+      }
 
       /** @type {Record<string, any>} */
       const changeSnapshot = {};
@@ -3326,38 +3346,36 @@ export async function createJJ(options) {
       // every new file write() had created in this change: write() tracks a
       // file without recording it in the change, so it is only committed
       // here, by the next command.
-      if (previousChangeId !== args.changeId) {
-        const previousChange = await graph.getChange(previousChangeId);
-        if (previousChange) {
-          const currentSnapshot = { ...fileSnapshotBeforeSwitch };
-          if (currentSnapshot && Object.keys(currentSnapshot).length > 0) {
-            changeSnapshot[previousChangeId] = structuredClone(previousChange);
-            recordFiles(previousChange, currentSnapshot);
-            await graph.updateChange(previousChange);
+      const previousChange = await graph.getChange(previousChangeId);
+      if (previousChange) {
+        const currentSnapshot = { ...fileSnapshotBeforeSwitch };
+        if (currentSnapshot && Object.keys(currentSnapshot).length > 0) {
+          changeSnapshot[previousChangeId] = structuredClone(previousChange);
+          recordFiles(previousChange, currentSnapshot);
+          await graph.updateChange(previousChange);
 
-            // Issue #45: this is the OTHER place a checked-out change's
-            // content gets committed to the graph — not through snapshot()/
-            // autoSnapshotWorkingCopy() at all, but here, inline, when
-            // edit() leaves a change it was checked out on. If that change
-            // isn't a leaf (we'd edit()'d into an ancestor), its descendants
-            // still have the OLD content and need the same rebase-on-edit
-            // treatment applied at the other two commit sites.
-            //
-            // Issue #48 (R1): pass `changeSnapshot` itself as the 4th arg
-            // so every rebased descendant's pre-rebase state lands in the
-            // SAME object this method already records into the op below —
-            // previously only `previousChangeId`'s own before-state was
-            // captured, so undo()/operations.restore() had no way to
-            // reverse the descendant rebase itself.
-            const descendants = await this._findDescendants(previousChangeId, null);
-            if (descendants.length > 0) {
-              await this._rebuildDescendants(
-                previousChangeId,
-                null,
-                changeSnapshot[previousChangeId].fileSnapshot,
-                changeSnapshot
-              );
-            }
+          // Issue #45: this is the OTHER place a checked-out change's
+          // content gets committed to the graph — not through snapshot()/
+          // autoSnapshotWorkingCopy() at all, but here, inline, when
+          // edit() leaves a change it was checked out on. If that change
+          // isn't a leaf (we'd edit()'d into an ancestor), its descendants
+          // still have the OLD content and need the same rebase-on-edit
+          // treatment applied at the other two commit sites.
+          //
+          // Issue #48 (R1): pass `changeSnapshot` itself as the 4th arg
+          // so every rebased descendant's pre-rebase state lands in the
+          // SAME object this method already records into the op below —
+          // previously only `previousChangeId`'s own before-state was
+          // captured, so undo()/operations.restore() had no way to
+          // reverse the descendant rebase itself.
+          const descendants = await this._findDescendants(previousChangeId, null);
+          if (descendants.length > 0) {
+            await this._rebuildDescendants(
+              previousChangeId,
+              null,
+              changeSnapshot[previousChangeId].fileSnapshot,
+              changeSnapshot
+            );
           }
         }
       }
@@ -3437,15 +3455,7 @@ export async function createJJ(options) {
         { cancelable: false }
       );
 
-      // Return information about the edited change
-      return {
-        changeId: change.changeId,
-        description: change.description,
-        parents: change.parents,
-        fileCount: change.fileSnapshot ? Object.keys(change.fileSnapshot).length : 0,
-        timestamp: change.timestamp,
-        ...reportKept(kept),
-      };
+      return { ...describeEdited(change), ...reportKept(kept) };
     },
 
     /**
