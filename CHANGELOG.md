@@ -77,6 +77,10 @@
 - `git.clone()` throws `CLONE_FAILED`, lists the `files`, and removes the clone when
   the repository has an entry named `.jj` at any depth, or another name that is
   reserved. `jj` refuses it as well.
+- The peer dependency `isomorphic-git` has to be 1.45.3 or later. Earlier versions
+  write to files outside a repository when they check out certain commits
+  (GHSA-9qw7-j9xw-fv9c, GHSA-cw2g-2vwq-88w6, GHSA-6fxm-h49m-4fg3,
+  GHSA-pvh8-4vwp-j58p, and a link whose name differs only in case, fixed in 1.45.3).
 - `moveFile()`, `remove()`, `conflicts.resolveAll()` and
   `conflicts.markResolved()` record an operation, so `undo()` reverts them and not
   the operation before. `restore()` records one operation and not one per file
