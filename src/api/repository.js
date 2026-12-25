@@ -187,6 +187,12 @@ export async function createJJ(options) {
     return { changeSnapshot, createdChanges, stateBefore };
   };
 
+  /** Set while undo(), redo() or operations.restore() runs. */
+  let isReversal = false;
+
+  /** Set while a method runs before which the branch had no commit to protect. */
+  let mayLeaveGitCommit = false;
+
   /** Set while the steps of an operation run that is recorded already. */
   let isPartOfOperation = false;
 
@@ -1018,6 +1024,7 @@ export async function createJJ(options) {
    * @returns {Promise<void>}
    */
   const putChanges = async (records) => {
+    isReversal = true;
     if (Object.keys(records).length === 0) return;
     await graph.load();
     for (const [key, record] of Object.entries(records)) {
@@ -1632,7 +1639,50 @@ export async function createJJ(options) {
   };
 
   /**
-   * Whether HEAD is at a commit that Git made since, and that a new commit of the working
+   * The commit that HEAD was moved to here last, and the newest one that Git made below it.
+   * Not through `storage`, which remembers what it read: another process may have moved
+   * HEAD. Without a file, no version that writes it has moved HEAD yet.
+   *
+   * @returns {Promise<{ commit: string|null, gitCommit?: string }|null>}
+   */
+  const readHeadMark = () =>
+    fs.promises
+      .readFile(`${dir}/.jj/${GIT_HEAD_PATH}`, 'utf8')
+      .then((/** @type {any} */ text) => JSON.parse(String(text)))
+      .catch(() => null);
+
+  /** @param {any} change @returns {boolean} Whether it still has the commit it was imported with */
+  const isImported = (change) => change?.commitId && change.importedCommit === change.commitId;
+
+  /**
+   * @param {any} change
+   * @param {string} commitId
+   * @returns {Promise<boolean>} Whether a new commit of the change keeps that one
+   */
+  const isOnTopOf = async (change, commitId) => {
+    if (change.commitId === commitId) return true;
+    for (const parent of commitParents(change)) {
+      if (parent === commitId || (await gitBackend.descendsFrom(parent, commitId))) return true;
+    }
+    return false;
+  };
+
+  /**
+   * Whether a change had the commit earlier, for example after `git reset` to it. Then
+   * git.import() can have imported it again.
+   *
+   * @param {string} commitId
+   * @returns {Promise<boolean>}
+   */
+  const wasMadeHere = async (commitId) =>
+    (await oplog.list()).some((/** @type {any} */ operation) =>
+      Object.values(operation.changeSnapshot || {}).some(
+        (earlier) => earlier?.commitId === commitId && !isImported(earlier)
+      )
+    );
+
+  /**
+   * The commit on the branch of HEAD that Git made, and that a new commit of the working
    * copy would leave behind: moving the branch there would take it off the branch.
    *
    * @param {Set<string>} [before] - Commits that were in the graph until now
@@ -1641,34 +1691,31 @@ export async function createJJ(options) {
   const findForeignHead = async (before) => {
     if (!gitBackend?.descendsFrom) return null;
     const head = await gitBackend.readRef('HEAD');
-    if (!head) return null;
-    // Not through `storage`, which remembers what it read: another process may have
-    // moved HEAD. Without a file, no version that writes it has moved HEAD yet.
-    const mark = await fs.promises
-      .readFile(`${dir}/.jj/${GIT_HEAD_PATH}`, 'utf8')
-      .then((/** @type {any} */ text) => JSON.parse(String(text)))
-      .catch(() => null);
-    if (!mark || mark.commit === head || before?.has(head)) return null;
-    if ([...baseGraph.nodes.values()].some((change) => change.commitId === head)) return null;
+    const mark = head && (await readHeadMark());
+    if (!mark) return null;
+    const changes = [...baseGraph.nodes.values()];
+    let found = head;
+    if (mark.commit === head) {
+      // Gone when its change was edited since.
+      if (!changes.some((change) => change.commitId === mark.gitCommit)) return null;
+      found = mark.gitCommit;
+    } else {
+      if (before?.has(head)) return null;
+      const known = changes.filter((change) => change.commitId === head);
+      if (known.some((change) => !isImported(change))) return null;
+    }
 
     const change = baseGraph.nodes.get(workingCopy.state?.changeId);
-    if (!change) return null;
-    for (const parent of commitParents(change)) {
-      if (parent === head || (await gitBackend.descendsFrom(parent, head))) return null;
-    }
-    // One that a change had earlier, for example `git reset` to it.
-    const isEarlier = (await oplog.list()).some((/** @type {any} */ operation) =>
-      Object.values(operation.changeSnapshot || {}).some((earlier) => earlier?.commitId === head)
-    );
-    return isEarlier ? null : head;
+    if (!change || (await isOnTopOf(change, found))) return null;
+    if (found !== head) return found;
+    return (await wasMadeHere(head)) ? null : head;
   };
 
   /**
-   * Call before an operation writes anything that makes a commit of the working copy.
-   *
+   * @param {string[]} [onto] - Changes that the operation puts the working copy on
    * @returns {Promise<void>}
    */
-  const assertNoForeignHead = async () => {
+  const assertNoForeignHead = async (onto = []) => {
     await gitBackend?.checkSparseCheckout?.();
     try {
       await graph.load();
@@ -1676,18 +1723,21 @@ export async function createJJ(options) {
     } catch {
       return; // The operation itself says what is wrong.
     }
-    const head = await findForeignHead();
-    if (!head) return;
+    const commitId = await findForeignHead();
+    if (!commitId) return;
+    for (const id of onto) {
+      const parent = baseGraph.nodes.get(id);
+      if (parent && (await isOnTopOf(parent, commitId))) return;
+    }
+    const steps =
+      'First call git.import(), then new({ parents: [changeId] }) with the change that has ' +
+      `commitId ${commitId}`;
     throw new JJError(
       'GIT_HEAD_MOVED',
-      `Git moved HEAD to commit ${head.slice(0, 7)}, which isomorphic-jj does not know. The ` +
-        'next commit would take it off the branch, so nothing was changed',
-      {
-        commitId: head,
-        suggestion:
-          'First call git.import(), then new({ parents: [changeId] }) with the change that has ' +
-          `commitId ${head}`,
-      }
+      `Commit ${commitId.slice(0, 7)}, which Git made, belongs to the Git branch, and the ` +
+        'working copy is not on top of it. The next commit would take it off the branch, so ' +
+        `nothing was changed. ${steps}`,
+      { commitId, suggestion: steps }
     );
   };
 
@@ -1753,6 +1803,25 @@ export async function createJJ(options) {
     const checkedOut = workingCopy.state?.changeId;
     const head = await gitBackend.readRef('HEAD');
     const target = recommitted.has(checkedOut) ? checkedOut : replaced.get(head);
+    let mark = await readHeadMark();
+    // edit(), new() or rebase() to somewhere else: that is where the branch has to go.
+    const previous = (await oplog.list()).at(-1)?.view?.workingCopy;
+    const isMove = mayLeaveGitCommit || (previous && previous !== checkedOut);
+    if (!isReversal && isMove && mark?.gitCommit && mark.commit === head) {
+      const { gitCommit } = mark;
+      const change = baseGraph.nodes.get(checkedOut);
+      const isThere = [...baseGraph.nodes.values()].some((node) => node.commitId === gitCommit);
+      if (change && isThere && !(await isOnTopOf(change, gitCommit))) {
+        const short = gitCommit.slice(0, 7);
+        console.warn(
+          `The working copy is not on top of commit ${short} any more, which Git made. The Git ` +
+            `branch goes where the working copy is. To keep a branch there: git branch <name> ${short}`
+        );
+        mark = { commit: head };
+        await storage.write(GIT_HEAD_PATH, mark);
+      }
+    }
+    isReversal = false;
     const before = new Set(replaced.keys());
     recommitted.clear();
     replaced.clear();
@@ -1766,7 +1835,12 @@ export async function createJJ(options) {
       return;
     }
     await gitBackend.moveHead(commitId);
-    await storage.write(GIT_HEAD_PATH, { commit: commitId });
+    let gitCommit = mark?.commit === head ? mark?.gitCommit : undefined;
+    const isFromGit = [...baseGraph.nodes.values()].some(
+      (change) => change.commitId === head && isImported(change)
+    );
+    if (mark?.commit !== head && isFromGit && !(await wasMadeHere(head))) gitCommit = head;
+    await storage.write(GIT_HEAD_PATH, { commit: commitId, ...(gitCommit && { gitCommit }) });
   };
 
   /**
@@ -1831,6 +1905,9 @@ export async function createJJ(options) {
       },
 
       async updateChange(/** @type {any} */ change) {
+        // It says that the commit has the files of the change. That is known again when
+        // the commit is made, which a kill can prevent, and which needs the Git backend.
+        delete change.gitTree;
         await baseGraph.updateChange(change);
         if (hooks.onUpdateChange) {
           await hooks.onUpdateChange(change);
@@ -6869,6 +6946,8 @@ export async function createJJ(options) {
         }
 
         await graph.load();
+        await workingCopy.load();
+        await userConfig.load();
         await bookmarks.load();
 
         // Get all Git refs
@@ -6924,6 +7003,16 @@ export async function createJJ(options) {
         await bookmarks.save();
         // Note: graph.save() not needed - addChange() saves automatically
 
+        // The commit that GIT_HEAD_MOVED names has to be in log(), also when abandon() or
+        // operations.restore() took its change away.
+        const missing = await findForeignHead();
+        const found = missing && (await graph.findChangeByCommitId(missing));
+        if (found?.abandoned) {
+          found.abandoned = false;
+          await graph.updateChange(found);
+        }
+        const hidden = (await oplog.list()).at(-1)?.view?.hiddenChanges || [];
+
         // Record operation
         await oplog.recordOperation({
           timestamp: new Date().toISOString(),
@@ -6935,6 +7024,9 @@ export async function createJJ(options) {
             remoteBookmarks: {},
             heads: [],
             workingCopy: workingCopy.getCurrentChangeId(),
+            ...(found && {
+              hiddenChanges: hidden.filter((/** @type {string} */ id) => id !== found.changeId),
+            }),
           },
         });
 
@@ -10366,9 +10458,18 @@ export async function createJJ(options) {
   ]) {
     const method = jj[name];
     jj[name] = async function (/** @type {any[]} */ ...args) {
+      // The way out of that state.
+      const { parents, from, insertAfter, newParent, to, destination } = args[0] || {};
+      const onto = { new: [parents, from, insertAfter], moveChange: [newParent, to, destination] };
       if (name === 'edit') await gitBackend?.checkSparseCheckout?.();
-      else await assertNoForeignHead();
-      return method.apply(this, args);
+      else await assertNoForeignHead(onto[/** @type {'new'|'moveChange'} */ (name)]?.flat());
+      const outer = mayLeaveGitCommit;
+      mayLeaveGitCommit = name !== 'edit' || outer;
+      try {
+        return await method.apply(this, args);
+      } finally {
+        mayLeaveGitCommit = outer;
+      }
     };
   }
 
