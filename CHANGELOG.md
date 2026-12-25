@@ -4,12 +4,39 @@
 
 ### Changed
 
+- A method that did not understand how a change was named acted on the working
+  copy instead: `abandon('<change id>')` and `abandon({ id })` abandoned `@`. These
+  now throw a `TypeError` with the code `INVALID_ARGUMENT`, before anything changes
+  ([#72](https://github.com/johnhenry/isomorphic-jj/issues/72)):
+  - an argument that is not an options object, for every method that takes a
+    change, except where a string is accepted (see Added): `describe`, `amend`,
+    `commit`, `metaedit`, `new`, `squash`, `rebase`, `moveChange`, `split`,
+    `restore`, `absorb`, `diff`, `next`, `prev`, `parallelize`, `workspace.add`,
+    `bookmark.*` and `tag.*`;
+  - an unknown key when the change is not named by a known one: `abandon`,
+    `describe`, `amend`, `metaedit`, `squash`, `new`, `restore`, `sign`, `unsign`,
+    `duplicate`, `bookmark.create`, `bookmark.advance`, `tag.create`, `tag.set`,
+    `workspace.add`. For `commit`, `absorb`, `diff`, `next` and `prev`, which take
+    no such key, any unknown key;
+  - a key that names the change but is `undefined`, `null` or empty, such as
+    `abandon({ changeId: change.id })`: `abandon`, `describe`, `amend`, `metaedit`,
+    `squash`, `restore`, `sign`, `unsign`.
+- `restore()` throws `INVALID_ARGUMENT` when `to` names a change other than the
+  working copy. It always wrote to the working copy
+  ([#72](https://github.com/johnhenry/isomorphic-jj/issues/72)).
 - `merge()` throws `INVALID_ARGUMENT` when `dest` names a change other than the
   working copy. It always merged into the working copy and ignored `dest`
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
 
 ### Added
 
+- `abandon()`, `unabandon()`, `edit()`, `show()`, `sign()`, `unsign()`,
+  `duplicate()`, `revert()`, `backout()` and `simplifyParents()` accept a change ID
+  as a string ([#72](https://github.com/johnhenry/isomorphic-jj/issues/72)).
+- `squash()` takes `from` and `to`, `describe()` takes `change`, `duplicate()` takes
+  `change` and `revision`, and `tag.create()` and `tag.set()` take the same names
+  for the change as `bookmark.set()`. They were ignored
+  ([#72](https://github.com/johnhenry/isomorphic-jj/issues/72)).
 - `merge({ source })` accepts a bookmark name or a revset for one change, not only
   a change ID ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
 

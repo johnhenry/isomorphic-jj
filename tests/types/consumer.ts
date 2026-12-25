@@ -26,6 +26,15 @@ export async function consumer(fs: any) {
 
   await jj.metaedit({ changeId: id, author: { name: 'B' } });
   await jj.abandon({ revision: id });
+  await jj.abandon(id);
+  await jj.abandon();
+  await jj.edit(id);
+  await jj.show(id);
+  await jj.sign(id);
+  await jj.unsign(id);
+  await jj.revert(id);
+  await jj.duplicate(id);
+  await jj.squash({ from: id, to: id });
   await jj.merge({ source: id, dryRun: true, drivers: getBuiltInDrivers() });
   jj.mergeDrivers.register({ '*.json': jsonDriver, 'package.json': packageJsonDriver });
   jj.mergeDrivers.register({ '*.yaml': yamlDriver, '*.md': { driver: markdownDriver } });

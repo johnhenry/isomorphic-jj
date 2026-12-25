@@ -128,25 +128,10 @@ describe('API Parameter Normalization Audit', () => {
       ).resolves.not.toThrow();
     });
 
-    it('absorb() should accept { change: ... } alias for destination', async () => {
-      // Create base change
+    it('absorb() rejects a destination: it picks the changes itself (#72)', async () => {
       await repo.write({ path: 'base.txt', data: 'base' });
-      await repo.describe({ message: 'Base' });
-
-      // Create child change that modifies same file
-      await repo.new();
-      await repo.write({ path: 'base.txt', data: 'modified' });
-      await repo.describe({ message: 'Modification' });
-
-      const changes = await repo.log();
-      const destination = changes[1].changeId; // Base change
-
-      // Should work with 'change' alias
-      await expect(
-        repo.absorb({
-          destination: destination,
-        })
-      ).resolves.not.toThrow();
+      const { changeId } = await repo.describe({ message: 'Base' });
+      await expect(repo.absorb({ destination: changeId })).rejects.toThrow(TypeError);
     });
   });
 

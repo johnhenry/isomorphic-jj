@@ -429,6 +429,8 @@ export interface DescribeArgs {
   changeId?: ChangeID;
   /** Older spelling of `changeId`. */
   revision?: ChangeID;
+  /** Alias for `changeId`. */
+  change?: ChangeID;
   author?: User;
   metadata?: Record<string, any>;
 }
@@ -473,6 +475,10 @@ export interface EditArgs {
  */
 export interface SquashArgs {
   source?: ChangeID;
+  /** Alias for `source`. */
+  from?: ChangeID;
+  /** Alias for `dest`. */
+  to?: ChangeID;
   dest?: ChangeID;
   into?: ChangeID;
 }
@@ -754,6 +760,10 @@ export interface PrevArgs {
  */
 export interface DuplicateArgs {
   changes?: ChangeID[];
+  /** One change, instead of `changes`. */
+  changeId?: ChangeID;
+  revision?: ChangeID;
+  change?: ChangeID;
   destination?: Revset;
 }
 
@@ -1158,7 +1168,7 @@ export interface JJ extends EventTarget {
   new (args?: NewArgs): Promise<Change>;
   amend(args?: AmendArgs): Promise<Change>;
   commit(args?: CommitArgs): Promise<Change>;
-  edit(args: EditArgs): Promise<void>;
+  edit(args: EditArgs | ChangeID): Promise<void>;
   status(): Promise<Status>;
   stats(): Promise<RepositoryStats>;
   /**
@@ -1173,8 +1183,9 @@ export interface JJ extends EventTarget {
   squash(args: SquashArgs): Promise<void>;
   split(args: SplitArgs): Promise<SplitResult>;
   rebase(args: RebaseArgs): Promise<Change>;
-  abandon(args: AbandonArgs): Promise<void>;
-  unabandon(args: UnabandonArgs): Promise<void>;
+  /** Abandon a change (default: the working-copy change). */
+  abandon(args?: AbandonArgs | ChangeID): Promise<void>;
+  unabandon(args: UnabandonArgs | ChangeID): Promise<void>;
   absorb(args?: AbsorbArgs): Promise<AbsorbResult>;
 
   /**
@@ -1194,13 +1205,16 @@ export interface JJ extends EventTarget {
    * Create a change that reverses another change (matches `jj revert`, v1.5).
    * Canonical replacement for the deprecated `backout()`.
    */
-  revert(args: {
+  revert(args:
+    | ChangeID
+    | {
     revision?: ChangeID;
     change?: ChangeID;
     changeId?: ChangeID;
     target?: ChangeID;
     message?: string;
-  }): Promise<{
+      }
+  ): Promise<{
     changeId: ChangeID;
     description: string;
     revertedFrom: ChangeID;
@@ -1209,13 +1223,16 @@ export interface JJ extends EventTarget {
   }>;
 
   /** @deprecated Use {@link JJ.revert}. Retained for backward compatibility. */
-  backout(args: {
+  backout(args:
+    | ChangeID
+    | {
     revision?: ChangeID;
     change?: ChangeID;
     changeId?: ChangeID;
     target?: ChangeID;
     message?: string;
-  }): Promise<{
+      }
+  ): Promise<{
     changeId: ChangeID;
     description: string;
     backedOut: ChangeID;
@@ -1223,20 +1240,26 @@ export interface JJ extends EventTarget {
   }>;
 
   /** Sign a change, recording signature metadata (matches `jj sign`, v1.5). */
-  sign(args?: {
+  sign(
+    args?:
+    | ChangeID
+    | {
     revision?: ChangeID;
     change?: ChangeID;
     changeId?: ChangeID;
     backend?: string;
     key?: string;
-  }): Promise<{
+      }
+  ): Promise<{
     changeId: ChangeID;
     signed: true;
     signature: { status: string; backend: string; key: string | null; timestamp: string };
   }>;
 
   /** Remove signature metadata from a change (matches `jj unsign`, v1.5). */
-  unsign(args?: { revision?: ChangeID; change?: ChangeID; changeId?: ChangeID }): Promise<{
+  unsign(
+    args?: ChangeID | { revision?: ChangeID; change?: ChangeID; changeId?: ChangeID }
+  ): Promise<{
     changeId: ChangeID;
     signed: false;
   }>;
@@ -1244,7 +1267,7 @@ export interface JJ extends EventTarget {
   // Queries
   log(opts?: LogOptions & { count?: false }): Promise<Change[]>;
   log(opts: LogOptions & { count: true }): Promise<number>;
-  show(args: ShowArgs): Promise<Change>;
+  show(args: ShowArgs | Revset): Promise<Change>;
   obslog(opts?: ObslogOptions): Promise<Operation[]>;
 
   // Operations
@@ -1469,7 +1492,7 @@ export interface JJ extends EventTarget {
   prev(args?: PrevArgs): Promise<{ from: ChangeID; to: ChangeID; offset: number }>;
 
   // Advanced change operations
-  duplicate(args?: DuplicateArgs): Promise<{
+  duplicate(args?: DuplicateArgs | ChangeID): Promise<{
     duplicated: Array<{ original: ChangeID; duplicate: ChangeID }>;
   }>;
   restore(args?: RestoreArgs): Promise<{
@@ -1511,11 +1534,15 @@ export interface JJ extends EventTarget {
     create(args: {
       name: string;
       changeId?: ChangeID;
+      target?: ChangeID;
+      change?: ChangeID;
+      revision?: ChangeID;
     }): Promise<{ name: string; changeId: ChangeID }>;
     /** Create or move a tag (matches `jj tag set`, v1.5). */
     set(args: {
       name: string;
       changeId?: ChangeID;
+      target?: ChangeID;
       change?: ChangeID;
       revision?: ChangeID;
     }): Promise<{ name: string; changeId: ChangeID; updated: boolean }>;
