@@ -24,11 +24,11 @@ import { WorkspaceManager } from '../core/workspace-manager.js';
 import { BackgroundOps } from '../core/background-ops.js';
 import { UserConfig } from '../core/user-config.js';
 import { IsomorphicGitBackend } from '../backend/isomorphic-git-backend.js';
+import { utf8Decode } from '../utils/bytes.js';
 import { JJError } from '../utils/errors.js';
 import { generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
 import { mkdirp } from '../utils/mkdirp.js';
-import { utf8Decode } from '../utils/bytes.js';
 
 // Files under .jj/ whose previous content every operation records, so undo()
 // can bring it back whatever the operation was.
