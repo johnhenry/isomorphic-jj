@@ -18,6 +18,7 @@ import {
   entryOf,
   isInlineText,
   isUnreadable,
+  linkEntry,
   linkTarget,
   withoutLeadingSlash,
 } from '../core/file-contents.js';
@@ -1246,6 +1247,9 @@ export async function createJJ(options) {
         }
       }
 
+      // A change made from a Git commit has its history in that commit only.
+      if (parentCommitIds.length === 0) parentCommitIds.push(...(change.importedParents || []));
+
       // Create the Git commit
       const commitSha = await gitBackend.createCommit({
         message: change.description,
@@ -1277,6 +1281,64 @@ export async function createJJ(options) {
         }
       );
     }
+  };
+
+  /**
+   * @param {string} commitId
+   * @returns {Promise<any>} A change for a commit that was made with Git
+   */
+  const readGitCommit = async (commitId) => {
+    const { commit } = await (
+      await import('isomorphic-git')
+    ).default.readCommit({
+      fs,
+      dir,
+      oid: commitId,
+    });
+    const { tree, parents, files } = await gitBackend.readCommitFiles(commitId);
+    /** @type {Record<string, string>} */
+    const fileSnapshot = {};
+    let inlineSize = 0;
+    for (const [filePath, { oid, mode }] of files) {
+      // A submodule has no content here.
+      if (mode === '160000' || !isWorkingCopyPath(filePath)) continue;
+      const { data } = await gitBackend.getObject(oid);
+      fileSnapshot[filePath] =
+        mode === '120000'
+          ? linkEntry(utf8Decode(data))
+          : await contents.encode(data, { inline: inlineSize < MAX_INLINE_TOTAL });
+      inlineSize += data.length;
+    }
+    const signature = (/** @type {any} */ { name, email, timestamp }) => ({
+      name,
+      email,
+      timestamp: new Date(timestamp * 1000).toISOString(),
+    });
+    return {
+      changeId: generateChangeId(),
+      commitId,
+      parents: [],
+      importedParents: parents,
+      tree,
+      author: signature(commit.author),
+      committer: signature(commit.committer),
+      description: commit.message.trimEnd(),
+      timestamp: signature(commit.committer).timestamp,
+      fileSnapshot,
+    };
+  };
+
+  /**
+   * init() starts with an empty graph, so running it again would drop every change.
+   */
+  const assertNotInitialized = async () => {
+    // Not `storage`, which remembers what it has read.
+    const graphFile = path.join(dir, '.jj/repo/store/graph.json');
+    if (!(await contents.lstat(graphFile))) return;
+    throw new JJError('ALREADY_INITIALIZED', `There is a repository in ${dir} already`, {
+      dir,
+      suggestion: 'Use it as it is: createJJ() is enough to open a repository',
+    });
   };
 
   /**
@@ -1544,6 +1606,7 @@ export async function createJJ(options) {
       }
 
       // Otherwise, initialize without Git backend (mock backend, etc.)
+      await assertNotInitialized();
       await storage.init();
 
       // Initialize user config first
@@ -6158,7 +6221,9 @@ export async function createJJ(options) {
     git: {
       /**
        * Initialize a new Git-backed JJ repository
-       * Matches `jj git init` CLI command
+       * Matches `jj git init --colocate`. In a Git repository that has commits, the
+       * working copy becomes a new change on top of the commit that is checked out.
+       * No branch moves, and the files and the Git index stay as they are.
        *
        * @param {Record<string, any>} opts - Initialization options
        */
@@ -6169,10 +6234,15 @@ export async function createJJ(options) {
           });
         }
 
+        await assertNotInitialized();
+
         // Initialize Git backend
         await gitBackend.init({
           defaultBranch: opts.defaultBranch || 'main',
         });
+
+        const headCommitId = gitBackend.readCommitFiles && (await gitBackend.readRef('HEAD'));
+        const head = headCommitId ? await readGitCommit(headCommitId) : null;
 
         await storage.init();
 
@@ -6189,13 +6259,13 @@ export async function createJJ(options) {
         await conflicts.init();
         await workspaces.init();
 
-        // Create root change
+        // Create root change, or the working copy's change on top of HEAD
         const rootChangeId = generateChangeId();
         const user = /** @type {any} */ (userConfig.getUser());
         const rootChange = {
           changeId: rootChangeId,
           commitId: '0000000000000000000000000000000000000000',
-          parents: [],
+          parents: head ? [head.changeId] : [],
           tree: '0000000000000000000000000000000000000000',
           author: {
             name: user.name,
@@ -6207,12 +6277,23 @@ export async function createJJ(options) {
             email: user.email,
             timestamp: new Date().toISOString(),
           },
-          description: '(root)',
+          description: head ? '(no description)' : '(root)',
           timestamp: new Date().toISOString(),
         };
 
-        await graph.addChange(rootChange);
-        await workingCopy.init(rootChangeId);
+        if (head) {
+          // Not through `graph`: that makes a commit and moves the branch to it. The
+          // next command that records the change does.
+          await baseGraph.addChange(head);
+          await baseGraph.addChange(rootChange);
+          await workingCopy.init(rootChangeId);
+          await workingCopy.snapshot();
+          recordFiles(rootChange, await snapshotFilesystem());
+          await baseGraph.updateChange(rootChange);
+        } else {
+          await graph.addChange(rootChange);
+          await workingCopy.init(rootChangeId);
+        }
 
         // Record init operation
         await oplog.recordOperation({

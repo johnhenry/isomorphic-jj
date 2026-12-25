@@ -4,6 +4,12 @@
 
 ### Changed
 
+- `init()` and `git.init()` throw `ALREADY_INITIALIZED` when there is a `.jj`
+  repository already. They replaced its changes and its operation log with empty
+  ones. `createJJ()` alone opens a repository. In a directory made by
+  `git worktree add`, `git.init()` throws `GIT_WORKTREE_NOT_SUPPORTED`; commits made
+  there did not reach the branch
+  ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
 - `merge()` throws `INVALID_ARGUMENT` when `dest` names a change other than the
   working copy. It always merged into the working copy and ignored `dest`
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
@@ -63,6 +69,13 @@
 
 ### Fixed
 
+- Data loss: `git.init()` and `init()` in a Git repository with commits moved the
+  checked-out branch to a new root commit, so the commits before were on no branch.
+  The working copy is now a change on top of the checked-out commit, and no branch
+  moves. All earlier versions do it. To get the commits back, find the old one with
+  `git reflog show <branch>`, or with `git fsck --lost-found` when there is no
+  reflog, and make a branch of it: `git branch before-jj <commit>`
+  ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
 - `edit()` of the change that is already checked out records the working copy, as
   `jj edit @` does. It removed files that `write()` had written and no command had
   recorded yet, and took back changes to others. A file that was deleted on disk is

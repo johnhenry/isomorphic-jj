@@ -55,6 +55,14 @@ export class IsomorphicGitBackend {
    * @returns {Promise<void>}
    */
   async init(opts = {}) {
+    if (await this._isLinkedWorktree()) {
+      throw new JJError('GIT_WORKTREE_NOT_SUPPORTED', `${this.dir} is an additional Git worktree`, {
+        dir: this.dir,
+        suggestion:
+          'isomorphic-git does not see the branches of the repository from there. Use the ' +
+          'main worktree, and workspace.add() for more directories',
+      });
+    }
     try {
       await git.init({
         fs: this.fs,
@@ -367,6 +375,28 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * Read a commit and list every file in its tree.
+   *
+   * @param {string} commitId
+   * @returns {Promise<{tree: string, parents: string[], files: Map<string, {oid: string, mode: string}>}>}
+   */
+  async readCommitFiles(commitId) {
+    const { fs, dir } = this;
+    const { commit } = await git.readCommit({ fs, dir, oid: commitId });
+    /** @type {Map<string, {oid: string, mode: string}>} */
+    const files = new Map();
+    const read = async (/** @type {string} */ oid, /** @type {string} */ prefix) => {
+      const { tree } = await git.readTree({ fs, dir, oid });
+      for (const entry of tree) {
+        if (entry.type === 'tree') await read(entry.oid, `${prefix}${entry.path}/`);
+        else files.set(prefix + entry.path, { oid: entry.oid, mode: entry.mode });
+      }
+    };
+    await read(commit.tree, '');
+    return { tree: commit.tree, parents: commit.parent, files };
+  }
+
+  /**
    * Stage all files in the working directory
    *
    * @returns {Promise<void>}
@@ -668,6 +698,23 @@ export class IsomorphicGitBackend {
     }
 
     return { code: 'OTHER', reason: (error && error.message) || String(error) };
+  }
+
+  /**
+   * @private
+   * @returns {Promise<boolean>} Whether `git worktree add` made this directory
+   */
+  async _isLinkedWorktree() {
+    const { promises } = this.fs;
+    try {
+      const text = String(await promises.readFile(`${this.dir}/.git`, 'utf8'));
+      const gitdir = text.replace(/^gitdir: /, '').trimEnd();
+      const isAbsolute = /^([/\\]|[a-z]:)/i.test(gitdir);
+      await promises.stat(`${isAbsolute ? gitdir : `${this.dir}/${gitdir}`}/commondir`);
+      return true;
+    } catch {
+      return false; // no .git yet, a directory, or the .git file of a submodule
+    }
   }
 
   /**

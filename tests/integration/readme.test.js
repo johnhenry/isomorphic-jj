@@ -228,7 +228,10 @@ const cases = {
   ],
   'Git Interoperability': [
     async (code) => {
-      await run(code, await sandbox());
+      // It begins with git.init(), so there is only a Git repository.
+      const env = await sandbox();
+      await fs.promises.rm(path.join(env.dir, '.jj'), { recursive: true });
+      await run(code, env);
       expect(remoteCalls.map(([name]) => name)).toEqual(['fetch', 'push']);
     },
   ],

@@ -1201,7 +1201,7 @@ A: Comparable to isomorphic-git for Git operations. JJ metadata (JSON) is fast i
 A: Broad semantic parity (tracks Jujutsu through v0.45.1), not every CLI/UX detail — it's a library, not a terminal UI. See [ROADMAP.md](./ROADMAP.md) for what's planned and what's deliberately out of scope.
 
 **Q: Can I migrate my Git repo?**
-A: Not in place, for now. `jj.git.init()` on an existing Git repository does not import its history: it starts a new root commit and moves the default branch (`main`) to it, so the earlier commits are no longer reachable from that branch. Back up the repository, or note the branch's commit ID, before running it on one.
+A: Yes, in place. `jj.git.init()` in an existing Git repository puts a new change on top of the commit that is checked out. It moves no branch and changes no file, except that it adds `.jj/` to `.gitignore`. Uncommitted work is part of the new change. Only the checked-out commit becomes a change; `git log` still shows the older ones. Up to 1.15.0, `git.init()` moved the branch to a new root commit, so with one of those versions make a branch of the old commit first: `git branch before-jj`.
 
 **Q: Why not just use Git?**
 A: JJ's model genuinely improves common workflows—stable change IDs, fearless undo, no staging confusion, conflicts as data instead of blockers.

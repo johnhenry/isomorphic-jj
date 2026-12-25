@@ -1698,7 +1698,17 @@ await jj.workspace.forget({ name: 'external-workspace' });
 ## Git Operations
 
 ### `jj.git.init(options?)`
-Initialize Git backend.
+Create `.jj`, and `.git` when there is none.
+
+In a Git repository that has commits, the working copy becomes a new change on top of
+the commit that is checked out. No branch moves, and the Git index and your files stay
+as they are; only `.jj/` is added to `.gitignore`. The next command that records the
+change, such as `describe()`, makes a commit and moves the current branch to it, as
+`git commit` does. With a detached `HEAD`, only `HEAD` moves.
+
+Throws `ALREADY_INITIALIZED` when there is a `.jj` repository (open it with
+`createJJ()`), and `GIT_WORKTREE_NOT_SUPPORTED` in a directory made by
+`git worktree add`.
 
 **CLI equivalent**: `jj git init`
 

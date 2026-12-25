@@ -1,0 +1,251 @@
+/**
+ * git.init() in a directory that is a Git repository already (issue #92).
+ */
+
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { execFileSync } from 'child_process';
+import git from 'isomorphic-git';
+import { createJJ } from '../../src/index.js';
+
+const user = { userName: 'T', userEmail: 't@example.com' };
+const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull };
+
+let base;
+let dir;
+let jj;
+const at = (name) => path.join(dir, name);
+const put = (name, data) => fs.writeFileSync(at(name), data);
+const run = (...args) =>
+  execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], {
+    cwd: dir,
+    env,
+    stdio: 'pipe',
+  })
+    .toString()
+    .trimEnd();
+const commit = (message, files) => {
+  for (const [name, data] of Object.entries(files)) put(name, data);
+  run('add', '-f', ...Object.keys(files));
+  run('commit', '-q', '-m', message);
+  return run('rev-parse', 'HEAD');
+};
+const refs = () => run('for-each-ref', '--format=%(refname) %(objectname)');
+/** What Git knows: refs, HEAD, the index and which commits a branch or HEAD reaches. */
+const gitState = () => [
+  refs(),
+  fs.readFileSync(path.resolve(dir, run('rev-parse', '--git-path', 'HEAD')), 'utf8'),
+  run('ls-files', '--stage'),
+  run('log', '--all', '--format=%H'),
+];
+const open = (options = { git, http: {} }) => createJJ({ fs, dir, ...options });
+const init = async () => {
+  jj = await open();
+  await jj.git.init(user);
+};
+const current = () => jj.graph.getChange(jj.workingCopy.getCurrentChangeId());
+const parentOf = (ref) => run('log', '-1', '--format=%P', ref);
+
+beforeEach(() => {
+  base = fs.mkdtempSync(path.join(os.tmpdir(), 'git-init-'));
+  dir = path.join(base, 'repo');
+  fs.mkdirSync(dir);
+  run('init', '-q', '-b', 'main');
+});
+
+afterEach(() => fs.rmSync(base, { recursive: true, force: true }));
+
+describe('git.init() in a repository with commits', () => {
+  let one;
+  let two;
+
+  beforeEach(() => {
+    one = commit('one', { 'a.txt': '1\n', 'b.txt': 'b\n' });
+    two = commit('two\n\nMore about it.', { 'a.txt': '2\n', 'c.bin': Buffer.from([255, 0]) });
+  });
+
+  it('moves nothing, and the next commit is on top of the old ones', async () => {
+    const before = gitState();
+    await init();
+    expect(gitState()).toEqual(before);
+
+    const change = await current();
+    const head = await jj.graph.getChange(change.parents[0]);
+    expect(head).toMatchObject({
+      commitId: two,
+      description: 'two\n\nMore about it.',
+      author: { name: 'T', email: 't@example.com' },
+    });
+    expect(Object.keys(head.fileSnapshot).sort()).toEqual(['a.txt', 'b.txt', 'c.bin']);
+    expect(change.fileSnapshot).toMatchObject(head.fileSnapshot);
+
+    await jj.write({ path: 'd.txt', data: 'd' });
+    await jj.describe({ message: 'three' });
+    expect(parentOf('main')).toBe(two);
+    await jj.new();
+    await jj.describe({ message: 'four' });
+    expect(run('log', '--format=%s', 'main')).toBe('four\nthree\ntwo\none');
+    expect(run('show', 'main:b.txt')).toBe('b');
+  });
+
+  it('init() does the same', async () => {
+    const before = gitState();
+    jj = await open();
+    await jj.init(user);
+    expect(gitState()).toEqual(before);
+  });
+
+  it('describing the commit that was checked out keeps the ones before it', async () => {
+    await init();
+    const [head] = (await current()).parents;
+    await jj.edit({ changeId: head });
+    expect(fs.readFileSync(at('a.txt'), 'utf8')).toBe('2\n');
+    await jj.describe({ message: 'two again' });
+    expect(run('log', '--format=%s', 'main')).toBe('two again\none');
+    expect(parentOf('main')).toBe(one);
+  });
+
+  it('keeps files that are changed, staged, untracked or deleted', async () => {
+    put('a.txt', 'changed\n');
+    put('staged.txt', 'staged\n');
+    run('add', 'staged.txt');
+    put('staged.txt', 'staged, then changed\n');
+    put('new.txt', 'new\n');
+    fs.unlinkSync(at('b.txt'));
+    const before = gitState();
+    await init();
+    expect(gitState()).toEqual(before);
+    const onDisk = {
+      'a.txt': 'changed\n',
+      'staged.txt': 'staged, then changed\n',
+      'new.txt': 'new\n',
+    };
+    const change = await current();
+    expect(change.fileSnapshot).toMatchObject(onDisk);
+    expect(change.fileSnapshot['b.txt']).toBeUndefined();
+
+    // Going to the old commit and back brings all of it back.
+    await jj.edit({ changeId: change.parents[0] });
+    expect(fs.readFileSync(at('a.txt'), 'utf8')).toBe('2\n');
+    expect(fs.readFileSync(at('b.txt'), 'utf8')).toBe('b\n');
+    await jj.edit({ changeId: change.changeId });
+    for (const [name, data] of Object.entries(onDisk)) {
+      expect(fs.readFileSync(at(name), 'utf8')).toBe(data);
+    }
+    expect(fs.existsSync(at('b.txt'))).toBe(false);
+  });
+
+  it('works with a detached HEAD', async () => {
+    run('checkout', '-q', '--detach', one);
+    const before = gitState();
+    await init();
+    expect(gitState()).toEqual(before);
+    await jj.write({ path: 'd.txt', data: 'd' });
+    await jj.describe({ message: 'side' });
+    expect(refs()).toBe(before[0]);
+    expect(run('log', '--format=%s', 'HEAD')).toBe('side\none');
+  });
+
+  it('works on an unborn branch, and leaves the other branches alone', async () => {
+    run('checkout', '-q', '--orphan', 'fresh');
+    await init();
+    await jj.describe({ message: 'first' });
+    expect(run('rev-parse', 'main')).toBe(two);
+    expect(run('log', '--format=%s', 'fresh')).toBe('first');
+  });
+
+  it.each([
+    ['clean', { 'z.txt': 'z\n' }],
+    ['with a conflict', { 'a.txt': 'other\n' }],
+  ])('keeps a merge in progress, %s', async (_, files) => {
+    run('checkout', '-q', '-b', 'other', one);
+    const other = commit('other', files);
+    run('checkout', '-q', 'main');
+    try {
+      run('merge', '--no-commit', '--no-ff', 'other');
+    } catch {
+      // The conflict.
+    }
+    const before = gitState();
+    const text = fs.readFileSync(at('a.txt'), 'utf8');
+    await init();
+    expect(gitState()).toEqual(before);
+    expect(run('rev-parse', 'MERGE_HEAD')).toBe(other);
+    expect(fs.readFileSync(at('a.txt'), 'utf8')).toBe(text);
+    expect((await current()).fileSnapshot['a.txt']).toBe(text);
+    // It can be finished with Git.
+    run('add', '-A');
+    run('commit', '-q', '-m', 'merged');
+    expect(parentOf('main')).toBe(`${two} ${other}`);
+  });
+
+  it('works with other worktrees, and refuses to run in one', async () => {
+    const main = dir;
+    const side = path.join(base, 'side');
+    run('worktree', 'add', '-q', '-b', 'side', side);
+    dir = side;
+    const before = gitState();
+    const files = fs.readdirSync(side);
+    await expect(init()).rejects.toMatchObject({ code: 'GIT_WORKTREE_NOT_SUPPORTED' });
+    expect(gitState()).toEqual(before);
+    expect(fs.readdirSync(side)).toEqual(files);
+    dir = main;
+    await init();
+    await jj.describe({ message: 'three' });
+    expect(run('log', '--format=%s', 'main')).toBe('three\ntwo\none');
+    expect(run('rev-parse', 'side')).toBe(two);
+  });
+
+  it('refuses a second time, and keeps the changes made since', async () => {
+    await init();
+    await jj.describe({ message: 'three' });
+    const before = gitState();
+    const graph = fs.readFileSync(at('.jj/repo/store/graph.json'), 'utf8');
+    for (const again of [jj, await open()]) {
+      await expect(again.git.init(user)).rejects.toMatchObject({ code: 'ALREADY_INITIALIZED' });
+      await expect(again.init(user)).rejects.toMatchObject({ code: 'ALREADY_INITIALIZED' });
+    }
+    const plain = await open({});
+    await expect(plain.init(user)).rejects.toMatchObject({ code: 'ALREADY_INITIALIZED' });
+    expect(gitState()).toEqual(before);
+    expect(fs.readFileSync(at('.jj/repo/store/graph.json'), 'utf8')).toBe(graph);
+  });
+
+  it('works after .jj was removed', async () => {
+    await init();
+    await jj.describe({ message: 'three' });
+    fs.rmSync(at('.jj'), { recursive: true });
+    await init();
+    await jj.describe({ message: 'four' });
+    expect(run('log', '--format=%s', 'main')).toBe('four\nthree\ntwo\none');
+  });
+
+  it('links and submodules of the commit are kept', async () => {
+    if (process.platform !== 'win32') {
+      fs.symlinkSync('a.txt', at('link'));
+      commit('link', { 'e.txt': 'e' });
+      run('add', 'link');
+      run('commit', '-q', '-m', 'link');
+    }
+    run('update-index', '--add', '--cacheinfo', `160000,${one},module`);
+    run('commit', '-q', '-m', 'module');
+    await init();
+    await jj.write({ path: 'd.txt', data: 'd' });
+    await jj.describe({ message: 'on top' });
+    expect(run('ls-tree', 'main', 'module')).toContain(`160000 commit ${one}`);
+    if (process.platform !== 'win32') {
+      expect(run('ls-tree', 'main', 'link')).toContain('120000');
+    }
+  });
+});
+
+it('git.init() in a repository without commits begins with a root change', async () => {
+  put('x.txt', 'x');
+  run('add', 'x.txt');
+  await init();
+  expect(await current()).toMatchObject({ description: '(root)', parents: [] });
+  await jj.describe({ message: 'first' });
+  expect(run('log', '--format=%s', 'main')).toBe('first');
+  expect(run('show', 'main:x.txt')).toBe('x');
+});
