@@ -105,6 +105,34 @@ describe('simplifyParents()', () => {
     });
   });
 
+  describe('The same parent twice', () => {
+    it('new() records it once', async () => {
+      const parent = await jj.describe({ message: 'parent' });
+      const change = await jj.new({ parents: [parent.changeId, parent.changeId] });
+      expect(change.parents).toEqual([parent.changeId]);
+    });
+
+    it('simplifyParents() keeps one', async () => {
+      const first = await jj.describe({ message: 'first' });
+      const second = await jj.new({ message: 'second' });
+      const change = await jj.new({ message: 'change' });
+      // As recorded by earlier versions.
+      const setParents = async (parents) => {
+        await jj.graph.load();
+        await jj.graph.updateChange({ ...(await jj.graph.getChange(change.changeId)), parents });
+      };
+      const simplify = async () => {
+        await jj.simplifyParents({ revision: change.changeId });
+        return (await jj.show({ change: change.changeId })).parents;
+      };
+
+      await setParents([second.changeId, second.changeId]);
+      expect(await simplify()).toEqual([second.changeId]);
+      await setParents([first.changeId, second.changeId, first.changeId, second.changeId]);
+      expect(await simplify()).toEqual([second.changeId]);
+    });
+  });
+
   describe('Error handling', () => {
     it('should throw error when revision not found', async () => {
       await expect(jj.simplifyParents({ revision: '0'.repeat(32) })).rejects.toMatchObject({
