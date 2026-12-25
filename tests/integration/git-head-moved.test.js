@@ -205,6 +205,21 @@ describe.each(cases)('%s with Git, %s', (name, when) => {
     expect(run('log', '-1', '--format=%s')).toBe('back here');
   });
 
+  it('stays protected when its change was edited', async () => {
+    await jj.git.import();
+    const { changeId } = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === made);
+    await jj.new({ parents: [changeId] });
+    await jj.describe({ changeId, message: 'reworded' });
+    const reworded = (await jj.graph.getChange(changeId)).commitId;
+    expect(reaches(reworded)).toBe(true);
+    const mark = JSON.parse(metadata()[path.join('repo', 'git_head.json')]);
+    expect(mark.gitCommit).toBe(reworded);
+    await jj.undo();
+    expect(JSON.parse(metadata()[path.join('repo', 'git_head.json')]).gitCommit).toBe(made);
+    await jj.undo();
+    await expect(jj.describe({ message: 'x' })).rejects.toMatchObject(refused);
+  });
+
   it('comes back into log() with git.import() after operations.restore()', async () => {
     const operations = await jj.operations.list();
     await jj.git.import();
@@ -259,6 +274,21 @@ describe('Git did not make a commit', () => {
       await open();
     },
   };
+
+  it('new() somewhere else after git reset to a commit that git.import() found', async () => {
+    await describeMine();
+    const mine = current();
+    commit('three');
+    const three = head();
+    await jj.git.import();
+    const { changeId } = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === three);
+    await jj.edit({ changeId });
+    await jj.describe({ message: 'reworded' });
+    run('reset', '-q', '--hard', three);
+    await jj.new({ parents: [mine] });
+    await jj.describe({ message: 'later' });
+    expect(run('log', '-1', '--format=%s')).toBe('later');
+  });
 
   it.each(Object.keys(allowed))('%s: describe() goes on', async (name) => {
     await describeMine();
