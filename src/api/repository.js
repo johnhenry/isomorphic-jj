@@ -707,6 +707,7 @@ export async function createJJ(options) {
    * @returns {Promise<void>}
    */
   const assertFilesRestorable = async (snapshot, legacy) => {
+    await gitBackend?.checkSparseCheckout?.();
     await gitBackend?.checkIndex?.();
     if (!snapshot) return;
     const { files: valid, invalid } = checkPaths(snapshot);
@@ -1585,6 +1586,7 @@ export async function createJJ(options) {
       try {
         await graph.load();
         // Recording makes a commit. The next operation says so, or records it.
+        await gitBackend?.checkSparseCheckout?.();
         if (await findForeignHead()) return result;
         const wcId = workingCopy.getCurrentChangeId();
         const change = await graph.getChange(wcId);
@@ -2042,6 +2044,7 @@ export async function createJJ(options) {
    * @returns {Promise<void>}
    */
   const assertNoForeignHead = async (onto = []) => {
+    await gitBackend?.checkSparseCheckout?.();
     try {
       await graph.load();
       await workingCopy.load();
@@ -10497,15 +10500,17 @@ export async function createJJ(options) {
     'squash',
     'unabandon',
     'unsign',
+    'edit', // makes a commit of the change that it leaves, but can go to one Git made
   ]) {
     const method = jj[name];
     jj[name] = async function (/** @type {any[]} */ ...args) {
       // The way out of that state.
       const { parents, from, insertAfter, newParent, to, destination } = args[0] || {};
       const onto = { new: [parents, from, insertAfter], moveChange: [newParent, to, destination] };
-      await assertNoForeignHead(onto[/** @type {'new'|'moveChange'} */ (name)]?.flat());
+      if (name === 'edit') await gitBackend?.checkSparseCheckout?.();
+      else await assertNoForeignHead(onto[/** @type {'new'|'moveChange'} */ (name)]?.flat());
       const outer = checkedHead;
-      checkedHead = (await gitBackend?.readRef?.('HEAD')) || null;
+      if (name !== 'edit') checkedHead = (await gitBackend?.readRef?.('HEAD')) || null;
       try {
         return await method.apply(this, args);
       } finally {

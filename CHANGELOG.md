@@ -128,6 +128,10 @@
 - `abandon()` of the checked-out change is one operation. It was two, so after one
   `undo()` the abandoned change was checked out, and new work went into it
   ([#80](https://github.com/johnhenry/isomorphic-jj/issues/80)).
+- `git.init()` and the methods that make commits throw `GIT_SPARSE_CHECKOUT` when
+  `git sparse-checkout` left files out of the directory. The next commit would delete
+  those files. Run `git sparse-checkout disable` first. The library's own `sparse.set()`
+  is not affected.
 - `git.import()` works as the first call after `createJJ()`. It set the bookmarks and
   then threw `WORKING_COPY_NOT_LOADED`
   ([#103](https://github.com/johnhenry/isomorphic-jj/issues/103)).

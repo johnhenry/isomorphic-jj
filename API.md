@@ -1733,6 +1733,9 @@ Throws, and changes nothing:
   again.
 - `GIT_WORKTREE_NOT_SUPPORTED` in a directory made by `git worktree add`.
 - `GIT_FORMAT_NOT_SUPPORTED` for a Git repository with SHA-256 object IDs or a reftable.
+- `GIT_SPARSE_CHECKOUT` when `git sparse-checkout` left files out of the directory. The
+  next commit would delete them. All methods that make commits throw it too. Run
+  `git sparse-checkout disable` first.
 
 The commit that was checked out is a change like any other afterwards. `edit()` alone
 leaves its commit as it is. `absorb()`, `squash()`, or `describe()` of that change can
