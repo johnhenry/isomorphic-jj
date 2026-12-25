@@ -1800,7 +1800,12 @@ export async function createJJ(options) {
     const checkedOut = workingCopy.state?.changeId;
     const head = await gitBackend.readRef('HEAD');
     const target = recommitted.has(checkedOut) ? checkedOut : replaced.get(head);
+    // Its change can have got another commit, for example with absorb().
+    const newest = new Map(
+      [...replaced].map(([old, id]) => [old, baseGraph.nodes.get(id)?.commitId])
+    );
     let mark = await readHeadMark();
+    if (mark?.gitCommit) mark.gitCommit = newest.get(mark.gitCommit) || mark.gitCommit;
     // edit(), new() or rebase() to somewhere else: that is where the branch has to go.
     const previous = (await oplog.list()).at(-1)?.view?.workingCopy;
     const isMove = mayLeaveGitCommit || (previous && previous !== checkedOut);
@@ -1834,9 +1839,11 @@ export async function createJJ(options) {
     await gitBackend.moveHead(commitId);
     let gitCommit = mark?.commit === head ? mark?.gitCommit : undefined;
     const isFromGit = [...baseGraph.nodes.values()].some(
-      (change) => change.commitId === head && isImported(change)
+      (change) => change.importedCommit === head
     );
-    if (mark?.commit !== head && isFromGit && !(await wasMadeHere(head))) gitCommit = head;
+    if (mark?.commit !== head && isFromGit && !(await wasMadeHere(head))) {
+      gitCommit = newest.get(head) || head;
+    }
     await storage.write(GIT_HEAD_PATH, { commit: commitId, ...(gitCommit && { gitCommit }) });
   };
 
