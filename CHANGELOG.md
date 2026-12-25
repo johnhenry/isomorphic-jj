@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.15.0 — 2026-12-25 — CLI and `abandon()` act on the change you name
 
 ### Changed
 
