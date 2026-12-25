@@ -332,16 +332,28 @@ describe('nothing is lost', () => {
       jj = await open({ autoSnapshot: auto });
       await jj.status();
 
+      const isAfterUndo = async () => {
+        let redone = 0;
+        for (const { description } of await jj.operations.list()) {
+          if (description === 'redo operation') redone++;
+          else if (description !== 'undo operation') return false;
+          else if (redone-- === 0) return true;
+        }
+        return false;
+      };
+
+      let alwaysIgnored = true;
       const done = [auto ? 'auto' : 'no autoSnapshot'];
       for (let step = 0; step < 14; step++) {
         if (random() < 0.3) await work().catch(() => done.push('(no work)'));
         if (random() < 0.7) done.push(await obstruct());
         const before = look();
+        alwaysIgnored &&= Boolean(before['.gitignore']?.includes('.env'));
         let name = pick(Object.keys(commands));
         // With other operations in between, redo() goes back over them (issue #122).
-        const last = (await jj.operations.list())[0];
-        if (name === 'redo' && !/^(undo|redo) operation/.test(last.description)) name = 'undo';
+        if (name === 'redo' && !(await isAfterUndo())) name = 'undo';
         done.push(name);
+        const lastBefore = (await jj.operations.list())[0].id;
         const label = `seed ${seed}: ${done.join()}`;
         try {
           await commands[name]();
@@ -370,15 +382,32 @@ describe('nothing is lost', () => {
         );
         expect({ label, mustStay }).toEqual({ label, mustStay: [] });
         if (gone.length > 0) {
-          await (name === 'undo' ? jj.redo() : jj.undo());
+          const back = () => (name === 'undo' ? jj.redo() : jj.undo());
+          const { restoredState } = await back();
+          const missing = (await lost()).map(([file]) => file);
+          if (missing.length > 0) {
+            // An ignored file that the command wrote is in the way now, and stays. That is
+            // reported, and operations.restore() brings all back once there is room.
+            expect({ label, told: restoredState.notRestored }).toEqual({
+              label,
+              told: expect.arrayContaining(missing),
+            });
+            for (const file of missing) {
+              const top = file.split('/')[0];
+              if (fs.existsSync(at(top))) fs.renameSync(at(top), at(`aside-${step}-${top}`));
+            }
+            await jj.operations.restore({ operation: lastBefore });
+          }
           expect({ label, lost: await lost() }).toEqual({ label, lost: [] });
-          await (name === 'undo' ? jj.undo() : jj.redo());
+          if (missing.length === 0) await (name === 'undo' ? jj.undo() : jj.redo());
         }
         for (const change of live()) {
           const inGit = await git.listFiles({ fs, dir, ref: change.commitId });
           const names = [...inGit, ...Object.keys(change.fileSnapshot)];
           const wrong = names.filter((file) => /e\/repo|pipe|sock/.test(file));
-          wrong.push(...inGit.filter((file) => /hidden|\.env$/.test(file)));
+          wrong.push(...inGit.filter((file) => /hidden/.test(file)));
+          // Without the .gitignore on disk, nothing is ignored, and what is tracked then stays so.
+          if (alwaysIgnored) wrong.push(...inGit.filter((file) => /\.env$/.test(file)));
           expect({ label, wrong }).toEqual({ label, wrong: [] });
         }
       }
