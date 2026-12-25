@@ -89,6 +89,13 @@
   when both edited the same lines. It replaced the file with the one of the source, so
   newer work in the target was gone. It returns `conflicts`, as `rebase()` does
   ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- When `squash()` and `rebase()` update the changes above: where such a change edited the
+  same lines, added a file with the same name, or edited a file that has a conflict now,
+  its own version stays and no conflict is recorded. One that does not edit the file with
+  the conflict gets the markers too. `changes` of a conflict names all changes with its
+  markers, and `conflicts.resolve()` and `conflicts.resolveAll()` resolve it in all of
+  them. `git.export()` and `git.push()` print a warning for a commit with such markers
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
 - `rebase()` puts edits to different lines of a file together. It reported a conflict for
   every file that both sides had edited
   ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
