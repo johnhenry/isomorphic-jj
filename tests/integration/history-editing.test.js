@@ -84,6 +84,27 @@ describe('History Editing Operations (v0.2)', () => {
   });
 
   describe('move (rebase)', () => {
+    it('refuses a descendant as the new parent, and changes nothing (#101)', async () => {
+      await jj.describe({ message: 'one' });
+      const one = jj.workingCopy.getCurrentChangeId();
+      const two = await jj.new({ message: 'two' });
+      const three = await jj.new({ message: 'three' });
+      const before = structuredClone([...jj.graph.getAll()]);
+      const operations = (await jj.obslog()).length;
+
+      for (const newParent of [two.changeId, three.changeId]) {
+        for (const method of ['rebase', 'moveChange']) {
+          await expect(jj[method]({ changeId: one, newParent })).rejects.toMatchObject({
+            code: 'INVALID_OPERATION',
+          });
+        }
+      }
+      expect([...jj.graph.getAll()]).toEqual(before);
+      expect(await jj.obslog()).toHaveLength(operations);
+      await jj.rebase({ changeId: three.changeId, newParent: one });
+      expect((await jj.graph.getChange(three.changeId)).parents).toEqual([one]);
+    });
+
     it('should change parent of a change', async () => {
       await jj.describe({ message: 'Base' });
       const branch1 = await jj.new({ message: 'Branch 1' });

@@ -112,6 +112,9 @@
 - A change keeps its Git commit when nothing in it is different. `edit()` of a change
   made from a commit of your own made that commit again
   ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
+- `rebase()` and `moveChange()` throw `INVALID_OPERATION` when the new parent is a
+  descendant of the change. They made two changes ancestors of each other
+  ([#101](https://github.com/johnhenry/isomorphic-jj/issues/101)).
 - `edit()` of the change that is already checked out records the working copy, as
   `jj edit @` does. It removed files that `write()` had written and no command had
   recorded yet, and took back changes to others. A file that was deleted on disk is
