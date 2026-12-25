@@ -104,6 +104,10 @@
   Added lines between lines of two changes stay in the working copy, as in `jj`. The
   changes above an updated one keep their own lines in the same way
   ([#83](https://github.com/johnhenry/isomorphic-jj/issues/83)).
+- Data loss: `git.clone()` into a directory that already has a Git repository deleted
+  its `.git` when the clone failed, for example without a network. It throws
+  `CLONE_FAILED` now before it does anything
+  ([#99](https://github.com/johnhenry/isomorphic-jj/issues/99)).
 - Types: Node's `fs` is accepted as the `fs` option
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
 - `simplifyParents()` removed every parent of a change with more than one. It
