@@ -55,20 +55,21 @@ export class IsomorphicGitBackend {
    * @returns {Promise<void>}
    */
   async init(opts = {}) {
-    if (await this._isLinkedWorktree()) {
-      throw new JJError('GIT_WORKTREE_NOT_SUPPORTED', `${this.dir} is an additional Git worktree`, {
-        dir: this.dir,
-        suggestion:
-          'isomorphic-git does not see the branches of the repository from there. Use the ' +
-          'main worktree, and workspace.add() for more directories',
-      });
-    }
+    await this.checkRepository();
     try {
       await git.init({
         fs: this.fs,
         dir: this.dir,
         defaultBranch: opts.defaultBranch || 'main',
       });
+      // Left out above when an earlier init stopped before it.
+      const { promises } = this.fs;
+      const gitDir = await promises.stat(`${this.dir}/.git`);
+      if (gitDir.isDirectory() && !(await promises.stat(`${this.dir}/.git/HEAD`).catch(() => null)))
+        await promises.writeFile(
+          `${this.dir}/.git/HEAD`,
+          `ref: refs/heads/${opts.defaultBranch || 'main'}\n`
+        );
 
       // Create .jj/repo structure for jj CLI compatibility
       await this._createJJRepoStructure();
@@ -105,6 +106,26 @@ export class IsomorphicGitBackend {
         oid,
         originalError: error,
       });
+    }
+  }
+
+  /**
+   * Whether an object is there. `git gc` deletes old ones that no ref leads to.
+   *
+   * @param {string} oid
+   * @param {boolean} [looseOnly] - Only look for a file of its own, which is quick
+   * @returns {Promise<boolean>}
+   */
+  async hasObject(oid, looseOnly = false) {
+    const file = `${this.dir}/.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
+    if (await this.fs.promises.stat(file).catch(() => null)) return true;
+    if (looseOnly) return false;
+    try {
+      await git.readObject({ fs: this.fs, dir: this.dir, oid, format: 'content' });
+      return true;
+    } catch (error) {
+      if (error.code === 'NotFoundError') return false;
+      throw error;
     }
   }
 
@@ -248,7 +269,7 @@ export class IsomorphicGitBackend {
   }
 
   /**
-   * Create a Git commit from working directory state
+   * Create a Git commit
    *
    * @param {Object} opts - Commit options
    * @param {string} opts.message - Commit message
@@ -258,6 +279,8 @@ export class IsomorphicGitBackend {
    * @param {number} [opts.author.timestamp] - Author timestamp (milliseconds since epoch)
    * @param {{name: string, email: string, timestamp?: number}} [opts.committer] - Committer info (defaults to author)
    * @param {string[]} [opts.parents=[]] - Parent commit SHAs
+   * @param {string} [opts.tree] - Tree to commit, see writeTree(). Without it, the
+   *   index is committed and the current branch moves to the new commit
    * @returns {Promise<string>} Commit SHA
    */
   async createCommit(opts) {
@@ -281,6 +304,20 @@ export class IsomorphicGitBackend {
             timezoneOffset: 0,
           }
         : author;
+
+      if (opts.tree) {
+        return await git.writeCommit({
+          fs: this.fs,
+          dir: this.dir,
+          commit: {
+            message: opts.message,
+            tree: opts.tree,
+            parent: opts.parents || [],
+            author,
+            committer,
+          },
+        });
+      }
 
       const commitSha = await git.commit({
         fs: this.fs,
@@ -328,45 +365,12 @@ export class IsomorphicGitBackend {
         })
       ).filter(Boolean);
 
-      // Group the flat, index-relative paths into a nested tree of
-      // directories, each holding its immediate file/subdirectory children.
-      /** @type {{dirs: Map<string, any>, files: Array<{name: string, oid: string, mode: string}>}} */
-      const root = { dirs: new Map(), files: [] };
-      for (const entry of flatEntries) {
-        const parts = entry.path.split('/');
-        let node = root;
-        for (let i = 0; i < parts.length - 1; i++) {
-          const segment = parts[i];
-          if (!node.dirs.has(segment)) {
-            node.dirs.set(segment, { dirs: new Map(), files: [] });
-          }
-          node = node.dirs.get(segment);
-        }
-        node.files.push({
-          name: parts[parts.length - 1],
-          oid: entry.oid,
-          // isomorphic-git expects an octal mode STRING (e.g. "100644"), but
-          // the walker returns the mode as a decimal number.
-          mode: entry.mode.toString(8),
-        });
-      }
-
-      const writeDir = async (/** @type {any} */ node) => {
-        /** @type {any[]} */
-        const treeEntries = [];
-        for (const [name, child] of node.dirs.entries()) {
-          const oid = await writeDir(child);
-          treeEntries.push({ mode: '040000', path: name, oid, type: 'tree' });
-        }
-        for (const file of node.files) {
-          treeEntries.push({ mode: file.mode, path: file.name, oid: file.oid, type: 'blob' });
-        }
-        return await git.writeTree(
-          /** @type {any} */ ({ fs: this.fs, dir: this.dir, tree: treeEntries })
-        );
-      };
-
-      return await writeDir(root);
+      return await this.writeTree(
+        new Map(
+          // The walker returns the mode as a number, Git wants "100644".
+          flatEntries.map(({ path, oid, mode }) => [path, { oid, mode: mode.toString(8) }])
+        )
+      );
     } catch (error) {
       throw new JJError('TREE_READ_FAILED', `Failed to get current tree: ${error.message}`, {
         originalError: error,
@@ -375,10 +379,51 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * Write a tree, and the trees of its directories, for exactly these files.
+   *
+   * @param {Map<string, {oid: string, mode: string}>} files - Path to object ID and
+   *   octal mode ("100644")
+   * @returns {Promise<string>} Tree SHA
+   */
+  async writeTree(files) {
+    /** @type {{dirs: Map<string, any>, files: Map<string, {oid: string, mode: string}>}} */
+    const root = { dirs: new Map(), files: new Map() };
+    for (const [filePath, file] of files) {
+      const parts = filePath.split('/');
+      const name = /** @type {string} */ (parts.pop());
+      let node = root;
+      for (const part of parts) {
+        if (!node.dirs.has(part)) node.dirs.set(part, { dirs: new Map(), files: new Map() });
+        node = node.dirs.get(part);
+      }
+      node.files.set(name, file);
+    }
+
+    const writeDir = async (/** @type {any} */ node, /** @type {string} */ prefix) => {
+      /** @type {any[]} */
+      const tree = [];
+      for (const [name, child] of node.dirs) {
+        if (node.files.has(name)) {
+          throw new JJError('INVALID_TREE', `${prefix}${name} is both a file and a directory`, {
+            files: [`${prefix}${name}`],
+          });
+        }
+        const oid = await writeDir(child, `${prefix}${name}/`);
+        tree.push({ mode: '040000', path: name, oid, type: 'tree' });
+      }
+      for (const [name, { oid, mode }] of node.files) {
+        tree.push({ mode, path: name, oid, type: mode === '160000' ? 'commit' : 'blob' });
+      }
+      return await git.writeTree({ fs: this.fs, dir: this.dir, tree });
+    };
+    return await writeDir(root, '');
+  }
+
+  /**
    * Read a commit and list every file in its tree.
    *
    * @param {string} commitId
-   * @returns {Promise<{tree: string, parents: string[], files: Map<string, {oid: string, mode: string}>}>}
+   * @returns {Promise<{tree: string, parents: string[], files: Map<string, {oid: string, mode: string}>, message: string, author: any, committer: any}>}
    */
   async readCommitFiles(commitId) {
     const { fs, dir } = this;
@@ -393,7 +438,138 @@ export class IsomorphicGitBackend {
       }
     };
     await read(commit.tree, '');
-    return { tree: commit.tree, parents: commit.parent, files };
+    const { message, author, committer } = commit;
+    return { tree: commit.tree, parents: commit.parent, files, message, author, committer };
+  }
+
+  /**
+   * Point the current branch, or a detached HEAD, at a commit, and make the
+   * index follow: entries of files that differ between the two commits are set
+   * to the new one. Any other entry stays, whatever the user has staged there.
+   *
+   * @param {string} commitId
+   * @returns {Promise<void>}
+   */
+  async moveHead(commitId) {
+    const { fs, dir } = this;
+    const before = await git.resolveRef({ fs, dir, ref: 'HEAD' }).catch(() => null);
+    if (before === commitId) return;
+    const branch = await git.currentBranch({ fs, dir, fullname: true });
+    await git.writeRef({ fs, dir, ref: branch || 'HEAD', value: commitId, force: true });
+
+    // The index has no say in what a commit holds, so a problem with it is
+    // reported and does not fail the operation. See checkIndex() for a damaged one.
+    try {
+      // Without an index, Git takes every file for deleted: make all of it again.
+      const isKept = before && (await this.checkIndex()) && (await this.hasObject(before));
+      const old = isKept ? (await this.readCommitFiles(before)).files : new Map();
+      const { files } = await this.readCommitFiles(commitId);
+      const cache = {};
+      for (const filepath of old.keys()) {
+        if (files.has(filepath)) continue;
+        await git.updateIndex({ fs, dir, cache, filepath, remove: true, force: true });
+      }
+      for (const [filepath, { oid, mode }] of files) {
+        const previous = old.get(filepath);
+        if (previous?.oid === oid && previous.mode === mode) continue;
+        await git.updateIndex({
+          fs,
+          dir,
+          cache,
+          filepath,
+          oid,
+          mode: parseInt(mode, 8),
+          add: true,
+        });
+      }
+    } catch (error) {
+      console.warn(`Could not update the Git index: ${error.message}`);
+    }
+  }
+
+  /**
+   * Throw when the Git index is damaged. Called before an operation changes anything.
+   *
+   * @returns {Promise<boolean>} False when there is none
+   */
+  async checkIndex() {
+    const file = `${this.dir}/.git/index`;
+    if (!(await this.fs.promises.stat(file).catch(() => null))) return false;
+    try {
+      await git.listFiles({ fs: this.fs, dir: this.dir });
+      return true;
+    } catch (error) {
+      const start = await this.fs.promises.readFile(file).catch(() => []);
+      if (String.fromCharCode(...start.slice(0, 4)) === 'DIRC' && start[7] === 4) {
+        throw new JJError('GIT_INDEX_DAMAGED', `The Git index ${file} has version 4`, {
+          path: file,
+          originalError: error,
+          suggestion: 'Run "git update-index --index-version 2". That keeps what is staged',
+        });
+      }
+      throw new JJError('GIT_INDEX_DAMAGED', `Cannot read the Git index ${file}`, {
+        path: file,
+        originalError: error,
+        suggestion:
+          'Delete the file. The next operation makes it again from the current commit. ' +
+          'Only what you staged yourself is lost',
+      });
+    }
+  }
+
+  /**
+   * @returns {Promise<boolean>} Whether `core.autocrlf` of this repository makes Git
+   *   store text files with LF line endings
+   */
+  async convertsLineEndings() {
+    const value = await git.getConfig({ fs: this.fs, dir: this.dir, path: 'core.autocrlf' });
+    return /^(true|input|yes|on|1)$/i.test(String(value ?? '').trim());
+  }
+
+  /**
+   * Which of these files Git ignores, by the `.gitignore` files given and
+   * `.git/info/exclude`.
+   *
+   * @param {Iterable<string>} files - Paths relative to the repository
+   * @param {(path: string) => Promise<string|null>} readIgnoreFile - Text of a
+   *   `.gitignore` file, by its path relative to the repository
+   * @returns {Promise<Set<string>>}
+   */
+  async ignoredFiles(files, readIgnoreFile) {
+    const missing = async () => {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    };
+    /** @type {Map<string, Promise<string|null>>} */
+    const texts = new Map();
+    const readFile = async (/** @type {string} */ fullPath) => {
+      if (!texts.has(fullPath)) {
+        texts.set(
+          fullPath,
+          fullPath.endsWith('/.gitignore')
+            ? readIgnoreFile(fullPath.slice(1))
+            : this.fs.promises.readFile(fullPath, 'utf8').catch(() => null)
+        );
+      }
+      return (await texts.get(fullPath)) ?? missing();
+    };
+    const stat = async (/** @type {string} */ fullPath) => {
+      await readFile(fullPath);
+      return { isFile: () => true, isDirectory: () => false };
+    };
+    // A view of the change as it would be on disk, at `/`.
+    const view = {
+      promises: {
+        ...{ writeFile: missing, mkdir: missing, rmdir: missing, unlink: missing },
+        ...{ readdir: missing, readlink: missing, symlink: missing },
+        ...{ readFile, stat, lstat: stat },
+      },
+    };
+    const gitdir = `${this.dir}/.git`;
+    const ignored = new Set();
+    for (const filepath of files) {
+      if (await git.isIgnored({ fs: view, dir: '/', gitdir, filepath })) ignored.add(filepath);
+    }
+    return ignored;
   }
 
   /**
@@ -698,6 +874,38 @@ export class IsomorphicGitBackend {
     }
 
     return { code: 'OTHER', reason: (error && error.message) || String(error) };
+  }
+
+  /**
+   * Throw for a repository that isomorphic-git cannot work with. It would fail later,
+   * with an error that does not say why.
+   *
+   * @returns {Promise<void>}
+   */
+  async checkRepository() {
+    if (await this._isLinkedWorktree()) {
+      throw new JJError('GIT_WORKTREE_NOT_SUPPORTED', `${this.dir} is an additional Git worktree`, {
+        dir: this.dir,
+        suggestion:
+          'isomorphic-git does not see the branches of the repository from there. Use the ' +
+          'main worktree, and workspace.add() for more directories',
+      });
+    }
+    const { fs, dir } = this;
+    /** @type {Array<[string, string, string]>} */
+    const formats = [
+      ['extensions.objectformat', 'sha1', 'SHA-256 object IDs'],
+      ['extensions.refstorage', 'files', 'refs stored as a reftable'],
+    ];
+    for (const [setting, known, description] of formats) {
+      const value = await git.getConfig({ fs, dir, path: setting }).catch(() => undefined);
+      if (value === undefined || String(value).toLowerCase() === known) continue;
+      throw new JJError(
+        'GIT_FORMAT_NOT_SUPPORTED',
+        `The Git repository in ${dir} has ${description}, which isomorphic-git cannot read`,
+        { dir, suggestion: `Use a clone without that setting (${setting} = ${value})` }
+      );
+    }
   }
 
   /**

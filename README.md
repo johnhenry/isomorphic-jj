@@ -584,6 +584,11 @@ await jj.git.push({ remote: 'origin', refs: ['main'] });
 // Import Git refs as bookmarks
 await jj.git.import();
 
+// The Git commit of a change holds the files of the change, not what is on disk or
+// staged now. A push or export warns about commits that 1.15.0 or earlier made with
+// other files, and returns them as `mismatched`; describe({ changeId }) of the
+// oldest one makes it and the later ones again.
+
 // Git users see normal commits
 // JJ users get superior UX
 // Full bidirectional compatibility!
@@ -1202,6 +1207,18 @@ A: Broad semantic parity (tracks Jujutsu through v0.45.1), not every CLI/UX deta
 
 **Q: Can I migrate my Git repo?**
 A: Yes, in place. `jj.git.init()` in an existing Git repository puts a new change on top of the commit that is checked out. It moves no branch and changes no file, except that it adds `.jj/` to `.gitignore`. Uncommitted work is part of the new change. Only the checked-out commit becomes a change; `git log` still shows the older ones. Up to 1.15.0, `git.init()` moved the branch to a new root commit, so with one of those versions make a branch of the old commit first: `git branch before-jj`.
+
+**Q: How do I open a repository that may exist already?**
+A: Call `init()` and go on when it says that there is one:
+
+```javascript
+const jj = await createJJ({ fs, dir, git, http });
+await jj.git.init({ userName: 'You', userEmail: 'you@example.com' }).catch((error) => {
+  if (error.code !== 'ALREADY_INITIALIZED') throw error;
+});
+```
+
+When `init()` failed or was stopped halfway, call it again: it starts over. When it says that the repository is damaged, put `.jj` back from a backup. Without one, move `.jj` away and call `init()` again: your files and the Git commits stay, but the operation log is lost, and so are changes that have no commit.
 
 **Q: Why not just use Git?**
 A: JJ's model genuinely improves common workflows—stable change IDs, fearless undo, no staging confusion, conflicts as data instead of blockers.

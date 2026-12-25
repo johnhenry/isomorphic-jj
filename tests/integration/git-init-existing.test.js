@@ -241,6 +241,178 @@ describe('git.init() in a repository with commits', () => {
   });
 });
 
+describe('git.init() and what comes after it', () => {
+  let two;
+
+  beforeEach(() => {
+    commit('one', { 'a.txt': '1\n' });
+    two = commit('two', { 'a.txt': '2\n' });
+  });
+
+  it('looking at the commit that was checked out does not make it again', async () => {
+    run('update-ref', 'refs/remotes/origin/main', two);
+    await init();
+    const { changeId, parents } = await current();
+    await jj.write({ path: 'd.txt', data: 'd' });
+    await jj.describe({ message: 'three' });
+    await jj.edit({ changeId: parents[0] });
+    await jj.edit({ changeId });
+    expect(run('log', '--format=%s', 'main')).toBe('three\ntwo\none');
+    expect(parentOf('main')).toBe(two);
+  });
+
+  it('git.import() of another branch leaves this one where it is', async () => {
+    run('checkout', '-q', '-b', 'side', 'HEAD~1');
+    commit('side', { 's.txt': 's' });
+    run('checkout', '-q', 'main');
+    const before = gitState();
+    await init();
+    await jj.git.import();
+    expect(gitState()).toEqual(before);
+  });
+
+  const itWithLinks = process.platform === 'win32' ? it.skip : it;
+  itWithLinks.each([['as committed'], ['with another target']])(
+    'keeps links to a directory and to nothing, %s',
+    async (how) => {
+      fs.mkdirSync(at('dir'));
+      fs.mkdirSync(at('dir2'));
+      const link = (first, second) => {
+        for (const [name, target] of Object.entries({ first, second })) {
+          fs.rmSync(at(name), { force: true });
+          fs.symlinkSync(target, at(name));
+        }
+      };
+      const targets = () => ['first', 'second'].map((name) => fs.readlinkSync(at(name)));
+      link('dir', 'nowhere');
+      run('add', '-A');
+      commit('links', { 'dir/c.txt': 'c', 'dir2/c.txt': 'c' });
+      if (how === 'with another target') link('dir2', 'elsewhere');
+      const expected = targets();
+
+      await init();
+      const { changeId, parents } = await current();
+      await jj.edit({ changeId: parents[0] });
+      expect(targets()).toEqual(['dir', 'nowhere']);
+      await jj.edit({ changeId });
+      expect(targets()).toEqual(expected);
+      await jj.new({ message: 'next' });
+      expect(targets()).toEqual(expected);
+      await jj.describe({ message: 'next' });
+      expect(run('show', 'main:first')).toBe(expected[0]);
+      expect(run('show', 'main:second')).toBe(expected[1]);
+      expect(run('ls-tree', '-r', '--name-only', 'main')).not.toContain('first/');
+    }
+  );
+});
+
+describe('git.init() that did not finish', () => {
+  /** @returns {any} `fs`, whose writes fail from the given one on */
+  const stoppedAt = (limit) => {
+    let count = 0;
+    const promises = new Proxy(fs.promises, {
+      get: (target, name) => {
+        if (!['writeFile', 'rename'].includes(name)) return target[name];
+        return async (...args) => {
+          if (count++ >= limit) throw new Error('stopped');
+          return await target[name](...args);
+        };
+      },
+    });
+    return { fs: { ...fs, promises }, isStopped: () => count > limit };
+  };
+
+  it.each([
+    ['with commits', true],
+    ['without commits', false],
+  ])(
+    'can run again after a stop at any write, %s',
+    async (_, hasCommits) => {
+      let stops = 0;
+      for (let limit = 0; ; limit++) {
+        fs.rmSync(dir, { recursive: true });
+        fs.mkdirSync(dir);
+        if (hasCommits) {
+          run('init', '-q', '-b', 'main');
+          commit('one', { 'a.txt': '1\n' });
+        }
+        const stopped = stoppedAt(limit);
+        jj = await createJJ({ fs: stopped.fs, dir, git, http: {} });
+        const isDone = await jj.git.init(user).then(
+          () => true,
+          () => false
+        );
+        if (!stopped.isStopped()) break;
+        stops++;
+
+        jj = await open();
+        await jj.git.init(user).catch((error) => {
+          // Only the last steps were missing.
+          if (error.code !== 'ALREADY_INITIALIZED') throw error;
+        });
+        jj = await open();
+        await jj.write({ path: 'b.txt', data: 'b' });
+        await jj.describe({ message: 'next' });
+        const log = run('log', '--format=%s', 'main').split('\n');
+        expect({ limit, isDone, first: log[0] }).toEqual({ limit, isDone, first: 'next' });
+        if (hasCommits) expect(log).toEqual(['next', 'one']);
+      }
+      expect(stops).toBeGreaterThan(20);
+    },
+    120000
+  );
+
+  it('is not taken for one whose state.json is missing', async () => {
+    commit('one', { 'a.txt': '1\n' });
+    await init();
+    await jj.describe({ message: 'two' });
+    fs.rmSync(at('.jj/working_copy/default/state.json'));
+    const graph = fs.readFileSync(at('.jj/repo/store/graph.json'), 'utf8');
+    const again = (await open()).git.init(user);
+    await expect(again).rejects.toMatchObject({
+      code: 'ALREADY_INITIALIZED',
+      message: expect.stringContaining('damaged'),
+    });
+    expect(fs.readFileSync(at('.jj/repo/store/graph.json'), 'utf8')).toBe(graph);
+  });
+});
+
+it('git.init() refuses a repository made by jj', async () => {
+  commit('one', { 'a.txt': '1\n' });
+  fs.mkdirSync(at('.jj/repo/op_heads/heads'), { recursive: true });
+  put(`.jj/repo/op_heads/heads/${'a'.repeat(128)}`, '');
+  const before = gitState();
+  await expect(init()).rejects.toMatchObject({
+    code: 'ALREADY_INITIALIZED',
+    message: expect.stringContaining('made by jj'),
+  });
+  expect(gitState()).toEqual(before);
+  expect(fs.readdirSync(at('.jj/repo'))).toEqual(['op_heads']);
+});
+
+it.each([
+  ['objectformat', 'sha256'],
+  ['refstorage', 'reftable'],
+])('git.init() refuses extensions.%s = %s', async (name, value) => {
+  commit('one', { 'a.txt': '1\n' });
+  fs.appendFileSync(at('.git/config'), `[extensions]\n\t${name} = ${value}\n`);
+  await expect(init()).rejects.toMatchObject({ code: 'GIT_FORMAT_NOT_SUPPORTED' });
+  expect(fs.existsSync(at('.jj'))).toBe(false);
+});
+
+it('says how to change an index with version 4', async () => {
+  commit('one', { 'a.txt': '1\n' });
+  await init();
+  run('update-index', '--index-version', '4');
+  await expect(jj.describe({ message: 'two' })).rejects.toMatchObject({
+    code: 'GIT_INDEX_DAMAGED',
+    suggestion: expect.stringContaining('--index-version 2'),
+  });
+  run('update-index', '--index-version', '2');
+  await jj.describe({ message: 'two' });
+  expect(run('log', '--format=%s', 'main')).toBe('two\none');
+});
+
 it('git.init() in a repository without commits begins with a root change', async () => {
   put('x.txt', 'x');
   run('add', 'x.txt');

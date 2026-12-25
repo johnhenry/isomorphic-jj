@@ -423,7 +423,9 @@ Initialize a new JJ repository.
 }
 ```
 
-**Returns**: `Promise<{ changeId: string }>`
+**Returns**: `Promise<void>`
+
+Throws `ALREADY_INITIALIZED` when there is a repository. With a `git` option it does the same as [`jj.git.init()`](#jjgitinitoptions).
 
 **Example**:
 ```javascript
@@ -1023,11 +1025,18 @@ console.log(preview.wouldAbsorb); // true
 - Streamline iterative development workflows
 
 **Algorithm**:
-1. For each modified line in working copy
-2. Find which ancestor change last modified that line
-3. Group modifications by ancestor
-4. Update each ancestor with its grouped modifications
-5. Rebuild descendants to inherit changes
+1. Compare each modified file with the parent change, line by line
+2. Changed and deleted lines go to the ancestor that wrote them
+3. Added lines go to the ancestor that wrote the lines around them
+4. Added lines between lines of two ancestors stay in the working copy. So do lines
+   that replace lines of two ancestors, unless there are as many new lines as old ones
+5. Descendants of the updated ancestors get the same lines
+
+Ancestors that are pushed already are changed too. In particular, `absorb()` right after
+`git.init()` in an existing Git repository can rewrite the commit that was checked out.
+
+A binary file goes as a whole to the ancestor that wrote it last. Files on disk do not
+change.
 
 ---
 
@@ -1706,9 +1715,16 @@ as they are; only `.jj/` is added to `.gitignore`. The next command that records
 change, such as `describe()`, makes a commit and moves the current branch to it, as
 `git commit` does. With a detached `HEAD`, only `HEAD` moves.
 
-Throws `ALREADY_INITIALIZED` when there is a `.jj` repository (open it with
-`createJJ()`), and `GIT_WORKTREE_NOT_SUPPORTED` in a directory made by
-`git worktree add`.
+Throws, and changes nothing:
+- `ALREADY_INITIALIZED` when there is a `.jj` repository, also one made by `jj`. Open
+  your own with `createJJ()`. One that an earlier `init()` did not finish is started
+  again.
+- `GIT_WORKTREE_NOT_SUPPORTED` in a directory made by `git worktree add`.
+- `GIT_FORMAT_NOT_SUPPORTED` for a Git repository with SHA-256 object IDs or a reftable.
+
+The commit that was checked out is a change like any other afterwards. `edit()` alone
+leaves its commit as it is. `absorb()`, `squash()`, or `describe()` of that change can
+rewrite it, also when it is pushed already; the remote then rejects the next push.
 
 **CLI equivalent**: `jj git init`
 
@@ -1777,6 +1793,8 @@ await jj.git.import();
 // Export JJ bookmarks to Git
 await jj.git.export();
 ```
+
+A Git commit is made from the files recorded in its change, with `.gitignore` applied to files that Git does not track yet. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`.
 
 ---
 

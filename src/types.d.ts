@@ -76,6 +76,8 @@ export interface Change {
   description: string;
   timestamp: Date;
   fileSnapshot?: Record<string, FileSnapshot>;
+  /** The files of `fileSnapshot` that are executable. */
+  executables?: string[];
   metadata?: Record<string, any>;
 }
 
@@ -718,6 +720,18 @@ export interface GitExportArgs {
 }
 
 /**
+ * A change whose Git commit does not have exactly the content of the change. Only
+ * commits made by 1.15.0 or earlier can be like that. `describe({ changeId })`
+ * makes the commit again, and those of its descendants.
+ */
+export interface CommitMismatch {
+  changeId: ChangeID;
+  commitId: CommitID;
+  /** Files that differ, or whose content the older version did not record. */
+  files: string[];
+}
+
+/**
  * Git clone arguments (matches `jj git clone`)
  */
 export interface GitCloneArgs {
@@ -1132,6 +1146,12 @@ export interface JJ extends EventTarget {
   mergeDrivers: MergeDriverRegistry;
 
   // Repository lifecycle
+  /**
+   * Rejects with `ALREADY_INITIALIZED` when there is a repository already: `createJJ()`
+   * is enough to open it. After an `init()` that did not finish, it can be called again.
+   * With a Git backend also with `GIT_WORKTREE_NOT_SUPPORTED` in an additional Git
+   * worktree, and with `GIT_FORMAT_NOT_SUPPORTED` for SHA-256 object IDs or a reftable.
+   */
   init(opts?: InitOptions): Promise<void>;
 
   // File operations
@@ -1353,11 +1373,14 @@ export interface JJ extends EventTarget {
 
   // Git operations (only available with Git backend)
   git?: {
+    /** Rejects as {@link JJ.init} does. */
     init(opts?: InitOptions): Promise<void>;
     fetch(args?: RemoteFetchArgs): Promise<void>;
-    push(args?: RemotePushArgs): Promise<void>;
+    push(args?: RemotePushArgs): Promise<{ mismatched?: CommitMismatch[]; [key: string]: any }>;
     import(): Promise<{ imported: string[] }>;
-    export(args?: GitExportArgs): Promise<{ exported: string[] }>;
+    export(
+      args?: GitExportArgs
+    ): Promise<{ exported: string[]; mismatched?: CommitMismatch[] }>;
     clone(args: GitCloneArgs): Promise<{ url: string; directory: string; ref: string }>;
     root(): Promise<{ root: string; gitDir: string }>;
     remote: {
