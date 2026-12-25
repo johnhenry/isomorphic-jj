@@ -29,10 +29,11 @@ const isLinked = (fullPath) =>
 /**
  * @param {string} dir
  * @param {any} [error] - Why it is not known
+ * @param {string} [code]
  */
-const isTracked = (dir, error) =>
+const isTracked = (dir, error, code = 'TRACKED_METADATA') =>
   new JJError(
-    'TRACKED_METADATA',
+    code,
     error
       ? `Cannot tell whether Git tracks the .jj directory of ${dir}: ${error.message}`
       : `Git tracks the .jj directory of ${dir}`,
@@ -52,7 +53,7 @@ const isTracked = (dir, error) =>
  * @returns {boolean} True for an error of this file, to be passed on as it is
  */
 export const isMetadataError = (error) =>
-  error?.code === 'LINKED_METADATA' || error?.code === 'TRACKED_METADATA';
+  ['LINKED_METADATA', 'TRACKED_METADATA', 'GIT_INDEX_DAMAGED'].includes(error?.code);
 
 /**
  * @param {any} fs
@@ -183,7 +184,8 @@ async function assertNotIn(fs, index, directory, dir) {
       throw isTracked(dir, error);
     }
     if (result) return result;
-    throw isTracked(dir, new Error(`${file} is damaged, or in a format that is not known`));
+    const damaged = new Error(`${file} is damaged, or in a format that is not known`);
+    throw isTracked(dir, damaged, 'GIT_INDEX_DAMAGED');
   };
   const { tracked, shared } = await read(index);
   if (tracked || (shared && (await read(join(dirname(index), `sharedindex.${shared}`))).tracked)) {

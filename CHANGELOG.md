@@ -79,8 +79,8 @@
   `.jj` on purpose, for example to another disk, make it a real directory, or move
   the whole repository there and open it by its real path. A `.jj` file, as in a
   workspace, still works.
-- They throw `TRACKED_METADATA` when Git tracks `.jj`, or when the Git index is damaged
-  and nobody can tell, and so does an open repository after a pull that brings one:
+- They throw `TRACKED_METADATA` when Git tracks `.jj`, and `GIT_INDEX_DAMAGED` when
+  nobody can tell because the Git index is damaged, and so does an open repository after a pull that brings one:
   the state in it may be made up by someone else. That is also so for a repository in a
   subdirectory of the one that tracks its `.jj`. Take it out of Git with
   `git rm -r --cached .jj` and commit that. Unless the files are your own, delete the
@@ -131,11 +131,15 @@
 
 ### Fixed
 
+- `git.import()` works as the first call after `createJJ()`. It set the bookmarks and
+  then threw `WORKING_COPY_NOT_LOADED`
+  ([#103](https://github.com/johnhenry/isomorphic-jj/issues/103)).
 - A commit that Git made is not taken off its branch any more. After `git commit`,
   `--amend`, `merge`, `rebase` or `pull`, the next `describe()` moved the branch to a
   commit without it, also when it was someone else's. All methods that make commits
   throw `GIT_HEAD_MOVED` then, before they change anything. Call `git.import()`, and
   then `new({ parents: [changeId] })` with the change that has the commit in the error.
+  `git.import()` alone is not enough, and `undo()` of that `new()` protects it again.
   An existing repository is protected from its first new commit on. `git.import()` also
   imports the commit of a detached `HEAD`
   ([#103](https://github.com/johnhenry/isomorphic-jj/issues/103)).
@@ -157,6 +161,20 @@
 - A change keeps its Git commit when nothing in it is different. `edit()` of a change
   made from a commit of your own made that commit again
   ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
+- `squash()` merges a file that both changes edited, as `jj` does, and records a conflict
+  when both edited the same lines. It replaced the file with the one of the source, so
+  newer work in the target was gone. It returns `conflicts`, as `rebase()` does
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- `rebase()` puts edits to different lines of a file together. It reported a conflict for
+  every file that both sides had edited
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- `new({ parents })` records an untracked file that it writes over, in the change it
+  leaves, as `edit()` does
+  ([#119](https://github.com/johnhenry/isomorphic-jj/issues/119)).
+- `squash()` and `rebase()` carry the new files to the changes above, as `jj` does.
+  Those kept the files they had, so their commits looked as if they took the squashed
+  or rebased work back
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
 - Data loss: `squash()`, `rebase()` and `moveChange()` of the working copy took back
   changes that no `describe()` or `commit()` had recorded yet: edited files got their
   old content, and files made with `write()` were deleted. They record the working copy

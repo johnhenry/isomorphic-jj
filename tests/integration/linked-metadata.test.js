@@ -366,7 +366,7 @@ describe('a .jj that Git tracks', () => {
     ]) {
       fs.writeFileSync(at('.git/index'), bytes);
       await expect(createJJ({ fs, dir })).rejects.toMatchObject({
-        ...refused,
+        code: 'GIT_INDEX_DAMAGED',
         message: expect.stringContaining('Cannot tell'),
       });
     }

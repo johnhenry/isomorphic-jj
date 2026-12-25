@@ -3,6 +3,7 @@
  * branch (issue #103).
  */
 
+import { jest } from '@jest/globals';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -35,6 +36,7 @@ const commit = (name) => {
   run('commit', '-q', '-m', `git ${name}`);
 };
 const head = () => run('rev-parse', 'HEAD');
+const current = () => jj.workingCopy.getCurrentChangeId();
 const reaches = (oid) => run('log', '--format=%H', 'HEAD').split('\n').includes(oid);
 /** Everything in .jj, by name. */
 const metadata = () => {
@@ -53,6 +55,8 @@ const describeMine = async () => {
   await jj.write({ path: 'mine', data: 'm' });
   await jj.describe({ message: 'mine' });
 };
+const newest = (operations) =>
+  [...operations].sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1))[0];
 const refused = { code: 'GIT_HEAD_MOVED' };
 
 beforeEach(async () => {
@@ -149,6 +153,84 @@ describe.each(cases)('%s with Git, %s', (name, when) => {
     expect(reaches(made)).toBe(true);
     expect(run('show', 'HEAD:next')).toBe('n');
   });
+
+  it('is protected after git.import() alone, and again after undo()', async () => {
+    await jj.git.import(); // the first call after createJJ()
+    const mine = jj.workingCopy.getCurrentChangeId();
+    await expect(jj.describe({ message: 'x' })).rejects.toMatchObject({
+      ...refused,
+      context: { commitId: made },
+      message: expect.stringMatching(/git\.import\(\).*new\(\{ parents: \[changeId\] \}\)/),
+    });
+    expect(head()).toBe(made);
+    const change = (await jj.log({ revset: 'all()' })).find(({ commitId }) => commitId === made);
+    await jj.new({ parents: [change.changeId] });
+    await jj.undo();
+    await jj.bookmark.set({ name: 'b', changeId: mine });
+    await open();
+    await expect(jj.describe({ message: 'x' })).rejects.toMatchObject(refused);
+    expect(reaches(made)).toBe(true);
+    await jj.new({ parents: [change.changeId] });
+    await jj.describe({ message: 'on top' });
+    expect(run('log', '-1', '--format=%P')).toBe(made);
+  });
+
+  it('can be the new parent of the working copy, or be edited', async () => {
+    await jj.git.import();
+    const mine = jj.workingCopy.getCurrentChangeId();
+    const { changeId } = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === made);
+    await jj.rebase({ changeId: mine, newParent: changeId });
+    expect(run('log', '-1', '--format=%P')).toBe(made);
+    await jj.edit({ changeId });
+    await jj.describe({ message: 'other words' });
+    await jj.edit({ changeId: mine });
+    await jj.describe({ message: 'mine again' });
+    expect(run('log', '-2', '--format=%s')).toBe('mine again\nother words');
+  });
+
+  it.each([
+    ['edit()', (changeId) => jj.edit({ changeId })],
+    ['new()', (changeId) => jj.new({ parents: [changeId] })],
+    ['rebase()', (newParent) => jj.rebase({ changeId: current(), newParent })],
+  ])('is left behind, with a warning, when %s goes somewhere else', async (_, move) => {
+    await jj.git.import();
+    const mine = current();
+    const { changeId } = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === made);
+    await jj.new({ parents: [changeId] });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await move(mine);
+    expect(warn.mock.calls.flat().join()).toContain(`git branch <name> ${made.slice(0, 7)}`);
+    warn.mockRestore();
+    await jj.describe({ message: 'back here' });
+    expect(run('log', '-1', '--format=%s')).toBe('back here');
+  });
+
+  it('stays protected when its change was edited', async () => {
+    await jj.git.import();
+    const { changeId } = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === made);
+    await jj.new({ parents: [changeId] });
+    await jj.describe({ changeId, message: 'reworded' });
+    const reworded = (await jj.graph.getChange(changeId)).commitId;
+    expect(reaches(reworded)).toBe(true);
+    const mark = JSON.parse(metadata()[path.join('repo', 'git_head.json')]);
+    expect(mark.gitCommit).toBe(reworded);
+    await jj.undo();
+    expect(JSON.parse(metadata()[path.join('repo', 'git_head.json')]).gitCommit).toBe(made);
+    await jj.undo();
+    await expect(jj.describe({ message: 'x' })).rejects.toMatchObject(refused);
+  });
+
+  it('comes back into log() with git.import() after operations.restore()', async () => {
+    const operations = await jj.operations.list();
+    await jj.git.import();
+    const all = () => jj.log({ revset: 'all()' });
+    const { changeId } = (await all()).find((c) => c.commitId === made);
+    await jj.new({ parents: [changeId] });
+    await jj.operations.restore({ operation: newest(operations).id });
+    await expect(jj.describe({ message: 'x' })).rejects.toMatchObject(refused);
+    await jj.git.import();
+    expect((await all()).map((c) => c.commitId)).toContain(made);
+  });
 });
 
 describe('Git did not make a commit', () => {
@@ -192,6 +274,21 @@ describe('Git did not make a commit', () => {
       await open();
     },
   };
+
+  it('new() somewhere else after git reset to a commit that git.import() found', async () => {
+    await describeMine();
+    const mine = current();
+    commit('three');
+    const three = head();
+    await jj.git.import();
+    const { changeId } = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === three);
+    await jj.edit({ changeId });
+    await jj.describe({ message: 'reworded' });
+    run('reset', '-q', '--hard', three);
+    await jj.new({ parents: [mine] });
+    await jj.describe({ message: 'later' });
+    expect(run('log', '-1', '--format=%s')).toBe('later');
+  });
 
   it.each(Object.keys(allowed))('%s: describe() goes on', async (name) => {
     await describeMine();
