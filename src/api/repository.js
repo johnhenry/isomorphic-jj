@@ -48,6 +48,8 @@ const TAGS_PATH = 'store/tags.json';
 const GIT_HEAD_PATH = 'repo/git_head.json';
 // Not a file under .jj/: the remotes in Git's own configuration.
 const REMOTES_KEY = 'git/remotes';
+// Option of new() for abandon(): what else its operation does.
+const JOINED = Symbol('joined');
 
 /**
  * Create and initialize a JJ repository instance
@@ -452,6 +454,17 @@ export async function createJJ(options) {
   });
 
   /**
+   * As modesOf(), also for a change that has its files only in its Git commit.
+   *
+   * @param {any} change
+   * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[] }>}
+   */
+  const contentOf = async (change) => ({
+    ...(await modesOf(change)),
+    fileSnapshot: await filesOf(change),
+  });
+
+  /**
    * Which files are executable once what `own` did to `base` is done to `onto`.
    *
    * @param {{ fileSnapshot: Record<string, string>, executables: string[] }} own
@@ -808,16 +821,16 @@ export async function createJJ(options) {
         above.add(id);
     }
     const before = async (/** @type {string} */ id) =>
-      modesOf(changeSnapshot[id] || (await graph.getChange(id)));
+      contentOf(changeSnapshot[id] || (await graph.getChange(id)));
 
     for (const changeId of await jj._topologicalSort([...above])) {
       if (settled.includes(changeId)) continue;
       const change = await graph.getChange(changeId);
-      let { fileSnapshot, executables } = await modesOf(change);
+      let { fileSnapshot, executables } = await contentOf(change);
       for (const parentId of (changeSnapshot[changeId] || change).parents || []) {
         const was = await before(parentId);
         const newParentId = insteadOf[parentId] || parentId;
-        const now = await modesOf(await graph.getChange(newParentId));
+        const now = await contentOf(await graph.getChange(newParentId));
         executables = replayExecutables({ fileSnapshot, executables }, was, now);
         const files = { ...was.fileSnapshot, ...now.fileSnapshot, ...fileSnapshot };
         /** @type {Record<string, string>} */
@@ -832,12 +845,27 @@ export async function createJJ(options) {
         }
         fileSnapshot = replayed;
       }
-      if (isSameContent({ fileSnapshot, executables }, await modesOf(change))) continue;
+      if (isSameContent({ fileSnapshot, executables }, await contentOf(change))) continue;
       changeSnapshot[changeId] ??= structuredClone(change);
       change.fileSnapshot = fileSnapshot;
       change.executables = executables;
       await graph.updateChange(change);
     }
+  };
+
+  /**
+   * After a command recorded what is on disk in a change: carry the difference to the
+   * changes above it.
+   *
+   * @param {string} changeId
+   * @param {Record<string, any>} changeSnapshot - Has the change as it was before.
+   *   Gets the changes above it as they were
+   * @returns {Promise<void>}
+   */
+  const carryUp = async (changeId, changeSnapshot) => {
+    const now = await contentOf(await graph.getChange(changeId));
+    if (isSameContent(await contentOf(changeSnapshot[changeId]), now)) return;
+    await rebaseChangesAbove(changeSnapshot, [changeId]);
   };
 
   /**
@@ -1495,7 +1523,6 @@ export async function createJJ(options) {
         const wcId = workingCopy.getCurrentChangeId();
         const change = await graph.getChange(wcId);
         if (change) {
-          const oldFileSnapshot = change.fileSnapshot ? structuredClone(change.fileSnapshot) : {};
           // Issue #48 (R3 / "silent re-snapshot"): this used to mutate the
           // graph (and rebase descendants) with no operation recorded at
           // all — the comment above even called it out as reconciling
@@ -1528,13 +1555,9 @@ export async function createJJ(options) {
           // in the same enclosing scope and this function only ever runs
           // after `jj` is fully constructed, so the self-reference is safe
           // (same pattern used elsewhere in this file, e.g. `jj.new(...)`).
-          // Issue #48 (R1): pass `changeSnapshot` through as the 4th arg so
-          // a rebased descendant's pre-rebase state is captured too — see
-          // `_rebuildDescendants`'s doc comment.
-          const descendants = await jj._findDescendants(wcId, null);
-          if (descendants.length > 0) {
-            await jj._rebuildDescendants(wcId, null, oldFileSnapshot, changeSnapshot);
-          }
+          // Issue #48 (R1): `changeSnapshot` gets a rebased descendant's
+          // pre-rebase state too.
+          await carryUp(wcId, changeSnapshot);
 
           await oplog.recordOperation({
             timestamp: new Date().toISOString(),
@@ -3378,7 +3401,7 @@ export async function createJJ(options) {
       // Snapshot the change record itself from BEFORE this operation mutates
       // it in place, so undo() can restore ChangeGraph content (not just
       // on-disk files/working-copy pointer) — mirrors fileSnapshotBefore above.
-      const changeSnapshotBefore = structuredClone(change);
+      const changeSnapshot = { [targetChangeId]: structuredClone(change) };
 
       // Dispatch change:updating event (preventable)
       await dispatchEventAsync(jj, 'change:updating', {
@@ -3416,6 +3439,7 @@ export async function createJJ(options) {
 
       // Save the updated change (middleware will sync to Git)
       await graph.updateChange(change);
+      await carryUp(targetChangeId, changeSnapshot);
 
       // Record operation with filesystem snapshot from BEFORE operation
       await oplog.recordOperation({
@@ -3430,7 +3454,7 @@ export async function createJJ(options) {
         // Snapshot of the affected ChangeGraph node from BEFORE this
         // operation ran, so undo() can restore in-place content mutations
         // (e.g. the description change below) — not just files/pointers.
-        changeSnapshot: { [targetChangeId]: changeSnapshotBefore },
+        changeSnapshot,
         view: {
           bookmarks: {},
           remoteBookmarks: {},
@@ -3633,6 +3657,10 @@ export async function createJJ(options) {
           changeSnapshot[currentChangeId] = structuredClone(currentChange);
           recordFiles(currentChange, fileSnapshot);
           await graph.updateChange(currentChange);
+          // The edit goes with the change that abandon() abandons.
+          if (!(/** @type {any} */ (args)[JOINED])) {
+            await carryUp(currentChangeId, changeSnapshot);
+          }
         }
       }
 
@@ -3697,6 +3725,9 @@ export async function createJJ(options) {
 
       await workingCopy.setCurrentChange(newChangeId);
 
+      const joined = /** @type {any} */ (args)[JOINED];
+      if (joined) await joined.apply(changeSnapshot);
+
       // Record operation with filesystem snapshot
       await oplog.recordOperation({
         timestamp: new Date().toISOString(),
@@ -3705,7 +3736,7 @@ export async function createJJ(options) {
           email: user.email,
           hostname: 'localhost',
         },
-        description: `new change ${newChangeId.slice(0, 8)}`,
+        description: joined?.description || `new change ${newChangeId.slice(0, 8)}`,
         parents: [],
         // See issue #29: lets undo()/redo()/operations.restore() reverse
         // the existing records this op updated in place (the old
@@ -3717,7 +3748,7 @@ export async function createJJ(options) {
         view: {
           bookmarks: {},
           remoteBookmarks: {},
-          heads: [newChangeId],
+          heads: joined ? await computeCurrentHeads() : [newChangeId],
           workingCopy: newChangeId,
           fileSnapshot, // Store filesystem state before operation
         },
@@ -3844,19 +3875,9 @@ export async function createJJ(options) {
           // matching real jj's automatic rebase-on-edit. edit() itself is a
           // pure checkout and never mutates content, so this is the actual
           // moment content changes and the right place to propagate.
-          // Issue #48 (R1/R3): pass `changeSnapshot` through as the 4th arg
-          // so a rebased descendant's pre-rebase state is captured into the
-          // SAME op this method records below, not lost the moment
-          // `_rebuildDescendants` mutates it.
-          const descendants = await this._findDescendants(wcId, null);
-          if (descendants.length > 0) {
-            await this._rebuildDescendants(
-              wcId,
-              null,
-              changeSnapshot[wcId].fileSnapshot,
-              changeSnapshot
-            );
-          }
+          // Issue #48 (R1/R3): a rebased descendant's pre-rebase state is
+          // captured into the SAME op this method records below.
+          await carryUp(wcId, changeSnapshot);
         }
       } catch {
         // Best-effort content refresh (including descendant propagation).
@@ -4228,21 +4249,12 @@ export async function createJJ(options) {
           // still have the OLD content and need the same rebase-on-edit
           // treatment applied at the other two commit sites.
           //
-          // Issue #48 (R1): pass `changeSnapshot` itself as the 4th arg
-          // so every rebased descendant's pre-rebase state lands in the
+          // Issue #48 (R1): pass `changeSnapshot` itself so every rebased descendant's pre-rebase state lands in the
           // SAME object this method already records into the op below —
           // previously only `previousChangeId`'s own before-state was
           // captured, so undo()/operations.restore() had no way to
           // reverse the descendant rebase itself.
-          const descendants = await this._findDescendants(previousChangeId, null);
-          if (descendants.length > 0) {
-            await this._rebuildDescendants(
-              previousChangeId,
-              null,
-              changeSnapshot[previousChangeId].fileSnapshot,
-              changeSnapshot
-            );
-          }
+          await carryUp(previousChangeId, changeSnapshot);
         }
       }
 
@@ -5471,44 +5483,59 @@ export async function createJJ(options) {
         timestamp: new Date().toISOString(),
       });
 
-      // Snapshot BEFORE mutating so undo()/redo()/operations.restore() can
-      // reverse the abandon (un-abandon this change, un-reparent children)
-      // — see issue #29.
-      /** @type {Record<string, any>} */
-      const changeSnapshot = { [changeId]: structuredClone(change) };
+      const description = `abandon change ${changeId.slice(0, 8)}`;
+      const apply = async (/** @type {Record<string, any>} */ changeSnapshot) => {
+        // Snapshot BEFORE mutating so undo()/redo()/operations.restore() can
+        // reverse the abandon (un-abandon this change, un-reparent children)
+        // — see issue #29.
+        changeSnapshot[changeId] ??= structuredClone(change);
+        change.abandoned = true;
+        await graph.updateChange(change);
 
-      change.abandoned = true;
-      await graph.updateChange(change);
+        // Re-parent children onto the abandoned change's own parent(s)
+        // (issue #30: this used to leave children pointing at the now-
+        // abandoned commit). Matches real `jj abandon`: the abandoned
+        // change is elided from the graph and its children attach directly
+        // to whatever it was attached to.
+        await reparentChildrenOnto(changeId, change.parents, changeSnapshot);
+      };
 
-      // Re-parent children onto the abandoned change's own parent(s)
-      // (issue #30: this used to leave children pointing at the now-
-      // abandoned commit). Matches real `jj abandon`: the abandoned
-      // change is elided from the graph and its children attach directly
-      // to whatever it was attached to.
-      await reparentChildrenOnto(changeId, change.parents, changeSnapshot);
+      // If @ is the change to abandon, it can't stay there — real jj moves @ to
+      // a new empty change on the abandoned change's own parent(s) (issue #38).
+      // That is one operation, so that one undo() reverts it (issue #80).
+      let newWorkingCopyChange;
+      if (wasWorkingCopy) {
+        newWorkingCopyChange = await jj.new({
+          parents: change.parents || [],
+          [JOINED]: { description, apply },
+        });
+      } else {
+        /** @type {Record<string, any>} */
+        const changeSnapshot = {};
+        await apply(changeSnapshot);
 
-      // Record operation
-      await oplog.recordOperation({
-        timestamp: new Date().toISOString(),
-        user: { name: user.name, email: user.email, hostname: 'localhost' },
-        description: `abandon change ${changeId.slice(0, 8)}`,
-        parents: [],
-        changeSnapshot,
-        view: {
-          bookmarks: {},
-          remoteBookmarks: {},
-          // issue #43(1): this used to hard-code `[]`, dropping every live
-          // head from the recorded operation (including any untouched
-          // sibling branch — "two sibling changes report only one head
-          // between them"). computeCurrentHeads() reflects the actual
-          // repo-wide head set right after this abandon (and its
-          // reparenting) ran, before the compensating jj.new() below (if
-          // any) records its own separate operation.
-          heads: await computeCurrentHeads(),
-          workingCopy: workingCopy.getCurrentChangeId(),
-          fileSnapshot: fileSnapshotBefore,
-        },
-      });
+        // Record operation
+        await oplog.recordOperation({
+          timestamp: new Date().toISOString(),
+          user: { name: user.name, email: user.email, hostname: 'localhost' },
+          description,
+          parents: [],
+          changeSnapshot,
+          view: {
+            bookmarks: {},
+            remoteBookmarks: {},
+            // issue #43(1): this used to hard-code `[]`, dropping every live
+            // head from the recorded operation (including any untouched
+            // sibling branch — "two sibling changes report only one head
+            // between them"). computeCurrentHeads() reflects the actual
+            // repo-wide head set right after this abandon (and its
+            // reparenting) ran.
+            heads: await computeCurrentHeads(),
+            workingCopy: workingCopy.getCurrentChangeId(),
+            fileSnapshot: fileSnapshotBefore,
+          },
+        });
+      }
 
       // Dispatch change:abandoned event (informational)
       await dispatchEventAsync(
@@ -5523,14 +5550,7 @@ export async function createJJ(options) {
         { cancelable: false }
       );
 
-      // If @ was pointing at the change we just abandoned, it can't stay
-      // there — real jj moves @ to a new empty change on the abandoned
-      // change's own parent(s) (issue #38). Reuse new()'s own "create an
-      // empty change with given parents" logic rather than duplicating it
-      // — this is exactly the workaround callers had to reach for
-      // themselves (`new({ parents: [parentOfAt] })` before abandoning).
-      if (wasWorkingCopy) {
-        const newWorkingCopyChange = await jj.new({ parents: change.parents || [] });
+      if (newWorkingCopyChange) {
         return { ...change, newWorkingCopyChangeId: newWorkingCopyChange.changeId };
       }
 
@@ -6392,179 +6412,6 @@ export async function createJJ(options) {
         descendant.fileSnapshot = newSnapshot;
         descendant.executables = executables;
         await graph.updateChange(descendant);
-      }
-    },
-
-    /**
-     * Rebuild descendants of a change to inherit updates
-     *
-     * Track descendant modifications and reapply them on top of updated parent.
-     *
-     * @private
-     * @param {string} ancestorId - The ancestor change that was updated
-     * @param {string} stopAtChangeId - Don't rebuild this change (usually working copy)
-     * @param {Record<string, string>} [originalAncestorSnapshot] - The
-     *   ancestor's fileSnapshot as it was BEFORE the caller's own
-     *   `graph.updateChange()` for `ancestorId` ran. Callers must invoke this
-     *   function AFTER committing the ancestor's new content (that's the
-     *   natural order — the ancestor's content must exist before its
-     *   descendants can be rebased onto it), but that means a live
-     *   `graph.getChange(ancestorId).fileSnapshot` read inside this function
-     *   would already see the NEW content. For the ancestor's DIRECT
-     *   children, this function compares each descendant's stale content
-     *   against "the original parent state" to figure out which lines are
-     *   the descendant's own edits; if that "original" state were actually
-     *   the already-new ancestor content, every line of the stale
-     *   descendant would look like a deliberate edit (stale != new) and get
-     *   preserved verbatim — silently reproducing the staleness instead of
-     *   fixing it. Passing the pre-mutation snapshot here lets the ancestor's
-     *   direct children be diffed against the correct baseline. Deeper
-     *   descendants are unaffected (their own immediate parent hasn't been
-     *   mutated yet when this function reads it, so the live read is
-     *   correct for them). Optional for backward compatibility.
-     * @param {Record<string, any>} [outChangeSnapshot] - If provided,
-     *   populated with `{[descendantId]: fullRecordBeforeRebuild}` for every
-     *   descendant this call actually mutates, BEFORE the mutation —
-     *   matching the `oplog.recordOperation({changeSnapshot})` convention
-     *   used everywhere else in this file (see computeGraphReversal's doc
-     *   comment). Every caller mutates the graph via `graph.updateChange()`
-     *   here without this, so `undo()`/`redo()`/`operations.restore()` had
-     *   nothing to reverse a rebased descendant's content with — the
-     *   descendant rebase itself was simply never recorded in the operation
-     *   (issue #48, R1). Callers should merge this into their own
-     *   `changeSnapshot` before calling `oplog.recordOperation()`.
-     */
-    async _rebuildDescendants(
-      ancestorId,
-      stopAtChangeId,
-      originalAncestorSnapshot,
-      outChangeSnapshot
-    ) {
-      // Find all descendants of ancestorId
-      const allChanges = graph.getAll();
-
-      // Store original parent states before any modifications
-      const originalParentStates = new Map();
-      for (const change of allChanges) {
-        if (change.parents && change.parents.length > 0) {
-          const parentId = change.parents[0];
-          const parent = await graph.getChange(parentId);
-          if (parent) {
-            const parentSnapshot =
-              parentId === ancestorId && originalAncestorSnapshot !== undefined
-                ? JSON.parse(JSON.stringify(originalAncestorSnapshot))
-                : JSON.parse(JSON.stringify(parent.fileSnapshot || {}));
-            const before = parentId === ancestorId && outChangeSnapshot?.[ancestorId];
-            originalParentStates.set(change.changeId, {
-              parentId,
-              parentSnapshot,
-              executables: (await modesOf(before || parent)).executables,
-            });
-          }
-        }
-      }
-
-      const descendants = [];
-
-      // BFS to find all descendants
-      const queue = [ancestorId];
-      const visited = new Set([ancestorId]);
-
-      while (queue.length > 0) {
-        const currentId = queue.shift();
-
-        // Find children of current change
-        for (const change of allChanges) {
-          if (change.changeId === stopAtChangeId) {
-            // Don't rebuild the working copy itself
-            continue;
-          }
-
-          if (
-            change.parents &&
-            change.parents.includes(currentId) &&
-            !visited.has(change.changeId)
-          ) {
-            visited.add(change.changeId);
-            queue.push(change.changeId);
-            descendants.push(change.changeId);
-          }
-        }
-      }
-
-      // Sort descendants by depth (parents before children)
-      // This ensures we update parents before their children
-      const sorted = await this._topologicalSort(descendants);
-
-      // Rebuild each descendant by reapplying its modifications on top of updated parent
-      for (const descendantId of sorted) {
-        const descendant = await graph.getChange(descendantId);
-        if (!descendant || !descendant.parents || descendant.parents.length === 0) {
-          continue;
-        }
-
-        // Get parent's CURRENT (updated) state
-        const parent = await graph.getChange(descendant.parents[0]);
-        if (!parent || !parent.fileSnapshot) {
-          continue;
-        }
-
-        // Get parent's ORIGINAL (before absorb) state
-        const originalState = originalParentStates.get(descendantId);
-        if (!originalState || originalState.parentId !== descendant.parents[0]) {
-          // Parent relationship changed or no original state, just use current
-          // parent. Not exercised by any current caller (each always builds
-          // `originalParentStates` from a fresh, internally-consistent scan
-          // immediately before this loop runs, with no mutation in between --
-          // see the loop above) -- left as defensive dead code, matching its
-          // pre-existing, already-untested state before issue #48 rather than
-          // adding an `outChangeSnapshot` capture branch here that could never
-          // be exercised either.
-          descendant.fileSnapshot = { ...parent.fileSnapshot };
-          descendant.executables = await commitFiles.executables(parent);
-          await graph.updateChange(descendant);
-          continue;
-        }
-
-        const originalParentSnapshot = originalState.parentSnapshot;
-        const executables = replayExecutables(
-          await modesOf(descendant),
-          { fileSnapshot: originalParentSnapshot, executables: originalState.executables },
-          await modesOf(parent)
-        );
-
-        // For each file, track which lines the descendant modified from original parent
-        // then reapply those modifications to the updated parent
-        /** @type {Record<string, any>} */
-        const newSnapshot = {};
-
-        const allFiles = new Set([
-          ...Object.keys(descendant.fileSnapshot || {}),
-          ...Object.keys(parent.fileSnapshot || {}),
-          ...Object.keys(originalParentSnapshot || {}),
-        ]);
-
-        for (const filePath of allFiles) {
-          const entry = replayFile(
-            entryOf(descendant.fileSnapshot, filePath),
-            entryOf(originalParentSnapshot, filePath),
-            entryOf(parent.fileSnapshot, filePath)
-          );
-          if (entry !== undefined) newSnapshot[filePath] = entry;
-        }
-
-        if (outChangeSnapshot && !(descendantId in outChangeSnapshot)) {
-          outChangeSnapshot[descendantId] = structuredClone(descendant);
-        }
-        descendant.fileSnapshot = newSnapshot;
-        descendant.executables = executables;
-        await graph.updateChange(descendant);
-
-        // Update the original parent state for this descendant's children
-        originalParentStates.set(descendantId, {
-          parentId: descendantId,
-          parentSnapshot: JSON.parse(JSON.stringify(descendant.fileSnapshot)),
-        });
       }
     },
 

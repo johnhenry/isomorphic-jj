@@ -189,6 +189,9 @@
 - `squash()` into the change that is checked out writes the files of the source to disk.
   The next `describe()` dropped them from the change
   ([#105](https://github.com/johnhenry/isomorphic-jj/issues/105)).
+- `abandon()` of the checked-out change is one operation. It was two, so after one
+  `undo()` the abandoned change was checked out, and new work went into it
+  ([#80](https://github.com/johnhenry/isomorphic-jj/issues/80)).
 - `git.export()` and `git.push()` also report a commit without the latest files of its
   change when the program was stopped before it made the new commit, or when
   `createJJ()` was called without `git`
@@ -250,6 +253,11 @@
   `mismatched`; `describe({ changeId })` of the oldest one makes it and the later
   ones again. That does not remove anything from a remote
   ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- `describe()`, `commit()` and `new()` carry an edit in a change to the changes above
+  it, as `snapshot()` does. Those kept the old content, so they looked as if they
+  took the edit back. An edit in the second parent of a merge reaches the merge too,
+  also from `snapshot()` and `edit()`
+  ([#93](https://github.com/johnhenry/isomorphic-jj/issues/93)).
 - `duplicate()` of a change that has its files only in its Git commit, as older versions
   imported them, gave the copy the files of the parent. `describe()` of the working copy
   by its change ID records deleted files, and one that throws `SNAPSHOT_FILE_FAILED` no
