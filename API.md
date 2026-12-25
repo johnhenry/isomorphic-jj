@@ -423,7 +423,9 @@ Initialize a new JJ repository.
 }
 ```
 
-**Returns**: `Promise<{ changeId: string }>`
+**Returns**: `Promise<void>`
+
+Throws `ALREADY_INITIALIZED` when there is a repository. With a `git` option it does the same as [`jj.git.init()`](#jjgitinitoptions).
 
 **Example**:
 ```javascript
@@ -1040,6 +1042,9 @@ console.log(preview.wouldAbsorb); // true
 4. Added lines between lines of two ancestors stay in the working copy. So do lines
    that replace lines of two ancestors, unless there are as many new lines as old ones
 5. Descendants of the updated ancestors get the same lines
+
+Ancestors that are pushed already are changed too. In particular, `absorb()` right after
+`git.init()` in an existing Git repository can rewrite the commit that was checked out.
 
 A binary file goes as a whole to the ancestor that wrote it last. Files on disk do not
 change.
@@ -1713,7 +1718,25 @@ await jj.workspace.forget({ name: 'external-workspace' });
 ## Git Operations
 
 ### `jj.git.init(options?)`
-Initialize Git backend.
+Create `.jj`, and `.git` when there is none.
+
+In a Git repository that has commits, the working copy becomes a new change on top of
+the commit that is checked out. No branch moves, and the Git index and your files stay
+as they are; only `.jj/` is added to `.gitignore`. The next command that records the
+change, such as `describe()`, makes a commit on top of it and moves the current branch
+there. Later ones make that commit again, as `git commit --amend` does, and `new()` adds
+one. With a detached `HEAD`, only `HEAD` moves.
+
+Throws, and changes nothing:
+- `ALREADY_INITIALIZED` when there is a `.jj` repository, also one made by `jj`. Open
+  your own with `createJJ()`. One that an earlier `init()` did not finish is started
+  again.
+- `GIT_WORKTREE_NOT_SUPPORTED` in a directory made by `git worktree add`.
+- `GIT_FORMAT_NOT_SUPPORTED` for a Git repository with SHA-256 object IDs or a reftable.
+
+The commit that was checked out is a change like any other afterwards. `edit()` alone
+leaves its commit as it is. `absorb()`, `squash()`, or `describe()` of that change can
+rewrite it, also when it is pushed already; the remote then rejects the next push.
 
 **CLI equivalent**: `jj git init`
 
@@ -1782,6 +1805,19 @@ await jj.git.import();
 // Export JJ bookmarks to Git
 await jj.git.export();
 ```
+
+**Commits made with Git**: after `git commit`, `git commit --amend`, `git merge`, `git rebase`, `git pull`, or a switch to a branch with commits of its own, `HEAD` is at a commit that the working copy is not on top of. The next commit would take that one off the branch, so `describe()`, `commit()`, `new()` and the other methods that make commits throw `GIT_HEAD_MOVED` and change nothing. `status()` and `diff()` work, but do not record files then. Go on from the commit like this:
+
+```javascript
+await jj.git.import();
+const commitId = '…'; // error.context.commitId, or `git rev-parse HEAD`
+const change = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === commitId);
+await jj.new({ parents: [change.changeId] });
+```
+
+`git.import()` alone is not enough: the working copy has to be on top of the commit. Instead of `new()`, `rebase({ changeId, newParent })` puts your change on it, and `edit()` checks it out. `undo()` of these protects the commit again.
+
+What you changed since the last `describe()` is in the change that was checked out before, also when the Git commit has it too. A switch to an older branch, a new branch and `git reset` to an earlier commit need none of this.
 
 A Git commit is made from the files recorded in its change, with `.gitignore` applied to files that Git does not track yet. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`. They also print a warning for every change whose files have the markers of an unresolved conflict, because its commit has them too.
 

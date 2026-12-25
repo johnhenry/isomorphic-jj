@@ -591,10 +591,12 @@ await jj.git.import();
 
 // Git users see normal commits
 // JJ users get superior UX
-// Full bidirectional compatibility!
 ```
 
-**Git interop works seamlessly:**
+After a commit made with Git, the methods that make commits throw `GIT_HEAD_MOVED` until
+you [go on from that commit](API.md#jjgitimport-jjgitexport).
+
+**Git shows what JJ made:**
 ```bash
 cd my-repo
 git log --oneline          # See commits from JJ
@@ -1206,7 +1208,19 @@ A: Comparable to isomorphic-git for Git operations. JJ metadata (JSON) is fast i
 A: Broad semantic parity (tracks Jujutsu through v0.45.1), not every CLI/UX detail — it's a library, not a terminal UI. See [ROADMAP.md](./ROADMAP.md) for what's planned and what's deliberately out of scope.
 
 **Q: Can I migrate my Git repo?**
-A: Not in place, for now. `jj.git.init()` on an existing Git repository does not import its history: it starts a new root commit and moves the default branch (`main`) to it, so the earlier commits are no longer reachable from that branch. Back up the repository, or note the branch's commit ID, before running it on one.
+A: Yes, in place. `jj.git.init()` in an existing Git repository puts a new change on top of the commit that is checked out. It moves no branch and changes no file, except that it adds `.jj/` to `.gitignore`. Uncommitted work is part of the new change. Only the checked-out commit becomes a change; `git log` still shows the older ones. Up to 1.15.0, `git.init()` moved the branch to a new root commit, so with one of those versions make a branch of the old commit first: `git branch before-jj`.
+
+**Q: How do I open a repository that may exist already?**
+A: Call `init()` and go on when it says that there is one:
+
+```javascript
+const jj = await createJJ({ fs, dir, git, http });
+await jj.git.init({ userName: 'You', userEmail: 'you@example.com' }).catch((error) => {
+  if (error.code !== 'ALREADY_INITIALIZED') throw error;
+});
+```
+
+When `init()` failed or was stopped halfway, call it again: it starts over. When it says that the repository is damaged, put `.jj` back from a backup. Without one, move `.jj` away and call `init()` again: your files and the Git commits stay, but the operation log is lost, and so are changes that have no commit.
 
 **Q: Why not just use Git?**
 A: JJ's model genuinely improves common workflows—stable change IDs, fearless undo, no staging confusion, conflicts as data instead of blockers.
