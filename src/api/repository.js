@@ -2144,7 +2144,7 @@ export async function createJJ(options) {
         }
         parents = targetChange.parents;
       } else if (args.parents) {
-        parents = Array.isArray(args.parents) ? args.parents : [args.parents];
+        parents = Array.isArray(args.parents) ? [...new Set(args.parents)] : [args.parents];
       } else if (args.from) {
         parents = [args.from];
       } else {
@@ -5334,15 +5334,17 @@ export async function createJJ(options) {
       // A parent P is redundant if there exists another parent Q such that P is an ancestor of Q
       /** @type {any[]} */
       const redundantParents = [];
+      // The same parent twice is an ancestor of itself, but one of them has to stay.
+      const parents = [...new Set(change.parents)];
 
-      for (let i = 0; i < change.parents.length; i++) {
-        const parentP = change.parents[i];
+      for (let i = 0; i < parents.length; i++) {
+        const parentP = parents[i];
 
         // Check if parentP is an ancestor of any other parent
-        for (let j = 0; j < change.parents.length; j++) {
+        for (let j = 0; j < parents.length; j++) {
           if (i === j) continue;
 
-          const parentQ = change.parents[j];
+          const parentQ = parents[j];
 
           // Get all ancestors of parentQ
           const ancestorIds = await revset.getAncestors(parentQ);
@@ -5358,7 +5360,7 @@ export async function createJJ(options) {
       }
 
       // If no redundant parents found, nothing changed
-      if (redundantParents.length === 0) {
+      if (redundantParents.length === 0 && parents.length === change.parents.length) {
         return {
           changeId: args.revision,
           simplified: false,
@@ -5366,9 +5368,7 @@ export async function createJJ(options) {
       }
 
       // Remove redundant parents
-      change.parents = change.parents.filter(
-        (/** @type {any} */ p) => !redundantParents.includes(p)
-      );
+      change.parents = parents.filter((p) => !redundantParents.includes(p));
       await graph.updateChange(change);
 
       // Record operation
