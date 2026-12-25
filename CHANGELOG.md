@@ -129,6 +129,10 @@
   Added lines between lines of two changes stay in the working copy, as in `jj`. The
   changes above an updated one keep their own lines in the same way
   ([#83](https://github.com/johnhenry/isomorphic-jj/issues/83)).
+- Data loss: `git.clone()` into a directory that already has a Git repository deleted
+  its `.git` when the clone failed, for example without a network. It throws
+  `CLONE_FAILED` now before it does anything
+  ([#99](https://github.com/johnhenry/isomorphic-jj/issues/99)).
 - The Git commit of a change holds exactly the files of the change. It was made
   from the files on disk and in the Git index, so a deleted, moved or renamed file
   stayed in later commits, and a commit made for a change that was not checked out
