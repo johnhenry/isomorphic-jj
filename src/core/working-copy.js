@@ -69,6 +69,12 @@ export class WorkingCopy {
      * @type {string[]}
      */
     this.submodules = [];
+
+    /**
+     * Names that are links in the change that is checked out, or in its parents.
+     * @type {Set<string>}
+     */
+    this.links = new Set();
   }
 
   /**
@@ -103,7 +109,9 @@ export class WorkingCopy {
 
     if (!data) {
       throw new JJError('STORAGE_CORRUPT', `${workspacePath} not found`, {
-        suggestion: 'Initialize repository with init()',
+        suggestion:
+          'Initialize repository with init(). When there is a repository that lost this ' +
+          'file, init() leaves it alone and says what to do',
         workspaceId: this.workspaceId,
       });
     }
@@ -330,6 +338,10 @@ export class WorkingCopy {
         const full = `${current}/${name}`;
         const rel = prefix ? `${prefix}/${name}` : name;
         let stats;
+        if (this.links.has(rel) && (await this.lstat(full))?.isSymbolicLink?.()) {
+          results.push(rel);
+          continue;
+        }
         try {
           stats = await this.fs.promises.stat(full);
         } catch {
@@ -348,6 +360,15 @@ export class WorkingCopy {
 
     await recurse(this.dir, '');
     return results;
+  }
+
+  /**
+   * @param {string} fullPath
+   * @returns {Promise<any>} Its stats, of the link itself for a link, or null
+   */
+  async lstat(fullPath) {
+    const { promises } = this.fs;
+    return await (promises.lstat || promises.stat).call(promises, fullPath).catch(() => null);
   }
 
   /**
@@ -388,7 +409,9 @@ export class WorkingCopy {
 
       let stats;
       try {
-        stats = await this.fs.promises.stat(`${this.dir}/${rel}`);
+        const fullPath = `${this.dir}/${rel}`;
+        if (this.links.has(rel)) stats = await this.lstat(fullPath);
+        if (!stats?.isSymbolicLink?.()) stats = await this.fs.promises.stat(fullPath);
       } catch {
         continue;
       }

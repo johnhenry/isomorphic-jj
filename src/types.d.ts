@@ -1146,6 +1146,13 @@ export interface JJ extends EventTarget {
   mergeDrivers: MergeDriverRegistry;
 
   // Repository lifecycle
+  /**
+   * Rejects with `ALREADY_INITIALIZED` when there is a repository already: `createJJ()`
+   * is enough to open it. After an `init()` that did not finish, it can be called again.
+   * With a Git backend also with `GIT_WORKTREE_NOT_SUPPORTED` in an additional Git
+   * worktree, with `GIT_FORMAT_NOT_SUPPORTED` for SHA-256 object IDs or a reftable, and
+   * with `GIT_SPARSE_CHECKOUT` when `git sparse-checkout` left files out.
+   */
   init(opts?: InitOptions): Promise<void>;
 
   // File operations
@@ -1367,9 +1374,11 @@ export interface JJ extends EventTarget {
 
   // Git operations (only available with Git backend)
   git?: {
+    /** Rejects as {@link JJ.init} does. */
     init(opts?: InitOptions): Promise<void>;
     fetch(args?: RemoteFetchArgs): Promise<void>;
     push(args?: RemotePushArgs): Promise<{ mismatched?: CommitMismatch[]; [key: string]: any }>;
+    /** Also needed to go on after `GIT_HEAD_MOVED`: a commit was made with Git. */
     import(): Promise<{ imported: string[] }>;
     export(
       args?: GitExportArgs

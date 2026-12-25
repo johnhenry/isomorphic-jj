@@ -55,12 +55,21 @@ export class IsomorphicGitBackend {
    * @returns {Promise<void>}
    */
   async init(opts = {}) {
+    await this.checkRepository();
     try {
       await git.init({
         fs: this.fs,
         dir: this.dir,
         defaultBranch: opts.defaultBranch || 'main',
       });
+      // Left out above when an earlier init stopped before it.
+      const { promises } = this.fs;
+      const gitDir = await promises.stat(`${this.dir}/.git`);
+      if (gitDir.isDirectory() && !(await promises.stat(`${this.dir}/.git/HEAD`).catch(() => null)))
+        await promises.writeFile(
+          `${this.dir}/.git/HEAD`,
+          `ref: refs/heads/${opts.defaultBranch || 'main'}\n`
+        );
 
       // Create .jj/repo structure for jj CLI compatibility
       await this._createJJRepoStructure();
@@ -414,7 +423,7 @@ export class IsomorphicGitBackend {
    * Read a commit and list every file in its tree.
    *
    * @param {string} commitId
-   * @returns {Promise<{tree: string, parents: string[], files: Map<string, {oid: string, mode: string}>}>}
+   * @returns {Promise<{tree: string, parents: string[], files: Map<string, {oid: string, mode: string}>, message: string, author: any, committer: any}>}
    */
   async readCommitFiles(commitId) {
     const { fs, dir } = this;
@@ -429,7 +438,18 @@ export class IsomorphicGitBackend {
       }
     };
     await read(commit.tree, '');
-    return { tree: commit.tree, parents: commit.parent, files };
+    const { message, author, committer } = commit;
+    return { tree: commit.tree, parents: commit.parent, files, message, author, committer };
+  }
+
+  /**
+   * @param {string} commitId
+   * @param {string} ancestor
+   * @returns {Promise<boolean>} False also when the history is not there to tell
+   */
+  async descendsFrom(commitId, ancestor) {
+    const { fs, dir } = this;
+    return git.isDescendent({ fs, dir, oid: commitId, ancestor, depth: -1 }).catch(() => false);
   }
 
   /**
@@ -489,6 +509,14 @@ export class IsomorphicGitBackend {
       await git.listFiles({ fs: this.fs, dir: this.dir });
       return true;
     } catch (error) {
+      const start = await this.fs.promises.readFile(file).catch(() => []);
+      if (String.fromCharCode(...start.slice(0, 4)) === 'DIRC' && start[7] === 4) {
+        throw new JJError('GIT_INDEX_DAMAGED', `The Git index ${file} has version 4`, {
+          path: file,
+          originalError: error,
+          suggestion: 'Run "git update-index --index-version 2". That keeps what is staged',
+        });
+      }
       throw new JJError('GIT_INDEX_DAMAGED', `Cannot read the Git index ${file}`, {
         path: file,
         originalError: error,
@@ -859,6 +887,95 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * Throw for a repository that isomorphic-git cannot work with. It would fail later,
+   * with an error that does not say why.
+   *
+   * @returns {Promise<void>}
+   */
+  async checkRepository() {
+    await this.checkSparseCheckout();
+    if (await this._isLinkedWorktree()) {
+      throw new JJError('GIT_WORKTREE_NOT_SUPPORTED', `${this.dir} is an additional Git worktree`, {
+        dir: this.dir,
+        suggestion:
+          'isomorphic-git does not see the branches of the repository from there. Use the ' +
+          'main worktree, and workspace.add() for more directories',
+      });
+    }
+    const { fs, dir } = this;
+    /** @type {Array<[string, string, string]>} */
+    const formats = [
+      ['extensions.objectformat', 'sha1', 'SHA-256 object IDs'],
+      ['extensions.refstorage', 'files', 'refs stored as a reftable'],
+    ];
+    for (const [setting, known, description] of formats) {
+      const value = await git.getConfig({ fs, dir, path: setting }).catch(() => undefined);
+      if (value === undefined || String(value).toLowerCase() === known) continue;
+      throw new JJError(
+        'GIT_FORMAT_NOT_SUPPORTED',
+        `The Git repository in ${dir} has ${description}, which isomorphic-git cannot read`,
+        { dir, suggestion: `Use a clone without that setting (${setting} = ${value})` }
+      );
+    }
+  }
+
+  /**
+   * Throw when `git sparse-checkout` leaves files out of the directory: they look like
+   * files that were deleted, and the next commit would delete them.
+   *
+   * @returns {Promise<void>}
+   */
+  async checkSparseCheckout() {
+    const gitDir = await this._gitDir();
+    let isSparse = false;
+    // The second one is where Git puts the setting. It counts more than the first.
+    for (const name of ['config', 'config.worktree']) {
+      const text = await this.fs.promises
+        .readFile(`${gitDir}/${name}`, 'utf8')
+        .catch((/** @type {any} */ error) => {
+          if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return '';
+          throw error;
+        });
+      const settings = String(text).matchAll(/^[ \t]*sparseCheckout\b[ \t]*(?:=[ \t]*"?(\w*))?/gim);
+      for (const [, value = 'true'] of settings) isSparse = /^(true|yes|on|[1-9]\d*)$/i.test(value);
+    }
+    if (!isSparse) return;
+    throw new JJError(
+      'GIT_SPARSE_CHECKOUT',
+      `Git has only some of the files of ${this.dir} checked out (git sparse-checkout), and ` +
+        'the next commit would delete the others, so nothing was changed',
+      { dir: this.dir, suggestion: 'Get all files with "git sparse-checkout disable"' }
+    );
+  }
+
+  /**
+   * @private
+   * @returns {Promise<string>} `.git`, or the directory that a `.git` file names
+   */
+  async _gitDir() {
+    const file = `${this.dir}/.git`;
+    const text = await this.fs.promises.readFile(file, 'utf8').catch(() => null);
+    if (text === null) return file;
+    const gitdir = String(text)
+      .replace(/^gitdir: /, '')
+      .trimEnd();
+    return /^([/\\]|[a-z]:)/i.test(gitdir) ? gitdir : `${this.dir}/${gitdir}`;
+  }
+
+  /**
+   * @private
+   * @returns {Promise<boolean>} Whether `git worktree add` made this directory
+   */
+  async _isLinkedWorktree() {
+    try {
+      await this.fs.promises.stat(`${await this._gitDir()}/commondir`);
+      return true;
+    } catch {
+      return false; // no .git yet, a directory, or the .git file of a submodule
+    }
+  }
+
+  /**
    * Create minimal .jj/repo structure for jj CLI compatibility
    * @private
    */
@@ -905,20 +1022,8 @@ export class IsomorphicGitBackend {
     const viewId = randomHex(64);
     const emptyTreeId = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'; // Git's empty tree hash
 
-    // Get the initial commit from Git
-    let initialCommitId = '0000000000000000000000000000000000000000';
-    try {
-      const headOid = await git.resolveRef({
-        fs: this.fs,
-        dir: this.dir,
-        ref: 'HEAD',
-      });
-      if (headOid) {
-        initialCommitId = randomHex(64);
-      }
-    } catch (error) {
-      // No initial commit yet
-    }
+    // The root of jj. jj finds the commits of the Git repository itself.
+    const initialCommitId = '0000000000000000000000000000000000000000';
 
     // Create checkout file
     const checkout = new JJCheckout(this.fs, this.dir);

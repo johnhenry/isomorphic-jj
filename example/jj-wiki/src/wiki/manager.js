@@ -29,7 +29,7 @@ export class WikiManager extends EventEmitter {
       await this.jj.git.init({ userName, userEmail });
       console.log(`✅ Wiki initialized at ${dir}`);
     } catch (err) {
-      if (err.code !== 'ALREADY_EXISTS') throw err;
+      if (err.code !== 'ALREADY_INITIALIZED') throw err;
       console.log(`✅ Using existing wiki at ${dir}`);
     }
 

@@ -27,7 +27,10 @@ import { utf8Decode } from '../utils/bytes.js';
 import { isWorkingCopyPath } from '../utils/validation.js';
 
 /** @typedef {{ oid: string, mode: string }} GitFile */
-/** @typedef {{ tree: string, parents: string[], files: Map<string, GitFile> }} GitCommit */
+/**
+ * @typedef {{ tree: string, parents: string[], files: Map<string, GitFile>, message?: string,
+ *   author?: any, committer?: any }} GitCommit
+ */
 
 const EXECUTABLE = '100755';
 const SUBMODULE = '160000';
@@ -96,6 +99,28 @@ export class CommitFiles {
   }
 
   /**
+   * @param {any} change
+   * @param {string} tree
+   * @param {string[]} parents
+   * @returns {Promise<boolean>} Whether the commit it has already is the right one. The
+   *   time at which it was committed does not matter
+   */
+  async isCommitOf(change, tree, parents) {
+    const commit = await this.commitOf(change);
+    if (!commit?.author || commit.tree !== tree) return false;
+    const seconds = Math.floor(new Date(change.author.timestamp).getTime() / 1000);
+    const isPerson = (/** @type {any} */ a, /** @type {any} */ b) =>
+      a.name === b.name && a.email === b.email;
+    return (
+      commit.parents.join() === parents.join() &&
+      commit.message?.trimEnd() === change.description.trimEnd() &&
+      commit.author.timestamp === seconds &&
+      isPerson(commit.author, change.author) &&
+      isPerson(commit.committer, change.committer)
+    );
+  }
+
+  /**
    * `git gc` deletes objects that no ref leads to, also while this process runs.
    *
    * @param {string} oid
@@ -153,7 +178,7 @@ export class CommitFiles {
    * from its Git commit.
    *
    * @param {string} commitId
-   * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[], gitTree: string, gitParents: string[], importedParents: string[] }>}
+   * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[], gitTree: string, gitParents: string[], importedParents: string[], importedCommit: string }>}
    */
   async read(commitId) {
     const { tree, parents, files } = await this.backend.readCommitFiles(commitId);
@@ -180,6 +205,7 @@ export class CommitFiles {
       gitTree: tree,
       gitParents: parents,
       importedParents: parents,
+      importedCommit: commitId,
     };
   }
 
