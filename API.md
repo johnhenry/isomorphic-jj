@@ -423,7 +423,9 @@ Initialize a new JJ repository.
 }
 ```
 
-**Returns**: `Promise<{ changeId: string }>`
+**Returns**: `Promise<void>`
+
+Throws `ALREADY_INITIALIZED` when there is a repository. With a `git` option it does the same as [`jj.git.init()`](#jjgitinitoptions).
 
 **Example**:
 ```javascript
@@ -1029,6 +1031,9 @@ console.log(preview.wouldAbsorb); // true
 4. Added lines between lines of two ancestors stay in the working copy. So do lines
    that replace lines of two ancestors, unless there are as many new lines as old ones
 5. Descendants of the updated ancestors get the same lines
+
+Ancestors that are pushed already are changed too. In particular, `absorb()` right after
+`git.init()` in an existing Git repository can rewrite the commit that was checked out.
 
 A binary file goes as a whole to the ancestor that wrote it last. Files on disk do not
 change.
@@ -1702,7 +1707,24 @@ await jj.workspace.forget({ name: 'external-workspace' });
 ## Git Operations
 
 ### `jj.git.init(options?)`
-Initialize Git backend.
+Create `.jj`, and `.git` when there is none.
+
+In a Git repository that has commits, the working copy becomes a new change on top of
+the commit that is checked out. No branch moves, and the Git index and your files stay
+as they are; only `.jj/` is added to `.gitignore`. The next command that records the
+change, such as `describe()`, makes a commit and moves the current branch to it, as
+`git commit` does. With a detached `HEAD`, only `HEAD` moves.
+
+Throws, and changes nothing:
+- `ALREADY_INITIALIZED` when there is a `.jj` repository, also one made by `jj`. Open
+  your own with `createJJ()`. One that an earlier `init()` did not finish is started
+  again.
+- `GIT_WORKTREE_NOT_SUPPORTED` in a directory made by `git worktree add`.
+- `GIT_FORMAT_NOT_SUPPORTED` for a Git repository with SHA-256 object IDs or a reftable.
+
+The commit that was checked out is a change like any other afterwards. `edit()` alone
+leaves its commit as it is. `absorb()`, `squash()`, or `describe()` of that change can
+rewrite it, also when it is pushed already; the remote then rejects the next push.
 
 **CLI equivalent**: `jj git init`
 

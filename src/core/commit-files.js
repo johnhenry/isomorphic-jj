@@ -27,7 +27,10 @@ import { utf8Decode } from '../utils/bytes.js';
 import { isWorkingCopyPath } from '../utils/validation.js';
 
 /** @typedef {{ oid: string, mode: string }} GitFile */
-/** @typedef {{ tree: string, parents: string[], files: Map<string, GitFile> }} GitCommit */
+/**
+ * @typedef {{ tree: string, parents: string[], files: Map<string, GitFile>, message?: string,
+ *   author?: any, committer?: any }} GitCommit
+ */
 
 const EXECUTABLE = '100755';
 const SUBMODULE = '160000';
@@ -93,6 +96,28 @@ export class CommitFiles {
     if (this.commits.size >= 16) this.commits.delete([...this.commits.keys()][0]);
     this.commits.set(change.commitId, commit);
     return commit;
+  }
+
+  /**
+   * @param {any} change
+   * @param {string} tree
+   * @param {string[]} parents
+   * @returns {Promise<boolean>} Whether the commit it has already is the right one. The
+   *   time at which it was committed does not matter
+   */
+  async isCommitOf(change, tree, parents) {
+    const commit = await this.commitOf(change);
+    if (!commit?.author || commit.tree !== tree) return false;
+    const seconds = Math.floor(new Date(change.author.timestamp).getTime() / 1000);
+    const isPerson = (/** @type {any} */ a, /** @type {any} */ b) =>
+      a.name === b.name && a.email === b.email;
+    return (
+      commit.parents.join() === parents.join() &&
+      commit.message?.trimEnd() === change.description.trimEnd() &&
+      commit.author.timestamp === seconds &&
+      isPerson(commit.author, change.author) &&
+      isPerson(commit.committer, change.committer)
+    );
   }
 
   /**

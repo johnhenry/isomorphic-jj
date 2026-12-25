@@ -309,10 +309,11 @@ export async function createJJ(options) {
   };
 
   /**
-   * Tell the working copy which directories are checked-out submodules. They have a
+   * Tell the working copy which names are links, and which directories are
+   * checked-out submodules. They have a
    * repository of their own, and a commit names only which commit of it belongs there.
    */
-  const findSubmodules = async () => {
+  const findSpecialFiles = async () => {
     const change = baseGraph.nodes.get(workingCopy.state?.changeId);
     /** @type {string[]} */
     const found = [];
@@ -321,6 +322,14 @@ export async function createJJ(options) {
       if (await contents.lstat(`${dir}/${name}/.git`)) found.push(name);
     }
     workingCopy.submodules = found;
+
+    // Links to a directory or to nothing are files of a change that records them.
+    workingCopy.links = new Set();
+    for (const id of [change?.changeId, ...(change?.parents || [])]) {
+      for (const [name, entry] of Object.entries(baseGraph.nodes.get(id)?.fileSnapshot || {})) {
+        if (linkTarget(/** @type {string} */ (entry)) !== null) workingCopy.links.add(name);
+      }
+    }
   };
 
   /**
@@ -352,7 +361,7 @@ export async function createJJ(options) {
     // Entries the working-copy change or its parent already has are used again
     // for the same content, so that unchanged files compare equal.
     const change = baseGraph.nodes.get(workingCopy.getCurrentChangeId());
-    await findSubmodules();
+    await findSpecialFiles();
     const inSubmodule = (/** @type {string} */ name) =>
       workingCopy.submodules.some((submodule) => name.startsWith(`${submodule}/`));
     const parent = change && baseGraph.nodes.get(change.parents?.[0]);
@@ -651,7 +660,10 @@ export async function createJJ(options) {
     for (const filePath of Object.keys(snapshot)) {
       if (outside.has(filePath)) continue;
       const fullPath = path.join(dir, filePath);
-      const stats = await fs.promises.stat(fullPath).catch(() => contents.lstat(fullPath));
+      const isLink = linkTarget(snapshot[filePath]) !== null;
+      const stats = isLink
+        ? await contents.lstat(fullPath)
+        : await fs.promises.stat(fullPath).catch(() => contents.lstat(fullPath));
       if (!stats) continue; // kept
       await workingCopy.trackFile(filePath, {
         mtime: stats.mtime,
@@ -1291,7 +1303,7 @@ export async function createJJ(options) {
     let result;
     try {
       await graph.load();
-      await findSubmodules();
+      await findSpecialFiles();
       result = await workingCopy.snapshot();
     } catch {
       return null; // best-effort; don't let snapshotting break the operation
@@ -1473,13 +1485,17 @@ export async function createJJ(options) {
       email,
       timestamp: new Date(timestamp).getTime(),
     });
-    const commitId = await gitBackend.createCommit({
-      message: change.description,
-      author: person(change.author),
-      committer: person(change.committer),
-      parents,
-      ...(tree && { tree }),
-    });
+    // One that says the same already stays: it may be pushed, signed, or made by Git.
+    const isSame = tree && (await commitFiles.isCommitOf(change, tree, parents));
+    const commitId = isSame
+      ? change.commitId
+      : await gitBackend.createCommit({
+          message: change.description,
+          author: person(change.author),
+          committer: person(change.committer),
+          parents,
+          ...(tree && { tree }),
+        });
 
     if (change.commitId !== commitId) replaced.set(change.commitId, change.changeId);
     change.commitId = commitId;
@@ -1525,6 +1541,88 @@ export async function createJJ(options) {
         }
       );
     }
+  };
+
+  /**
+   * @param {string} commitId
+   * @returns {Promise<any>} A change for a commit that was made with Git
+   */
+  const readGitCommit = async (commitId) => {
+    const { commit } = await (
+      await import('isomorphic-git')
+    ).default.readCommit({
+      fs,
+      dir,
+      oid: commitId,
+    });
+    const signature = (/** @type {any} */ { name, email, timestamp }) => ({
+      name,
+      email,
+      timestamp: new Date(timestamp * 1000).toISOString(),
+    });
+    return {
+      changeId: generateChangeId(),
+      commitId,
+      parents: [],
+      tree: commitId,
+      author: signature(commit.author),
+      committer: signature(commit.committer),
+      description: commit.message.trimEnd(),
+      timestamp: signature(commit.committer).timestamp,
+      ...(await commitFiles.read(commitId)),
+    };
+  };
+
+  /**
+   * init() starts with an empty graph, so running it again would drop every change.
+   * Only one that stopped halfway can run again: it has recorded no operation yet.
+   */
+  const assertNotInitialized = async () => {
+    // Not `storage`, which remembers what it has read.
+    const read = (/** @type {string} */ name) =>
+      fs.promises.readFile(path.join(dir, '.jj', name), 'utf8').then(String, () => null);
+    const has = async (/** @type {string} */ name) =>
+      Boolean(await contents.lstat(path.join(dir, '.jj', name)));
+
+    const metadata = await contents.lstat(path.join(dir, '.jj'));
+    if (!metadata) return;
+    if (!metadata.isFile?.()) {
+      if (!(await has('repo/store/graph.json'))) {
+        // A git.init() that stopped halfway makes op_log before the other directories.
+        const heads = path.join(dir, '.jj/repo/op_heads/heads');
+        if (await has('repo/op_log')) return;
+        if ((await fs.promises.readdir(heads).catch(() => [])).length === 0) return;
+        throw new JJError('ALREADY_INITIALIZED', `There is a repository made by jj in ${dir}`, {
+          dir,
+          suggestion:
+            'isomorphic-jj cannot open it, and jj could not open it either after init(). ' +
+            'Use a clone made with git',
+        });
+      }
+      if (!(await has(`working_copy/${workingCopy.workspaceId}/state.json`))) {
+        const operations = await read('repo/op_log/oplog.jsonl');
+        let count = Infinity;
+        try {
+          count = Object.keys(
+            JSON.parse((await read('repo/store/graph.json')) || '').changes
+          ).length;
+        } catch {
+          // Damaged. Nobody can tell what was in it.
+        }
+        // init() itself makes one change, and one for the commit it finds.
+        if (!operations?.trim() && count <= 2) return;
+        throw new JJError('ALREADY_INITIALIZED', `The repository in ${dir} is damaged`, {
+          dir,
+          suggestion:
+            'Its state.json is missing. Put .jj back from a backup, or move .jj away and run ' +
+            'init() again: that keeps your files and the Git commits, but not the operation log',
+        });
+      }
+    }
+    throw new JJError('ALREADY_INITIALIZED', `There is a repository in ${dir} already`, {
+      dir,
+      suggestion: 'Use it as it is: createJJ() is enough to open a repository',
+    });
   };
 
   /**
@@ -1903,6 +2001,7 @@ export async function createJJ(options) {
       }
 
       // Otherwise, initialize without Git backend (mock backend, etc.)
+      await assertNotInitialized();
       await storage.init();
 
       // Initialize user config first
@@ -3325,7 +3424,7 @@ export async function createJJ(options) {
     async snapshot() {
       await graph.load();
       await workingCopy.load();
-      await findSubmodules();
+      await findSpecialFiles();
       const result = await workingCopy.snapshot();
 
       // Disk content itself is not mutated by this call (it's a read,
@@ -6400,7 +6499,9 @@ export async function createJJ(options) {
     git: {
       /**
        * Initialize a new Git-backed JJ repository
-       * Matches `jj git init` CLI command
+       * Matches `jj git init --colocate`. In a Git repository that has commits, the
+       * working copy becomes a new change on top of the commit that is checked out.
+       * No branch moves, and the files and the Git index stay as they are.
        *
        * @param {Record<string, any>} opts - Initialization options
        */
@@ -6411,12 +6512,17 @@ export async function createJJ(options) {
           });
         }
 
+        await assertNotInitialized();
+        await gitBackend.checkRepository?.();
+        await storage.init();
+
         // Initialize Git backend
         await gitBackend.init({
           defaultBranch: opts.defaultBranch || 'main',
         });
 
-        await storage.init();
+        const headCommitId = gitBackend.readCommitFiles && (await gitBackend.readRef('HEAD'));
+        const head = headCommitId ? await readGitCommit(headCommitId) : null;
 
         // Initialize user config first
         await userConfig.init({
@@ -6431,13 +6537,13 @@ export async function createJJ(options) {
         await conflicts.init();
         await workspaces.init();
 
-        // Create root change
+        // Create root change, or the working copy's change on top of HEAD
         const rootChangeId = generateChangeId();
         const user = /** @type {any} */ (userConfig.getUser());
         const rootChange = {
           changeId: rootChangeId,
           commitId: '0000000000000000000000000000000000000000',
-          parents: [],
+          parents: head ? [head.changeId] : [],
           tree: '0000000000000000000000000000000000000000',
           author: {
             name: user.name,
@@ -6449,12 +6555,24 @@ export async function createJJ(options) {
             email: user.email,
             timestamp: new Date().toISOString(),
           },
-          description: '(root)',
+          description: head ? '(no description)' : '(root)',
           timestamp: new Date().toISOString(),
         };
 
-        await graph.addChange(rootChange);
-        await workingCopy.init(rootChangeId);
+        if (head) {
+          // Not through `graph`: that makes a commit and moves the branch to it. The
+          // next command that records the change does.
+          await baseGraph.addChange(head);
+          await baseGraph.addChange(rootChange);
+          await workingCopy.init(rootChangeId);
+          await findSpecialFiles();
+          await workingCopy.snapshot();
+          recordFiles(rootChange, await snapshotFilesystem());
+          await baseGraph.updateChange(rootChange);
+        } else {
+          await graph.addChange(rootChange);
+          await workingCopy.init(rootChangeId);
+        }
 
         // Record init operation
         await oplog.recordOperation({
