@@ -179,6 +179,8 @@ describe('a link in .jj', () => {
   describe('workspace.remove() checks the directory that it deletes', () => {
     /** A list of workspaces that names `place`, and a directory that looks like one. */
     const removeAt = async (place, { opened = dir, pointer = `${dir}/.jj` } = {}) => {
+      for (const old of [at('.jj'), path.join(base, 'new')])
+        fs.rmSync(old, { recursive: true, force: true });
       const jj = await createJJ({ fs, dir });
       await jj.init(user);
       const { id, path: own } = await jj.workspace.add({ path: path.join(base, 'new') });

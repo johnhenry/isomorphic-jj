@@ -123,9 +123,10 @@ describe('symbolic links to directories', () => {
     });
 
     it('leaves out a nested .git, linked or not', async () => {
-      await put('sub/.git/config', 'x');
-      await put('sub/f.txt', 'f');
+      await put('sub/f.txt', 'f'); // tracked before there is a repository around it
       await link('../outside', 'sub/deeper');
+      await jj.snapshot();
+      await put('sub/.git/config', 'x');
       await fs.promises.mkdir(at('other'));
       await link('../../outside', 'other/.git');
       await jj.snapshot();
@@ -150,6 +151,7 @@ describe('symbolic links to directories', () => {
     };
 
     beforeEach(async () => {
+      await fs.promises.rm(at('.jj'), { recursive: true });
       await open({ git, http });
       await jj.git.init({ userName: 'T', userEmail: 't@example.com' });
     });
