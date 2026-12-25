@@ -19,6 +19,7 @@ import * as path from '../utils/posix-path.js';
 import { JJError } from '../utils/errors.js';
 import { bytesToHex, utf8Encode } from '../utils/bytes.js';
 import { mkdirp } from '../utils/mkdirp.js';
+import { isWorkingCopyPath } from '../utils/validation.js';
 
 /** Largest text file kept in the snapshot itself, in bytes. */
 export const MAX_INLINE_SIZE = 1024 * 1024;
@@ -90,26 +91,6 @@ function storedReference(entry) {
   if (!entry.startsWith(STORED)) return null;
   const match = /^([0-9a-f]{64}):(\d+)$/.exec(entry.slice(STORED.length));
   return match && { hash: match[1], size: Number(match[2]) };
-}
-
-/** Characters that macOS ignores in file names. */
-const IGNORED_IN_NAMES = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
-
-/**
- * @param {string} filePath - Path relative to the repository
- * @returns {boolean} True for a file inside it that is not in .git or .jj, under
- *   any spelling that macOS or Windows take for those
- */
-export function isWorkingCopyPath(filePath) {
-  if (filePath === '' || filePath.startsWith('/') || filePath.includes('\0')) return false;
-  return filePath.split(/[/\\]/).every((part) => {
-    if (part === '..' || /^[a-z]:/i.test(part)) return false;
-    const name = part
-      .replace(IGNORED_IN_NAMES, '')
-      .split(':')[0]
-      .replace(/[. ]+$/, '');
-    return !['.git', '.jj', 'git~1'].includes(name.toLowerCase());
-  });
 }
 
 /** @param {string} filePath @returns {string} The path without leading slashes */

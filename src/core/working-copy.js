@@ -5,7 +5,7 @@
  */
 
 import { JJError } from '../utils/errors.js';
-import { validateChangeId, validatePath } from '../utils/validation.js';
+import { isWorkingCopyPath, validateChangeId, validatePath } from '../utils/validation.js';
 
 /** Size of a tracked file that no snapshot has seen: snapshot() reports it as added. */
 export const NOT_RECORDED = -1;
@@ -61,6 +61,8 @@ export class WorkingCopy {
     this.dir = dir;
     this.workspaceId = workspaceId;
     this.state = null;
+    /** @type {string[]} Files that the last snapshot() found and cannot record */
+    this.refused = [];
   }
 
   /**
@@ -360,9 +362,16 @@ export class WorkingCopy {
     /** @type {string[]} */
     const modified = [];
 
+    /** @type {string[]} */
+    const refused = [];
+
     for (const rel of onDisk) {
       // Respect sparse checkout: don't snapshot files outside the sparse set.
       if (!this.matchesSparsePatterns(rel)) continue;
+      if (!isWorkingCopyPath(rel)) {
+        refused.push(rel);
+        continue;
+      }
       seen.add(rel);
 
       let stats;
@@ -390,6 +399,15 @@ export class WorkingCopy {
         modified.push(rel);
       }
     }
+
+    const unreported = refused.filter((rel) => !this.refused.includes(rel));
+    if (unreported.length > 0) {
+      const more = unreported.length > 5 ? ` and ${unreported.length - 5} more` : '';
+      console.warn(
+        `Not recorded, as Windows or macOS would take the name for something else: ${unreported.slice(0, 5).join(', ')}${more}`
+      );
+    }
+    this.refused = refused;
 
     /** @type {string[]} */
     const deleted = [];

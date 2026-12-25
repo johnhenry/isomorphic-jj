@@ -18,7 +18,6 @@ import {
   entryOf,
   isInlineText,
   isUnreadable,
-  isWorkingCopyPath,
   linkTarget,
   withoutLeadingSlash,
 } from '../core/file-contents.js';
@@ -29,7 +28,7 @@ import { UserConfig } from '../core/user-config.js';
 import { IsomorphicGitBackend } from '../backend/isomorphic-git-backend.js';
 import { utf8Decode } from '../utils/bytes.js';
 import { JJError } from '../utils/errors.js';
-import { validatePath } from '../utils/validation.js';
+import { validatePath, isWorkingCopyPath } from '../utils/validation.js';
 import { generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
 import { mkdirp } from '../utils/mkdirp.js';
@@ -1938,6 +1937,8 @@ export async function createJJ(options) {
         });
       }
 
+      validatePath(args.path);
+
       // Check if we're in Node.js
       if (typeof process === 'undefined' || !fs.createWriteStream) {
         throw new JJError('UNSUPPORTED_OPERATION', 'writeStream() is only supported in Node.js', {
@@ -2049,6 +2050,9 @@ export async function createJJ(options) {
         });
       }
 
+      // Before anything is moved. Tracking the file would only then reject it.
+      validatePath(args.from);
+      validatePath(args.to);
       const fromPath = `${dir}/${args.from}`;
       const toPath = `${dir}/${args.to}`;
 
@@ -2416,6 +2420,7 @@ export async function createJJ(options) {
         });
       }
 
+      validatePath(args.path);
       const fullPath = `${dir}/${args.path}`;
 
       // Get file stats before removing
@@ -2921,6 +2926,7 @@ export async function createJJ(options) {
         modified: [...changed].filter((filePath) => !added.has(filePath)),
         added: [...added],
         removed: snap ? snap.deleted : [],
+        notRecorded: [...workingCopy.refused],
         conflicts: activeConflicts,
       };
     },
@@ -6843,6 +6849,7 @@ export async function createJJ(options) {
         },
       });
       for (const [file, entry] of Object.entries(fileSnapshotBefore)) leftFiles.set(file, entry);
+      const tracked = new Set(await workingCopy.listFiles());
 
       // Load source (right) files from snapshot
       if (sourceChange && sourceChange.fileSnapshot) {
@@ -6866,6 +6873,13 @@ export async function createJJ(options) {
         rightChange: sourceId,
         writes,
       });
+
+      for (const conflict of detectedConflicts) {
+        if (!leftFiles.has(conflict.path) || tracked.has(conflict.path)) continue;
+        conflict.message =
+          'The source adds this file, and an untracked file with other content is in its place. ' +
+          'It is the left side: choose with conflicts.resolve()';
+      }
 
       // v0.5: Dry-run mode - return preview without applying changes
       if (args.dryRun) {

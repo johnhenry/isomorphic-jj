@@ -32,6 +32,30 @@ export function validateChangeId(changeId) {
   }
 }
 
+/** Characters that macOS ignores in file names. */
+const IGNORED_IN_NAMES = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+
+/**
+ * A `:` is an ordinary character in a name, except on Windows, where `C:x` is a
+ * place on a drive and `a:b` a hidden stream of the file `a`.
+ *
+ * @param {string} filePath - Path relative to the repository
+ * @returns {boolean} True for a file inside it that is not in .git or .jj, under
+ *   any spelling that macOS or Windows take for those
+ */
+export function isWorkingCopyPath(filePath) {
+  if (filePath === '' || filePath.startsWith('/') || filePath.includes('\0')) return false;
+  const isWindows = globalThis.process?.platform === 'win32';
+  return filePath.split(/[/\\]/).every((part) => {
+    if (part === '..' || (isWindows && part.includes(':'))) return false;
+    const name = part
+      .replace(IGNORED_IN_NAMES, '')
+      .split(':')[0]
+      .replace(/[. ]+$/, '');
+    return !['.git', '.jj', 'git~1'].includes(name.toLowerCase());
+  });
+}
+
 /**
  * Normalize a file path by stripping leading slashes
  *
@@ -68,6 +92,15 @@ export function validatePath(path) {
     throw new JJError('INVALID_PATH', 'Path traversal (..) not allowed', {
       path: normalizedPath,
       suggestion: 'Use relative paths without .. components',
+    });
+  }
+
+  if (!isWorkingCopyPath(normalizedPath)) {
+    throw new JJError('INVALID_PATH', `Not a name for a file of the repository: ${path}`, {
+      path: normalizedPath,
+      suggestion:
+        'Use another name. It is in .git or .jj, or Windows or macOS would take it for one ' +
+        'of those, or it has a colon, which Windows does not allow',
     });
   }
 

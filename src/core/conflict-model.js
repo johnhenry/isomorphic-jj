@@ -14,7 +14,8 @@ import * as path from '../utils/posix-path.js';
 import { JJError } from '../utils/errors.js';
 import { isBytes } from '../utils/bytes.js';
 import { generateId } from '../utils/id-generation.js';
-import { isInlineText, isWorkingCopyPath } from './file-contents.js';
+import { isWorkingCopyPath } from '../utils/validation.js';
+import { isInlineText } from './file-contents.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
 /**

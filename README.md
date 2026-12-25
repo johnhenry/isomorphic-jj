@@ -553,8 +553,10 @@ await jj.undo();
 // CANNOT_UNDO as well, and leaves every file as it is. A file over 2 GiB cannot be
 // recorded: keep it outside the repository directory.
 // Once a repository has a binary file, a file over 1 MB or a symbolic link, 1.15.0
-// and earlier refuse to open it (STORAGE_VERSION_MISMATCH). Their write() and
-// remove() still change the file on disk.
+// and earlier refuse to open it (STORAGE_VERSION_MISMATCH). Their write(),
+// moveFile() and remove() still change the file on disk.
+// A file that was replaced comes back as a file of its own: one that was a hard
+// link to another file no longer is one.
 
 // Undo again to go back one more operation
 await jj.undo();

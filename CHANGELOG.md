@@ -25,7 +25,8 @@
   its content. From the first such file on, `graph.json` has `"version": 2`, and
   1.15.0 and earlier throw `STORAGE_VERSION_MISMATCH` for the repository, because
   they would write the reference into the file. There is no way back to those
-  versions then. Their `write()` and `remove()` still change the file on disk.
+  versions then. Their `write()`, `moveFile()` and `remove()` still change the file
+  on disk.
   A repository with only text files of up to 1 MB stays at version 1
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - `undo()`, `redo()` and `operations.restore()` throw `CANNOT_UNDO`, list the
@@ -43,8 +44,12 @@
   the source adds with other content. It replaced the untracked file
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - Snapshot keys are validated: a path that is absolute, has a `..` part, or is in
-  `.git` or `.jj` is not part of a snapshot, and `write()` rejects a `..` part
-  before it writes and not after
+  `.git` or `.jj` is not part of a snapshot. The same goes for names that Windows
+  or macOS take for those, such as `git~1` and `.git.`, and on Windows for names
+  with a colon. `write()`, `writeStream()`, `moveFile()` and `remove()` throw
+  `INVALID_PATH` for them before they change anything. When another program made
+  such a file, the snapshot prints a warning and `status()` lists it in
+  `notRecorded`
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - `moveFile()`, `remove()`, `conflicts.resolveAll()` and
   `conflicts.markResolved()` record an operation, so `undo()` reverts them and not

@@ -230,6 +230,11 @@ export interface Status {
   modified: string[];
   added: string[];
   removed: string[];
+  /**
+   * Files in the repository directory whose name cannot be recorded, because
+   * Windows or macOS would take it for something else (`git~1`, `.git.`).
+   */
+  notRecorded: string[];
   conflicts: string[];
 }
 

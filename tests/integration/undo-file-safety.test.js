@@ -9,6 +9,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { createJJ } from '../../src/index.js';
+import { validatePath } from '../../src/utils/validation.js';
 
 const MB = 1024 * 1024;
 const noise = (size) => crypto.randomBytes(size);
@@ -286,6 +287,7 @@ describe('issue #77 — files are safe when something goes wrong', () => {
       await put('same.txt', 'same');
       const before = await disk();
       const { conflicts } = await jj.merge({ source: side });
+      expect(conflicts[0].message).toContain('untracked');
       expect(conflicts.map((conflict) => conflict.path)).toEqual(['n.txt']);
       expect(await read('n.txt')).toBe('mine');
       await jj.conflicts.resolve({ conflictId: conflicts[0].conflictId, resolution: 'theirs' });
@@ -600,6 +602,79 @@ describe('issue #77 — files are safe when something goes wrong', () => {
       await jj.workingCopy.trackFile('c.txt', { size: 1 });
       await jj.undo();
       expect(await disk()).toEqual({ 'a.txt': 'a' });
+    });
+  });
+
+  describe('file names', () => {
+    const onWindows = process.platform === 'win32';
+    const names = ['a:b.txt', 'c:', 'x:1/f', 'git~2', '.gitx/f', '...'];
+
+    (onWindows ? it.skip : it).each(names)('%s is an ordinary one', async (name) => {
+      await jj.write({ path: name, data: 'one' });
+      await jj.commit({ message: 'first' });
+      const { fileSnapshot } = await jj.graph.getChange((await jj.status()).workingCopy.parents[0]);
+      expect(fileSnapshot).toEqual({ [name]: 'one' });
+
+      await jj.write({ path: name, data: 'two' });
+      await jj.undo();
+      expect(await read(name)).toBe('one');
+      await jj.redo();
+      expect(await read(name)).toBe('two');
+      await jj.remove({ path: name });
+      expect(await isThere(name)).toBe(false);
+      await jj.undo();
+      expect(await disk()).toEqual({ [name]: 'two' });
+    });
+
+    it('one with a colon is refused on Windows', () => {
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      try {
+        for (const name of ['C:/x', 'C:x', 'a:b', 'd/a:b']) {
+          expect(() => validatePath(name)).toThrow(
+            expect.objectContaining({ code: 'INVALID_PATH' })
+          );
+        }
+        expect(validatePath('a/b.txt')).toBe('a/b.txt');
+      } finally {
+        Object.defineProperty(process, 'platform', platform);
+      }
+    });
+
+    it.each(['git~1', 'GIT~1/config', '.git./x', '.git/x', '.jj /x', '.Git\u200c/x'])(
+      '%j is refused before anything changes',
+      async (name) => {
+        const refused = { code: 'INVALID_PATH' };
+        await jj.write({ path: 'a.txt', data: 'a' });
+        const operations = (await jj.oplog.list()).length;
+        await expect(jj.write({ path: name, data: 'x' })).rejects.toMatchObject(refused);
+        await expect(jj.writeStream({ path: name })).rejects.toMatchObject(refused);
+        await expect(jj.moveFile({ from: 'a.txt', to: name })).rejects.toMatchObject(refused);
+        await expect(jj.moveFile({ from: name, to: 'b.txt' })).rejects.toMatchObject(refused);
+        await expect(jj.remove({ path: name })).rejects.toMatchObject(refused);
+        expect(await disk()).toEqual({ 'a.txt': 'a' });
+        expect((await jj.oplog.list()).length).toBe(operations);
+      }
+    );
+
+    it('a file that cannot be recorded is reported, once, and in status()', async () => {
+      const warnings = [];
+      const { warn } = console;
+      console.warn = (text) => warnings.push(text);
+      try {
+        await put('git~1', 'x');
+        await put('a.txt', 'a');
+        await jj.describe({ message: 'first' });
+        expect(warnings).toEqual([expect.stringContaining('git~1')]);
+        expect(await jj.status()).toMatchObject({ notRecorded: ['git~1'] });
+        await jj.undo();
+        expect(await read('git~1')).toBe('x');
+        await fs.promises.rm(at('git~1'));
+        expect(await jj.status()).toMatchObject({ notRecorded: [] });
+        expect(warnings).toHaveLength(1);
+      } finally {
+        console.warn = warn;
+      }
     });
   });
 });
