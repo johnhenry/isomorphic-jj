@@ -415,7 +415,8 @@ export class WorkingCopy {
       if (!seen.has(rel)) {
         delete this.state.fileStates[rel];
         // Tracked by an older version: it is still there.
-        if (!refused.includes(rel)) deleted.push(rel);
+        // Outside the sparse patterns, it is not looked at.
+        if (!refused.includes(rel) && this.matchesSparsePatterns(rel)) deleted.push(rel);
       }
     }
 

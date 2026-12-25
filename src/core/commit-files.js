@@ -305,9 +305,9 @@ export class CommitFiles {
   }
 
   /**
-   * A snapshot taken with sparse patterns set does not list the files outside
-   * them (issue #78). They are part of the change all the same: note them in
-   * `change.outsideSparse`, as its commit had them.
+   * Up to 1.15.0, a snapshot taken with sparse patterns set did not list the files
+   * outside them (issue #78). They are part of the change all the same: note them
+   * in `change.outsideSparse`, as its commit had them.
    *
    * @param {any} change
    * @param {GitCommit|undefined} base - The change's previous commit, or its parent's
@@ -317,7 +317,7 @@ export class CommitFiles {
     const isCheckedOut = state?.changeId === change.changeId;
     const checkedOut = this.graph.nodes.get(state?.changeId);
     const candidates = new Set(Object.keys(change.outsideSparse || {}));
-    if (state?.sparsePatterns?.length > 0) {
+    if (state?.sparsePatterns?.length > 0 && (change.legacySnapshot || change.lacksOutsideSparse)) {
       for (const filePath of base?.files.keys() || []) {
         if (this.workingCopy.matchesSparsePatterns(filePath)) continue;
         // For another change, only what the working copy left out as well.
@@ -331,6 +331,7 @@ export class CommitFiles {
       if (entryOf(change.fileSnapshot, filePath) !== undefined) continue;
       kept[filePath] = base?.files.get(filePath) || change.outsideSparse[filePath];
     }
+    delete change.lacksOutsideSparse;
     if (Object.keys(kept).length > 0) change.outsideSparse = kept;
     else delete change.outsideSparse;
   }

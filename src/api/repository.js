@@ -232,8 +232,7 @@ export async function createJJ(options) {
     }
     if (WORKING_COPY_PATH in state) {
       await workingCopy.load();
-      await workingCopy.setSparsePatterns(state[WORKING_COPY_PATH]);
-      await workingCopy.save();
+      await applySparsePatterns(state[WORKING_COPY_PATH]);
     }
     if (REMOTES_KEY in state) {
       await keepRemotes();
@@ -260,8 +259,60 @@ export async function createJJ(options) {
   /** Names with the same result can be one file, on macOS and Windows. */
   const fold = (/** @type {string} */ name) => name.normalize('NFC').toLowerCase();
 
+  /** @param {string} filePath */
+  const isInSparse = (filePath) =>
+    !workingCopy.state || workingCopy.matchesSparsePatterns(filePath);
+
   /**
-   * A snapshot without the paths that are not files of the working copy.
+   * @param {string[]} paths - Files that a command is about to change
+   */
+  const assertInSparse = (paths) => {
+    const outside = paths.filter((name) => !isInSparse(withoutLeadingSlash(name)));
+    if (outside.length === 0) return;
+    const names = outside.map((name) => `"${withoutLeadingSlash(name)}"`).join(', ');
+    throw new JJError('FILE_NOT_IN_SPARSE', `Not in the sparse checkout: ${names}`, {
+      path: outside[0],
+      files: outside,
+      suggestion: `Add them first: jj.sparse.add({ patterns: [${names}] })`,
+    });
+  };
+
+  /**
+   * Change the sparse patterns. Files that are outside them from now on stay on disk
+   * and are no longer tracked. Which content they had is kept: as long as such a file
+   * still has it when it gets inside again, it is only an old copy and no edit.
+   *
+   * Call syncWorkingCopyFiles() after this, to write the files that are inside again.
+   *
+   * @param {string[]} patterns
+   */
+  const applySparsePatterns = async (patterns) => {
+    await workingCopy.setSparsePatterns(patterns);
+    const { state } = workingCopy;
+    const hashOnDisk = async (/** @type {string} */ filePath) => {
+      const captured = await contents.capture(filePath);
+      if (!captured || captured.error) return null;
+      return await contents.hash(await contents.bytes(captured.entry));
+    };
+    const left = new Map(Object.entries(state.leftOnDisk || {}));
+    for (const filePath of await workingCopy.listFiles()) {
+      if (isInSparse(filePath)) continue;
+      const hash = await hashOnDisk(filePath);
+      if (hash) left.set(filePath, hash);
+      delete state.fileStates[filePath];
+    }
+    for (const [filePath, hash] of left) {
+      if (!isInSparse(filePath)) continue;
+      left.delete(filePath);
+      if ((await hashOnDisk(filePath)) === hash) await workingCopy.expectFiles([filePath]);
+    }
+    state.leftOnDisk = Object.fromEntries(left);
+    await workingCopy.save();
+  };
+
+  /**
+   * A snapshot without the paths that are not files of the working copy, and
+   * without those outside the sparse patterns.
    *
    * @param {Record<string, string>|undefined} snapshot - path -> entry
    * @returns {{ files: Record<string, string>, invalid: string[] }}
@@ -274,6 +325,7 @@ export async function createJJ(options) {
     for (const [filePath, entry] of Object.entries(snapshot)) {
       const name = withoutLeadingSlash(filePath);
       if (!isWorkingCopyPath(name)) invalid.push(filePath);
+      else if (!isInSparse(name)) continue;
       else if (name === filePath || entryOf(snapshot, name) === undefined) files[name] = entry;
     }
     return { files, invalid };
@@ -312,7 +364,8 @@ export async function createJJ(options) {
    * This is called BEFORE every operation to enable undo
    *
    * Every tracked file on disk gets an entry (see FileContents), also when it is
-   * large, binary or unreadable: what a snapshot leaves out, undo() deletes.
+   * large, binary or unreadable: what a snapshot leaves out, undo() deletes. Files
+   * outside the sparse patterns have the entries of the working-copy change.
    *
    * @param {object} [options]
    * @param {(filePath: string, error: any) => void} [options.onUnreadable] - Called
@@ -344,7 +397,7 @@ export async function createJJ(options) {
     const inodes = new Map();
     let inlineSize = 0;
     for (const filePath of new Set([...trackedFiles, ...Object.keys(alsoFiles)])) {
-      if (!isWorkingCopyPath(filePath)) continue;
+      if (!isWorkingCopyPath(filePath) || !isInSparse(filePath)) continue;
       const captured = await contents.capture(filePath, {
         like: entryOf(earlier, filePath),
         inline: inlineSize < MAX_INLINE_TOTAL,
@@ -364,6 +417,11 @@ export async function createJJ(options) {
       if (isInlineText(entry)) inlineSize += entry.length;
       if (stats) executables.set(filePath, (stats.mode & 0o111) !== 0 && !linkTarget(entry));
     }
+    for (const [filePath, entry] of Object.entries(change?.fileSnapshot || {})) {
+      if (isInSparse(filePath)) continue;
+      fileSnapshot[filePath] = entry;
+      if (change.executables) executables.set(filePath, change.executables.includes(filePath));
+    }
     await workingCopy.rememberExecutables(executables);
     return fileSnapshot;
   };
@@ -379,9 +437,11 @@ export async function createJJ(options) {
     change.executables = Object.keys(fileSnapshot).filter((name) =>
       workingCopy.wasExecutable(name)
     );
+    const isSparse = workingCopy.getSparsePatterns().length > 0;
+    // Versions up to 1.15.0 left the files outside the patterns out of a snapshot.
+    if (change.legacySnapshot && isSparse) change.lacksOutsideSparse = true;
+    if (!isSparse) delete change.outsideSparse;
     delete change.legacySnapshot;
-    // With sparse patterns, the snapshot lacks the files outside them.
-    if (workingCopy.getSparsePatterns().length === 0) delete change.outsideSparse;
   };
 
   /**
@@ -1255,6 +1315,51 @@ export async function createJJ(options) {
   };
 
   /**
+   * @param {string[]} patterns
+   * @param {string} description - Of the operation
+   * @returns {Promise<{ patterns: string[], notRestored?: string[] }>}
+   */
+  const changeSparsePatterns = async (patterns, description) => {
+    await graph.load();
+    await workingCopy.load();
+    // Record the files first: those that get outside are not looked at any more.
+    await autoSnapshotWorkingCopy();
+    const changeId = workingCopy.getCurrentChangeId();
+    const fileSnapshot = await snapshotFilesystem();
+    const recorded = (await graph.getChange(changeId))?.fileSnapshot || {};
+    const names = Object.keys({ ...recorded, ...fileSnapshot });
+    if (names.some((name) => entryOf(recorded, name) !== entryOf(fileSnapshot, name))) {
+      await jj.snapshot();
+    }
+
+    await applySparsePatterns(patterns);
+    await oplog.recordOperation({
+      timestamp: new Date().toISOString(),
+      user: await getUserOplogInfo(),
+      description,
+      parents: [],
+      view: {
+        bookmarks: {},
+        remoteBookmarks: {},
+        heads: [],
+        workingCopy: changeId,
+        fileSnapshot,
+      },
+    });
+    const change = await graph.getChange(changeId);
+    const kept = change
+      ? await syncWorkingCopyFiles(
+          await filesOf(change),
+          change.legacySnapshot,
+          {},
+          change.executables
+        )
+      : [];
+    warnKept(kept);
+    return { patterns, ...reportKept(kept) };
+  };
+
+  /**
    * Helper to dispatch events with async listener support and error handling
    * Store listener errors in detail so we can check them after dispatch
    * @param {any} eventTarget
@@ -1853,6 +1958,7 @@ export async function createJJ(options) {
       // Before anything is written, as trackFile() below would only then reject it.
       validatePath(args.path);
       await workingCopy.load();
+      assertInSparse([args.path]);
 
       // Capture disk state right before this write mutates it, and record
       // an operation for it (issue #43(1)): write() previously recorded NO
@@ -1934,13 +2040,7 @@ export async function createJJ(options) {
         await autoSnapshotWorkingCopy();
         // Check sparse patterns
         await workingCopy.load();
-        if (!workingCopy.matchesSparsePatterns(args.path)) {
-          throw new JJError('FILE_NOT_IN_SPARSE', `File ${args.path} not in sparse checkout`, {
-            path: args.path,
-            suggestion:
-              'Add pattern to sparse checkout: jj.sparse.add({ patterns: ["' + args.path + '"] })',
-          });
-        }
+        assertInSparse([args.path]);
 
         const fullPath = path.join(dir, args.path);
         try {
@@ -2267,6 +2367,8 @@ export async function createJJ(options) {
       // Before anything is moved. Tracking the file would only then reject it.
       validatePath(args.from);
       validatePath(args.to);
+      await workingCopy.load();
+      assertInSparse([args.from, args.to]);
       const fromPath = `${dir}/${args.from}`;
       const toPath = `${dir}/${args.to}`;
 
@@ -2647,6 +2749,8 @@ export async function createJJ(options) {
       }
 
       validatePath(args.path);
+      await workingCopy.load();
+      assertInSparse([args.path]);
       const fullPath = `${dir}/${args.path}`;
 
       // Get file stats before removing
@@ -7130,6 +7234,15 @@ export async function createJJ(options) {
         }
       }
 
+      // The merge writes its result to disk, where files outside the sparse patterns are
+      // not looked at.
+      assertInSparse(
+        [...new Set([...baseFiles.keys(), ...rightFiles.keys()])].filter((file) => {
+          const right = rightFiles.get(file);
+          return right !== baseFiles.get(file) && right !== leftFiles.get(file);
+        })
+      );
+
       // Detect conflicts (v0.5: pass custom drivers and working copy dir). The
       // files are written after the operation is recorded.
       /** @type {Array<() => Promise<void>>} */
@@ -7258,6 +7371,7 @@ export async function createJJ(options) {
         // before the resolved content was written.
         await graph.load();
         await workingCopy.load();
+        assertInSparse([conflict.path]);
         // structuredClone matters here (unlike the read-only conflictsSnapshot
         // capture in moveChange()/merge()): resolveConflict() below mutates
         // the SAME conflict object in place (`conflict.resolved = true`),
@@ -7414,6 +7528,8 @@ export async function createJJ(options) {
           });
         }
 
+        await workingCopy.load();
+        assertInSparse(toResolve.map((conflict) => conflict.path));
         const conflictsBefore = snapshotConflicts();
         const fileSnapshotBefore = await snapshotFilesystem();
 
@@ -9163,26 +9279,10 @@ export async function createJJ(options) {
             suggestion: 'Provide: { patterns: ["src/**", "README.md"] }',
           });
         }
-
-        await workingCopy.load();
-        await workingCopy.setSparsePatterns(args.patterns);
-        await workingCopy.save();
-
-        // Record operation
-        await oplog.recordOperation({
-          timestamp: new Date().toISOString(),
-          user: await getUserOplogInfo(),
-          description: `sparse set ${args.patterns.length} pattern(s)`,
-          parents: [],
-          view: {
-            bookmarks: {},
-            remoteBookmarks: {},
-            heads: [],
-            workingCopy: workingCopy.getCurrentChangeId(),
-          },
-        });
-
-        return { patterns: args.patterns };
+        return await changeSparsePatterns(
+          args.patterns,
+          `sparse set ${args.patterns.length} pattern(s)`
+        );
       },
 
       /**
@@ -9209,24 +9309,10 @@ export async function createJJ(options) {
           }
         }
 
-        await workingCopy.setSparsePatterns(updatedPatterns);
-        await workingCopy.save();
-
-        // Record operation
-        await oplog.recordOperation({
-          timestamp: new Date().toISOString(),
-          user: await getUserOplogInfo(),
-          description: `sparse add ${args.patterns.length} pattern(s)`,
-          parents: [],
-          view: {
-            bookmarks: {},
-            remoteBookmarks: {},
-            heads: [],
-            workingCopy: workingCopy.getCurrentChangeId(),
-          },
-        });
-
-        return { patterns: updatedPatterns };
+        return await changeSparsePatterns(
+          updatedPatterns,
+          `sparse add ${args.patterns.length} pattern(s)`
+        );
       },
 
       /**
@@ -9248,24 +9334,10 @@ export async function createJJ(options) {
         // Remove specified patterns
         const updatedPatterns = currentPatterns.filter((p) => !args.patterns.includes(p));
 
-        await workingCopy.setSparsePatterns(updatedPatterns);
-        await workingCopy.save();
-
-        // Record operation
-        await oplog.recordOperation({
-          timestamp: new Date().toISOString(),
-          user: await getUserOplogInfo(),
-          description: `sparse remove ${args.patterns.length} pattern(s)`,
-          parents: [],
-          view: {
-            bookmarks: {},
-            remoteBookmarks: {},
-            heads: [],
-            workingCopy: workingCopy.getCurrentChangeId(),
-          },
-        });
-
-        return { patterns: updatedPatterns };
+        return await changeSparsePatterns(
+          updatedPatterns,
+          `sparse remove ${args.patterns.length} pattern(s)`
+        );
       },
 
       /**
@@ -9274,25 +9346,7 @@ export async function createJJ(options) {
        * @returns {Promise<{patterns: string[]}>} Result with empty patterns
        */
       async reset() {
-        await workingCopy.load();
-        await workingCopy.setSparsePatterns([]);
-        await workingCopy.save();
-
-        // Record operation
-        await oplog.recordOperation({
-          timestamp: new Date().toISOString(),
-          user: await getUserOplogInfo(),
-          description: 'sparse reset (full checkout)',
-          parents: [],
-          view: {
-            bookmarks: {},
-            remoteBookmarks: {},
-            heads: [],
-            workingCopy: workingCopy.getCurrentChangeId(),
-          },
-        });
-
-        return { patterns: [] };
+        return await changeSparsePatterns([], 'sparse reset (full checkout)');
       },
 
       /**
@@ -9835,7 +9889,11 @@ export async function createJJ(options) {
         throw new JJError('CHANGE_NOT_FOUND', `Source change ${fromChangeId} not found`);
       }
 
-      const restoredPaths = (args.paths || Object.keys(fromChange.fileSnapshot || {})).filter(
+      await workingCopy.load();
+      if (args.paths) assertInSparse(args.paths);
+      const restoredPaths = (
+        args.paths || Object.keys(fromChange.fileSnapshot || {}).filter(isInSparse)
+      ).filter(
         (/** @type {string} */ name) => entryOf(fromChange.fileSnapshot, name) !== undefined
       );
 
