@@ -10753,7 +10753,7 @@ export async function createJJ(options) {
             path: filePath,
           });
         }
-        await contents.write(path.join(dir, filePath), entry);
+        await contents.write(path.join(dir, filePath), entry, workingCopy.modeOf(filePath));
       };
       const fileSnapshot = await snapshotFilesystem({
         also: Object.fromEntries(
