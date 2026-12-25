@@ -550,7 +550,8 @@ const ops = await jj.obslog({ limit: 20 });
 await jj.undo();
 // Files come back byte for byte, whatever their size or type. When the content is
 // not there (an operation recorded by 1.15.0 or earlier), undo() throws
-// CANNOT_UNDO as well, and leaves every file as it is.
+// CANNOT_UNDO as well, and leaves every file as it is. A file over 2 GiB cannot be
+// recorded: keep it outside the repository directory.
 
 // Undo again to go back one more operation
 await jj.undo();

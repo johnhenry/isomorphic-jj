@@ -64,7 +64,7 @@ export function validatePath(path) {
   // Auto-normalize: strip leading slashes (common with REST APIs)
   const normalizedPath = normalizePath(path);
 
-  if (normalizedPath.includes('..')) {
+  if (normalizedPath.split(/[/\\]/).includes('..')) {
     throw new JJError('INVALID_PATH', 'Path traversal (..) not allowed', {
       path: normalizedPath,
       suggestion: 'Use relative paths without .. components',

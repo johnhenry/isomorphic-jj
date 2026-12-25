@@ -14,7 +14,7 @@ import * as path from '../utils/posix-path.js';
 import { JJError } from '../utils/errors.js';
 import { isBytes } from '../utils/bytes.js';
 import { generateId } from '../utils/id-generation.js';
-import { isInlineText } from './file-contents.js';
+import { isInlineText, isWorkingCopyPath } from './file-contents.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
 /**
@@ -98,6 +98,8 @@ export class ConflictModel {
    * @param {Map<any, any>} opts.rightFiles - Files in right
    * @param {Object} opts.drivers - Custom merge drivers (v0.5)
    * @param {string} opts.workingCopyDir - Working copy directory for file writes (v0.5)
+   * @param {Array<() => Promise<void>>} [opts.writes] - Collects the file writes, for
+   *   the caller to run, instead of doing them
    * @returns {Promise<any[]>} Detected conflicts
    */
   async detectConflicts(opts) {
@@ -110,7 +112,12 @@ export class ConflictModel {
       baseChange,
       leftChange,
       rightChange,
+      writes,
     } = opts;
+    const write = async (/** @type {() => Promise<void>} */ run) => {
+      if (writes) writes.push(run);
+      else await run();
+    };
     /** @type {any[]} */
     const conflicts = [];
 
@@ -169,7 +176,7 @@ export class ConflictModel {
           } else {
             // Driver successfully merged - write result to working copy
             if (workingCopyDir && mergeResult.content !== null) {
-              await this._writeDriverResult(workingCopyDir, path, mergeResult);
+              await write(() => this._writeDriverResult(workingCopyDir, path, mergeResult));
             }
           }
           continue; // Driver handled this file, skip default detection
@@ -187,7 +194,7 @@ export class ConflictModel {
         // because `leftContent` **is** what's on disk (read straight from
         // the working copy above) -- so only that one case needs a write.
         if (baseContent === leftContent && baseContent !== rightContent) {
-          await this._applyCleanResolution(workingCopyDir, path, rightContent);
+          await write(() => this._applyCleanResolution(workingCopyDir, path, rightContent));
         }
       }
     }
@@ -577,6 +584,7 @@ export class ConflictModel {
    *   `undefined` to mean the file was deleted on that side
    */
   async _applyCleanResolution(workingCopyDir, filePath, content) {
+    if (!(await this._isInWorkingCopy(filePath))) return;
     const fullPath = path.join(workingCopyDir, filePath);
 
     if (content === undefined) {
@@ -600,6 +608,14 @@ export class ConflictModel {
   }
 
   /**
+   * @param {string} filePath
+   * @returns {Promise<boolean>}
+   */
+  async _isInWorkingCopy(filePath) {
+    return isWorkingCopyPath(filePath) && !(await this.contents?.isBehindLink(filePath));
+  }
+
+  /**
    * Write merge driver result to working copy (v0.5)
    *
    * @param {string} workingCopyDir - Working copy directory
@@ -607,6 +623,7 @@ export class ConflictModel {
    * @param {Record<string, any>} result - Merge result
    */
   async _writeDriverResult(workingCopyDir, filePath, result) {
+    if (!(await this._isInWorkingCopy(filePath))) return;
     const fullPath = path.join(workingCopyDir, filePath);
 
     // Ensure directory exists

@@ -84,13 +84,44 @@ export function linkTarget(entry) {
 
 /**
  * @param {string} entry
- * @returns {{ hash: string, size: number } | null}
+ * @returns {{ hash: string, size: number } | null} null also for a malformed one
  */
 function storedReference(entry) {
   if (!entry.startsWith(STORED)) return null;
-  const [hash, size] = entry.slice(STORED.length).split(':');
-  return { hash, size: Number(size) };
+  const match = /^([0-9a-f]{64}):(\d+)$/.exec(entry.slice(STORED.length));
+  return match && { hash: match[1], size: Number(match[2]) };
 }
+
+/** Characters that macOS ignores in file names. */
+const IGNORED_IN_NAMES = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+
+/**
+ * @param {string} filePath - Path relative to the repository
+ * @returns {boolean} True for a file inside it that is not in .git or .jj, under
+ *   any spelling that macOS or Windows take for those
+ */
+export function isWorkingCopyPath(filePath) {
+  if (filePath === '' || filePath.startsWith('/') || filePath.includes('\0')) return false;
+  return filePath.split(/[/\\]/).every((part) => {
+    if (part === '..' || /^[a-z]:/i.test(part)) return false;
+    const name = part
+      .replace(IGNORED_IN_NAMES, '')
+      .split(':')[0]
+      .replace(/[. ]+$/, '');
+    return !['.git', '.jj', 'git~1'].includes(name.toLowerCase());
+  });
+}
+
+/** @param {string} filePath @returns {string} The path without leading slashes */
+export const withoutLeadingSlash = (filePath) => filePath.replace(/^\/+/, '');
+
+/** Code of the error for a copy that could not be written, for example on a full disk. */
+export const STORE_WRITE_FAILED = 'STORAGE_WRITE_FAILED';
+
+const randomName = () => bytesToHex(crypto.getRandomValues(new Uint8Array(8)));
+
+/** Largest file that can be read in one piece, in bytes. */
+const MAX_FILE_SIZE = 2 ** 31 - 1;
 
 export class FileContents {
   /**
@@ -164,6 +195,15 @@ export class FileContents {
   }
 
   /**
+   * @param {string} entry - Of a stored file
+   * @returns {Promise<boolean>} True when a copy of that size is there
+   */
+  async isStored(entry) {
+    const { hash, size } = /** @type {{ hash: string, size: number }} */ (storedReference(entry));
+    return (await this.lstat(this.storedPath(hash)))?.size === size;
+  }
+
+  /**
    * Entry for the given content. Stores a copy when the entry only refers to it.
    *
    * @param {string|Uint8Array} data
@@ -185,14 +225,18 @@ export class FileContents {
 
     if (!(await this.readStored({ hash, size: bytes.length }))) {
       const target = this.storedPath(hash);
-      const temporary = `${target}.tmp.${bytesToHex(crypto.getRandomValues(new Uint8Array(8)))}`;
-      await mkdirp(this.fs, path.dirname(target));
+      const temporary = `${target}.tmp.${randomName()}`;
       try {
+        await mkdirp(this.fs, path.dirname(target));
         await this.fs.promises.writeFile(temporary, bytes);
         await this.fs.promises.rename(temporary, target);
       } catch (error) {
         await this.fs.promises.unlink(temporary).catch(() => {});
-        throw error;
+        throw new JJError(
+          STORE_WRITE_FAILED,
+          `Could not store a copy of a file: ${error.message}. The files are unchanged`,
+          { path: target, originalError: error }
+        );
       }
     }
     return entry;
@@ -204,7 +248,8 @@ export class FileContents {
    * @param {string} filePath - Path relative to the repository
    * @param {{ like?: string, inline?: boolean }} [options] - See encode()
    * @returns {Promise<{ entry: string, stats: any, error?: any } | null>} null when
-   *   there is no such file
+   *   there is no such file. Throws when the file was read but no copy could be
+   *   stored: going on would lose what it holds
    */
   async capture(filePath, { like, inline = true } = {}) {
     const { promises } = this.fs;
@@ -221,8 +266,11 @@ export class FileContents {
       const known = this.known.get(filePath);
       const stamp = [stats.mtimeMs, stats.ctimeMs, stats.size, stats.ino].join(' ');
       const mayInline = stats.size <= MAX_INLINE_SIZE && (inline || isInlineText(like));
-      if (known && known.stamp === stamp && !mayInline) {
+      if (known?.stamp === stamp && !mayInline && (await this.isStored(known.entry))) {
         return { entry: known.entry, stats };
+      }
+      if (stats.size > MAX_FILE_SIZE) {
+        throw new Error('it is larger than 2 GiB. Move it out of the repository directory');
       }
 
       const entry = await this.encode(await this.readBytes(fullPath), { like, inline });
@@ -235,6 +283,7 @@ export class FileContents {
       return { entry, stats };
     } catch (error) {
       if (error.code === 'ENOENT') return null;
+      if (error.code === STORE_WRITE_FAILED) throw error;
       return { entry: UNREADABLE, stats, error };
     }
   }
@@ -285,13 +334,27 @@ export class FileContents {
    * @returns {Promise<boolean>} True when write() can write the exact content
    */
   async isHeld(entry) {
+    if (isInlineText(entry) || linkTarget(entry) !== null) return true;
     const reference = storedReference(entry);
-    return reference ? Boolean(await this.readStored(reference)) : !isUnreadable(entry);
+    return reference !== null && Boolean(await this.readStored(reference));
+  }
+
+  /**
+   * @param {string} filePath - Path relative to the repository
+   * @param {string} [dir] - Checked out here instead
+   * @returns {Promise<boolean>} True when it is behind a linked directory
+   */
+  async isBehindLink(filePath, dir = this.dir) {
+    for (let at = path.dirname(filePath); at !== '.' && at !== '/'; at = path.dirname(at)) {
+      if ((await this.lstat(path.join(dir, at)))?.isSymbolicLink?.()) return true;
+    }
+    return false;
   }
 
   /**
    * Write what an entry stands for to a file, replacing a symbolic link
-   * itself and not the file it points to.
+   * itself and not the file it points to. The file has either its old or its new
+   * content at any time, also when the disk is full or the process ends.
    *
    * @param {string} fullPath
    * @param {string} entry
@@ -300,14 +363,33 @@ export class FileContents {
   async write(fullPath, entry) {
     const { promises } = this.fs;
     const target = linkTarget(entry);
-    const bytes = target === null && !isInlineText(entry) ? await this.bytes(entry) : null;
+    const data = isInlineText(entry) || target !== null ? entry : await this.bytes(entry);
     await mkdirp(this.fs, path.dirname(fullPath));
 
     const there = await this.lstat(fullPath);
-    if (there && (target !== null || there.isSymbolicLink?.())) await promises.unlink(fullPath);
+    const isLink = Boolean(there?.isSymbolicLink?.());
+    if (target !== null) {
+      if (there) await promises.unlink(fullPath);
+      await promises.symlink(target, fullPath);
+      return;
+    }
 
-    if (target !== null) await promises.symlink(target, fullPath);
-    else if (bytes) await promises.writeFile(fullPath, bytes);
-    else await promises.writeFile(fullPath, entry, 'utf8');
+    // Not next to the file, where a leftover would become part of the change.
+    const temporary = `${this.storeDir}/checkout.tmp.${randomName()}`;
+    try {
+      await mkdirp(this.fs, this.storeDir);
+      await promises.writeFile(temporary, data);
+      if (there && !isLink && promises.chmod) {
+        await promises.chmod(temporary, there.mode & 0o777);
+      }
+      await promises.rename(temporary, fullPath);
+    } catch (error) {
+      await promises.unlink(temporary).catch(() => {});
+      if (['ENOSPC', 'EDQUOT', 'EFBIG', 'EIO', 'EROFS'].includes(error.code)) throw error;
+      // The directory may be read-only or on another disk, or the file open in
+      // another program, while the file itself can be written.
+      if (isLink) await promises.unlink(fullPath);
+      await promises.writeFile(fullPath, data);
+    }
   }
 }

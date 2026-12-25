@@ -17,7 +17,8 @@ import { SNAPSHOT_FORMAT } from './file-contents.js';
  * @returns {Record<string, any>} The same change
  */
 export function markLegacySnapshot(change) {
-  if (Object.keys(change.fileSnapshot || {}).length > 0) change.legacySnapshot = true;
+  // An empty one too: every file may have been left out.
+  if (change.fileSnapshot) change.legacySnapshot = true;
   return change;
 }
 

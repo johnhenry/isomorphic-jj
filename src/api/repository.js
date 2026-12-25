@@ -14,10 +14,13 @@ import {
   FileContents,
   MAX_INLINE_TOTAL,
   SNAPSHOT_FORMAT,
+  STORE_WRITE_FAILED,
   entryOf,
   isInlineText,
   isUnreadable,
+  isWorkingCopyPath,
   linkTarget,
+  withoutLeadingSlash,
 } from '../core/file-contents.js';
 import { MergeDriverRegistry } from '../core/merge-driver-registry.js';
 import { WorkspaceManager } from '../core/workspace-manager.js';
@@ -26,6 +29,7 @@ import { UserConfig } from '../core/user-config.js';
 import { IsomorphicGitBackend } from '../backend/isomorphic-git-backend.js';
 import { utf8Decode } from '../utils/bytes.js';
 import { JJError } from '../utils/errors.js';
+import { validatePath } from '../utils/validation.js';
 import { generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
 import { mkdirp } from '../utils/mkdirp.js';
@@ -179,21 +183,15 @@ export async function createJJ(options) {
     return { changeSnapshot, createdChanges, stateBefore };
   };
 
-  /**
-   * Set while a method made of several recorded steps runs as one operation.
-   * @type {{ fileSnapshot?: Record<string, string> } | null}
-   */
-  let openOperation = null;
+  /** Set while the steps of an operation run that is recorded already. */
+  let isPartOfOperation = false;
 
   // Every operation records what it changed here, in one place, instead of
   // each method remembering to: a method that forgot used to make undo()
   // report success and revert nothing (issue #71).
   const appendOperation = oplog.recordOperation.bind(oplog);
   oplog.recordOperation = async (/** @type {any} */ operation) => {
-    if (openOperation) {
-      openOperation.fileSnapshot ??= operation.view?.fileSnapshot;
-      return operation;
-    }
+    if (isPartOfOperation) return operation;
     const { changeSnapshot, createdChanges, stateBefore } = await describeStateChange();
     return appendOperation({
       ...operation,
@@ -260,6 +258,53 @@ export async function createJJ(options) {
   const fold = (/** @type {string} */ name) => name.normalize('NFC').toLowerCase();
 
   /**
+   * A snapshot without the paths that are not files of the working copy.
+   *
+   * @param {Record<string, string>|undefined} snapshot - path -> entry
+   * @returns {{ files: Record<string, string>, invalid: string[] }}
+   */
+  const checkPaths = (snapshot = {}) => {
+    /** @type {Record<string, string>} */
+    const files = {};
+    /** @type {string[]} */
+    const invalid = [];
+    for (const [filePath, entry] of Object.entries(snapshot)) {
+      const name = withoutLeadingSlash(filePath);
+      if (!isWorkingCopyPath(name)) invalid.push(filePath);
+      else if (name === filePath || entryOf(snapshot, name) === undefined) files[name] = entry;
+    }
+    return { files, invalid };
+  };
+
+  /**
+   * Files that 1.15.0 or earlier wrote and then left out of the next snapshot,
+   * because they were too large. That a snapshot of those versions does not have
+   * such a file does not mean that the file was not there.
+   *
+   * @returns {Promise<Set<string>>}
+   */
+  const findLeftOut = async () => {
+    await oplog.load();
+    /** @type {Set<string>} */
+    const leftOut = new Set();
+    /** @type {Set<string>} */
+    let written = new Set();
+    for (const { snapshotFormat, view, description = '' } of await oplog.list()) {
+      if (snapshotFormat === SNAPSHOT_FORMAT) break;
+      if (view?.fileSnapshot) {
+        for (const name of written) {
+          if (entryOf(view.fileSnapshot, name) === undefined) leftOut.add(name);
+        }
+        written = new Set();
+      }
+      const [, name] = /^(?:write|move file .* to) (.+)$/s.exec(description) || [];
+      if (name) written.add(withoutLeadingSlash(name));
+      else written = new Set(); // it may have removed them
+    }
+    return leftOut;
+  };
+
+  /**
    * Helper to snapshot current filesystem state
    * This is called BEFORE every operation to enable undo
    *
@@ -274,6 +319,7 @@ export async function createJJ(options) {
    * @returns {Promise<Record<string, string>>}
    */
   const snapshotFilesystem = async ({ onUnreadable, also = {} } = {}) => {
+    const { files: alsoFiles } = checkPaths(also);
     /** @type {Record<string, string>} */
     const fileSnapshot = {};
     /** @type {string[]} */
@@ -294,12 +340,13 @@ export async function createJJ(options) {
     /** @type {Map<string, any>} */
     const inodes = new Map();
     let inlineSize = 0;
-    for (const filePath of new Set([...trackedFiles, ...Object.keys(also)])) {
+    for (const filePath of new Set([...trackedFiles, ...Object.keys(alsoFiles)])) {
+      if (!isWorkingCopyPath(filePath)) continue;
       const captured = await contents.capture(filePath, {
         like: entryOf(earlier, filePath),
         inline: inlineSize < MAX_INLINE_TOTAL,
       });
-      if ((!captured || captured.error) && entryOf(also, filePath) === undefined) {
+      if ((!captured || captured.error) && entryOf(alsoFiles, filePath) === undefined) {
         onUnreadable?.(filePath, captured?.error || new Error(`ENOENT: ${filePath} is gone`));
       }
       if (!captured) continue;
@@ -344,7 +391,7 @@ export async function createJJ(options) {
    *   - `untracked`: nothing has recorded the file that is in the way;
    *   - `outside`: it is behind a linked directory, so not in this repository.
    *
-   * @param {Record<string, string>} snapshot - path -> entry
+   * @param {Record<string, string>} snapshot - path -> entry, from checkPaths()
    * @param {boolean} legacy - The snapshot was made by 1.15.0 or earlier
    * @param {Record<string, string>} recorded - What the caller recorded from disk
    * @returns {Promise<{
@@ -360,7 +407,10 @@ export async function createJJ(options) {
     const kept = [];
 
     /** @type {Map<string, boolean>} */
-    const linked = new Map([['.', false]]);
+    const linked = new Map([
+      ['.', false],
+      ['/', false],
+    ]);
     const isOutside = async (/** @type {string} */ filePath) => {
       const parent = path.dirname(filePath);
       if (!linked.has(parent)) {
@@ -374,7 +424,8 @@ export async function createJJ(options) {
     const legacySize = legacy
       ? Object.values(snapshot).reduce((sum, entry) => sum + entry.length, 0)
       : 0;
-    const tracked = new Set(await workingCopy.listFiles());
+    const leftOut = legacy ? await findLeftOut() : new Set();
+    const tracked = new Set((await workingCopy.listFiles()).filter(isWorkingCopyPath));
     const trackedNames = new Set([...tracked].map(fold));
     for (const filePath of tracked) {
       if (entryOf(snapshot, filePath) !== undefined) continue;
@@ -383,7 +434,10 @@ export async function createJJ(options) {
       if (!captured) deletes.push(filePath);
       else if (await isOutside(filePath)) kept.push({ path: filePath, reason: 'outside' });
       else if (captured.error) kept.push({ path: filePath, reason: 'unreadable' });
-      else if (legacy && (size > 1024 * 1024 || legacySize + size > 10 * 1024 * 1024)) {
+      else if (
+        legacy &&
+        (leftOut.has(filePath) || size > 1024 * 1024 || legacySize + size > 10 * 1024 * 1024)
+      ) {
         kept.push({ path: filePath, reason: 'legacy' });
       } else deletes.push(filePath);
     }
@@ -425,7 +479,8 @@ export async function createJJ(options) {
    * correctly, used by all four.
    *
    * It leaves alone what planSync() says to keep, and returns those paths.
-   * Callers must have recorded the files on disk before.
+   * Callers must have recorded the operation, with the files on disk before it, so
+   * that undo() can bring them back when this stops halfway.
    *
    * @param {Record<string, string>} targetSnapshot - path -> entry
    * @param {boolean} [legacy] - See planSync()
@@ -433,10 +488,17 @@ export async function createJJ(options) {
    * @returns {Promise<string[]>} Files that do not match the target now
    */
   const syncWorkingCopyFiles = async (targetSnapshot, legacy = false, recorded = {}) => {
-    const snapshot = targetSnapshot || {};
+    const { files: snapshot, invalid } = checkPaths(targetSnapshot);
     const { writes, deletes, kept } = await planSync(snapshot, legacy, recorded);
+    for (const filePath of invalid) kept.push({ path: filePath, reason: 'invalid' });
+    await workingCopy.expectFiles(writes);
 
     const write = async (/** @type {string} */ filePath) => {
+      // Again, because a link may have been written just before.
+      if (await contents.isBehindLink(filePath)) {
+        kept.push({ path: filePath, reason: 'outside' });
+        return;
+      }
       const fullPath = path.join(dir, filePath);
       const isNew = !(await contents.lstat(fullPath));
       await contents.write(fullPath, snapshot[filePath]);
@@ -474,6 +536,7 @@ export async function createJJ(options) {
     }
     for (const filePath of deletes) {
       if (kept.some((file) => file.path === filePath)) continue;
+      if (await contents.isBehindLink(filePath)) continue;
       try {
         await fs.promises.unlink(path.join(dir, filePath));
       } catch (error) {
@@ -486,7 +549,9 @@ export async function createJJ(options) {
       await write(filePath);
     }
 
+    const outside = new Set(kept.filter(({ reason }) => reason === 'outside').map((f) => f.path));
     for (const filePath of Object.keys(snapshot)) {
+      if (outside.has(filePath)) continue;
       const fullPath = path.join(dir, filePath);
       const stats = await fs.promises.stat(fullPath).catch(() => contents.lstat(fullPath));
       if (!stats) continue; // kept
@@ -509,12 +574,15 @@ export async function createJJ(options) {
    */
   const assertFilesRestorable = async (snapshot, legacy) => {
     if (!snapshot) return;
-    const { kept } = await planSync(snapshot, legacy, {});
+    const { files: valid, invalid } = checkPaths(snapshot);
+    const { kept } = await planSync(valid, legacy, {});
+    for (const filePath of invalid) kept.push({ path: filePath, reason: 'invalid' });
     /** @type {Record<string, string>} */
     const reasons = {
       legacy: 'the version that recorded the operation did not save their exact content',
       missing: 'their stored copy is missing or damaged',
       unreadable: 'they cannot be read, so their current content would be lost',
+      invalid: 'they are not files of the working copy',
     };
     const blocking = kept.filter(({ reason }) => reason in reasons);
     if (blocking.length === 0) return;
@@ -766,25 +834,19 @@ export async function createJJ(options) {
 
   /**
    * Apply a reversal computed by computeGraphReversal() to the live graph,
-   * bookmarks, tags and other recorded state, working-copy files, and
-   * conflict state. Does NOT touch the working-copy pointer — callers set it
+   * bookmarks, tags and other recorded state, and conflict state. Does NOT touch
+   * the files, which wait until the operation is recorded, nor the working-copy
+   * pointer — callers set it
    * from the landing op's own `view` directly (it, unlike file/graph/conflict
    * content, is already correct as recorded, see computeGraphReversal's doc
    * comment).
    *
    * @param {ReturnType<typeof computeGraphReversal>} reversal
-   * @param {Record<string, string>} recorded - Snapshot of the disk just taken
-   * @returns {Promise<string[]>} Files left as they are, see syncWorkingCopyFiles()
+   * @returns {Promise<void>}
    */
-  const applyGraphReversal = async (reversal, recorded) => {
+  const applyGraphReversal = async (reversal) => {
     await putChanges(reversal.changeSnapshotToApply);
     await applyState(reversal.stateBefore);
-
-    /** @type {string[]} */
-    let kept = [];
-    if (reversal.fileSnapshot !== undefined) {
-      kept = await syncWorkingCopyFiles(reversal.fileSnapshot, reversal.legacyFiles, recorded);
-    }
 
     await conflicts.load();
     if (reversal.conflictsSnapshot !== undefined) {
@@ -800,7 +862,6 @@ export async function createJJ(options) {
     // its own conflictsSnapshot, which is nearly every non-merge() op —
     // undoing an unrelated describe() would silently wipe conflicts from
     // an earlier, unrelated merge(). Fixed as part of issue #29.)
-    return kept;
   };
 
   /**
@@ -1102,8 +1163,10 @@ export async function createJJ(options) {
             },
           });
         }
-      } catch {
-        // Best-effort content refresh; tracking state is already updated.
+      } catch (error) {
+        // Best-effort content refresh; tracking state is already updated. But the
+        // command must not go on to change files whose content is recorded nowhere.
+        if (error.code === STORE_WRITE_FAILED) throw error;
       }
     }
 
@@ -1387,6 +1450,11 @@ export async function createJJ(options) {
    * @returns {Promise<string>} The entry of the written file, see FileContents
    */
   async function writeResolution(filePath, content) {
+    if (!isWorkingCopyPath(filePath) || (await contents.isBehindLink(filePath))) {
+      throw new JJError('INVALID_PATH', `Not a file of the working copy: ${filePath}`, {
+        path: filePath,
+      });
+    }
     const entry = await contents.encode(content);
     await contents.write(path.join(dir, filePath), entry);
     return entry;
@@ -1567,6 +1635,8 @@ export async function createJJ(options) {
         });
       }
 
+      // Before anything is written, as trackFile() below would only then reject it.
+      validatePath(args.path);
       await workingCopy.load();
 
       // Capture disk state right before this write mutates it, and record
@@ -1576,7 +1646,9 @@ export async function createJJ(options) {
       // of which op you targeted — the change kept its post-edit content
       // forever. Mirrors the "snapshot before, record after" pattern every
       // other mutator in this file uses (see describe(), moveChange()).
-      const fileSnapshotBefore = await snapshotFilesystem({ also: { [args.path]: '' } });
+      const fileSnapshotBefore = await snapshotFilesystem({
+        also: { [withoutLeadingSlash(args.path)]: '' },
+      });
 
       const fullPath = `${dir}/${args.path}`;
 
@@ -1588,9 +1660,24 @@ export async function createJJ(options) {
         await mkdirp(fs, fullDirPath);
       }
 
-      // Write the file
-      const data = typeof args.data === 'string' ? args.data : args.data;
-      await fs.promises.writeFile(fullPath, data, 'utf8');
+      // Recorded first: what the file holds now may be nowhere else.
+      if (!(await contents.lstat(fullPath))?.isDirectory()) {
+        await workingCopy.expectFiles([withoutLeadingSlash(args.path)]);
+        await oplog.recordOperation({
+          timestamp: new Date().toISOString(),
+          user: await getUserOplogInfo(),
+          description: `write ${args.path}`,
+          parents: [],
+          view: {
+            bookmarks: {},
+            remoteBookmarks: {},
+            heads: await computeCurrentHeads(),
+            workingCopy: workingCopy.getCurrentChangeId(),
+            fileSnapshot: fileSnapshotBefore, // Store filesystem state from before this write
+          },
+        });
+      }
+      await fs.promises.writeFile(fullPath, args.data, 'utf8');
 
       // Track the file in working copy
       const stats = await fs.promises.stat(fullPath);
@@ -1598,20 +1685,6 @@ export async function createJJ(options) {
         mtime: stats.mtime,
         size: stats.size,
         mode: stats.mode,
-      });
-
-      await oplog.recordOperation({
-        timestamp: new Date().toISOString(),
-        user: await getUserOplogInfo(),
-        description: `write ${args.path}`,
-        parents: [],
-        view: {
-          bookmarks: {},
-          remoteBookmarks: {},
-          heads: await computeCurrentHeads(),
-          workingCopy: workingCopy.getCurrentChangeId(),
-          fileSnapshot: fileSnapshotBefore, // Store filesystem state from before this write
-        },
       });
 
       // Return useful information about the written file
@@ -2001,7 +2074,24 @@ export async function createJJ(options) {
         );
       }
 
-      const fileSnapshotBefore = await snapshotFilesystem({ also: { [args.to]: '' } });
+      const fileSnapshotBefore = await snapshotFilesystem({
+        also: { [args.from]: '', [args.to]: '' },
+      });
+
+      await workingCopy.expectFiles([args.to]);
+      await oplog.recordOperation({
+        timestamp: new Date().toISOString(),
+        user: await getUserOplogInfo(),
+        description: `move file ${args.from} to ${args.to}`,
+        parents: [],
+        view: {
+          bookmarks: {},
+          remoteBookmarks: {},
+          heads: await computeCurrentHeads(),
+          workingCopy: workingCopy.getCurrentChangeId(),
+          fileSnapshot: fileSnapshotBefore,
+        },
+      });
 
       // Move the file
       try {
@@ -2022,20 +2112,6 @@ export async function createJJ(options) {
         mtime: stats.mtime,
         size: stats.size,
         mode: stats.mode,
-      });
-
-      await oplog.recordOperation({
-        timestamp: new Date().toISOString(),
-        user: await getUserOplogInfo(),
-        description: `move file ${args.from} to ${args.to}`,
-        parents: [],
-        view: {
-          bookmarks: {},
-          remoteBookmarks: {},
-          heads: await computeCurrentHeads(),
-          workingCopy: workingCopy.getCurrentChangeId(),
-          fileSnapshot: fileSnapshotBefore,
-        },
       });
 
       return {
@@ -2209,44 +2285,13 @@ export async function createJJ(options) {
       // marker text a second way.
       if (detectedConflicts.length > 0) {
         change.fileSnapshot = { ...(change.fileSnapshot || {}) };
-        const isCheckedOut = changeId === workingCopy.getCurrentChangeId();
         for (const conflict of detectedConflicts) {
           // Markers only make sense in text. Anything else keeps the change's
           // own version, with the conflict recorded.
           if (!(await isTextConflict(conflict))) continue;
           const markerText = await jj.conflicts.markers({ conflictId: conflict.conflictId });
           change.fileSnapshot[conflict.path] = markerText;
-          if (isCheckedOut) {
-            const fullPath = path.join(dir, conflict.path);
-            const pathParts = conflict.path.split('/');
-            if (pathParts.length > 1) {
-              await mkdirp(fs, path.join(dir, pathParts.slice(0, -1).join('/')));
-            }
-            await fs.promises.writeFile(fullPath, markerText, 'utf8');
-            // Keep the working-copy tracker in sync with this out-of-band
-            // write (issue #48, discovered via R2's fix) — otherwise the
-            // NEXT autoSnapshotWorkingCopy() call (status()/read()/etc.)
-            // sees a stale tracked mtime for this file, reports a false
-            // "modified", and now (since autoSnapshotWorkingCopy() records
-            // a real operation for that — see its own doc comment) records
-            // a spurious extra op immediately after this one. Every other
-            // direct-to-disk write in this file (write(), syncWorkingCopyFiles)
-            // already does this; this was the one gap.
-            const markerStats = await fs.promises.stat(fullPath);
-            await workingCopy.trackFile(conflict.path, {
-              mtime: markerStats.mtime,
-              size: markerStats.size,
-              mode: markerStats.mode,
-            });
-          }
         }
-      }
-
-      // A checked-out change's files on disk are its content: bring them in
-      // line with the rebased snapshot (markers included), tracked, so the
-      // next command's auto-snapshot finds nothing to re-record.
-      if (contentChanged && changeId === workingCopy.getCurrentChangeId()) {
-        warnKept(await syncWorkingCopyFiles(change.fileSnapshot || {}, change.legacySnapshot));
       }
 
       // Update parent
@@ -2279,6 +2324,13 @@ export async function createJJ(options) {
           fileSnapshot: fileSnapshotBefore,
         },
       });
+
+      // A checked-out change's files on disk are its content: bring them in
+      // line with the rebased snapshot (markers included), tracked, so the
+      // next command's auto-snapshot finds nothing to re-record.
+      if (contentChanged && changeId === workingCopy.getCurrentChangeId()) {
+        warnKept(await syncWorkingCopyFiles(change.fileSnapshot || {}, change.legacySnapshot));
+      }
 
       return { ...change, conflicts: detectedConflicts };
     },
@@ -2366,7 +2418,26 @@ export async function createJJ(options) {
       // Get file stats before removing
       const stats = await fs.promises.stat(fullPath);
 
-      const fileSnapshotBefore = await snapshotFilesystem();
+      const fileSnapshotBefore = await snapshotFilesystem({
+        also: { [withoutLeadingSlash(args.path)]: '' },
+      });
+
+      // Not for a directory, which unlink() below refuses.
+      if (!(await contents.lstat(fullPath))?.isDirectory()) {
+        await oplog.recordOperation({
+          timestamp: new Date().toISOString(),
+          user: await getUserOplogInfo(),
+          description: `remove ${args.path}`,
+          parents: [],
+          view: {
+            bookmarks: {},
+            remoteBookmarks: {},
+            heads: await computeCurrentHeads(),
+            workingCopy: workingCopy.getCurrentChangeId(),
+            fileSnapshot: fileSnapshotBefore,
+          },
+        });
+      }
 
       // Remove the file
       await fs.promises.unlink(fullPath);
@@ -2374,20 +2445,6 @@ export async function createJJ(options) {
       // Untrack from working copy
       await workingCopy.load();
       await workingCopy.untrackFile(args.path);
-
-      await oplog.recordOperation({
-        timestamp: new Date().toISOString(),
-        user: await getUserOplogInfo(),
-        description: `remove ${args.path}`,
-        parents: [],
-        view: {
-          bookmarks: {},
-          remoteBookmarks: {},
-          heads: await computeCurrentHeads(),
-          workingCopy: workingCopy.getCurrentChangeId(),
-          fileSnapshot: fileSnapshotBefore,
-        },
-      });
 
       // Return information about the removed file
       return {
@@ -2659,14 +2716,14 @@ export async function createJJ(options) {
       await workingCopy.load();
       await userConfig.load();
 
-      // Snapshot filesystem BEFORE operation (for undo) unless preserveSnapshot is true
+      // Snapshot filesystem BEFORE operation (for undo). With preserveSnapshot the
+      // change does not get these files, and the checkout below replaces them, so
+      // the operation is then the only place that has them.
       /** @type {any} */
-      let fileSnapshot;
+      let fileSnapshot = await snapshotFilesystem();
       /** @type {Record<string, any>} */
       const changeSnapshot = {};
       if (!args.preserveSnapshot) {
-        fileSnapshot = await snapshotFilesystem();
-
         // Update current working copy change with the file snapshot
         // This ensures files written before jj.new() are captured
         const currentChangeId = workingCopy.getCurrentChangeId();
@@ -2710,6 +2767,11 @@ export async function createJJ(options) {
         if (parent && parent.fileSnapshot) {
           initialSnapshot = { ...parent.fileSnapshot };
         }
+      }
+
+      // Files that the checkout below would write over have to be recorded too.
+      if (Object.keys(initialSnapshot).some((name) => entryOf(fileSnapshot, name) === undefined)) {
+        fileSnapshot = await snapshotFilesystem({ also: initialSnapshot });
       }
 
       const newChange = {
@@ -2762,26 +2824,6 @@ export async function createJJ(options) {
         await graph.updateChange(targetChange);
       }
 
-      // Sync the working directory to the new change's snapshot: write
-      // everything it has AND remove anything it doesn't (issue #30 — this
-      // used to never touch disk at all, so `new({ parents: [...] })`
-      // targeting anything other than the current head silently left the
-      // OLD working copy's files in place instead of checking out the new
-      // parent's).
-      if (
-        fileSnapshot &&
-        Object.keys(initialSnapshot).some((name) => entryOf(fileSnapshot, name) === undefined)
-      ) {
-        fileSnapshot = await snapshotFilesystem({ also: initialSnapshot });
-      }
-      warnKept(
-        await syncWorkingCopyFiles(
-          initialSnapshot,
-          /** @type {any} */ (newChange).legacySnapshot,
-          fileSnapshot
-        )
-      );
-
       await workingCopy.setCurrentChange(newChangeId);
 
       // Record operation with filesystem snapshot
@@ -2809,6 +2851,20 @@ export async function createJJ(options) {
           fileSnapshot, // Store filesystem state before operation
         },
       });
+
+      // Sync the working directory to the new change's snapshot: write
+      // everything it has AND remove anything it doesn't (issue #30 — this
+      // used to never touch disk at all, so `new({ parents: [...] })`
+      // targeting anything other than the current head silently left the
+      // OLD working copy's files in place instead of checking out the new
+      // parent's).
+      warnKept(
+        await syncWorkingCopyFiles(
+          initialSnapshot,
+          /** @type {any} */ (newChange).legacySnapshot,
+          fileSnapshot
+        )
+      );
 
       // Dispatch change:created event (informational)
       await dispatchEventAsync(
@@ -3306,25 +3362,6 @@ export async function createJJ(options) {
         timestamp: new Date().toISOString(),
       });
 
-      // Fully sync the working directory to the target change's snapshot:
-      // write everything it has AND remove anything it doesn't (issue #30
-      // — this used to only overlay the target's files on top of whatever
-      // was already on disk, so a file present in the PREVIOUS change but
-      // absent from the target leaked into the next snapshot).
-      /** @type {string[]} */
-      let kept;
-      try {
-        kept = await syncWorkingCopyFiles(
-          change.fileSnapshot || {},
-          change.legacySnapshot,
-          fileSnapshotBeforeSwitch
-        );
-      } catch (error) {
-        throw new JJError('FILE_RESTORE_FAILED', `Failed to restore files: ${error.message}`, {
-          originalError: error.message,
-        });
-      }
-
       // Set this change as the working copy
       await workingCopy.setCurrentChange(args.changeId);
 
@@ -3357,6 +3394,25 @@ export async function createJJ(options) {
           fileSnapshot: fileSnapshotBeforeSwitch,
         },
       });
+
+      // Fully sync the working directory to the target change's snapshot:
+      // write everything it has AND remove anything it doesn't (issue #30
+      // — this used to only overlay the target's files on top of whatever
+      // was already on disk, so a file present in the PREVIOUS change but
+      // absent from the target leaked into the next snapshot).
+      /** @type {string[]} */
+      let kept;
+      try {
+        kept = await syncWorkingCopyFiles(
+          change.fileSnapshot || {},
+          change.legacySnapshot,
+          fileSnapshotBeforeSwitch
+        );
+      } catch (error) {
+        throw new JJError('FILE_RESTORE_FAILED', `Failed to restore files: ${error.message}`, {
+          originalError: error.message,
+        });
+      }
 
       // Dispatch workingcopy:switched event (informational)
       await dispatchEventAsync(
@@ -3452,7 +3508,7 @@ export async function createJJ(options) {
       if (landingView.workingCopy) {
         await workingCopy.setCurrentChange(landingView.workingCopy);
       }
-      const kept = await applyGraphReversal(reversal, diskSnapshotBeforeThisOp);
+      await applyGraphReversal(reversal);
 
       // Changes the undone operation created stay resolvable by ID but leave
       // log(), like the ones operations.restore() hides (issue #56).
@@ -3492,6 +3548,15 @@ export async function createJJ(options) {
           hiddenChanges,
         },
       });
+
+      const kept =
+        reversal.fileSnapshot === undefined
+          ? []
+          : await syncWorkingCopyFiles(
+              reversal.fileSnapshot,
+              reversal.legacyFiles,
+              diskSnapshotBeforeThisOp
+            );
 
       const restoredFileCount =
         reversal.fileSnapshot !== undefined ? Object.keys(reversal.fileSnapshot).length : 0;
@@ -3553,6 +3618,17 @@ export async function createJJ(options) {
       const legacyFiles = undoOp.snapshotFormat !== SNAPSHOT_FORMAT;
       await assertFilesRestorable(undoOp.redoFileSnapshot, legacyFiles);
 
+      // Capture disk state right before THIS redo() mutates it — see issue
+      // #43(1)/the matching fix in undo(): `view: redoneView` below reuses
+      // the ORIGINAL (re-applied) operation's own recorded pointers, but
+      // its `fileSnapshot` sub-field must reflect disk state before THIS
+      // redo ran, not before that original operation ran, or a later
+      // restore()/undo() scanning forward past this redo would pick up a
+      // stale, wrong snapshot.
+      const diskSnapshotBeforeThisOp = await snapshotFilesystem({
+        also: undoOp.redoFileSnapshot,
+      });
+
       if (redoneView.workingCopy) {
         await workingCopy.setCurrentChange(redoneView.workingCopy);
       }
@@ -3578,25 +3654,6 @@ export async function createJJ(options) {
       // What the undo recorded as the state before it is the state to return to.
       await applyState(undoOp.stateBefore || {});
 
-      // Capture disk state right before THIS redo() mutates it — see issue
-      // #43(1)/the matching fix in undo(): `view: redoneView` below reuses
-      // the ORIGINAL (re-applied) operation's own recorded pointers, but
-      // its `fileSnapshot` sub-field must reflect disk state before THIS
-      // redo ran, not before that original operation ran, or a later
-      // restore()/undo() scanning forward past this redo would pick up a
-      // stale, wrong snapshot.
-      const diskSnapshotBeforeThisOp = await snapshotFilesystem({
-        also: undoOp.redoFileSnapshot,
-      });
-      /** @type {string[]} */
-      let kept = [];
-      if (undoOp.redoFileSnapshot !== undefined) {
-        kept = await syncWorkingCopyFiles(
-          undoOp.redoFileSnapshot,
-          legacyFiles,
-          diskSnapshotBeforeThisOp
-        );
-      }
       await conflicts.load();
       if (undoOp.redoConflictsSnapshot !== undefined) {
         conflicts.conflicts = new Map(Object.entries(undoOp.redoConflictsSnapshot.conflicts || {}));
@@ -3636,6 +3693,15 @@ export async function createJJ(options) {
           hiddenChanges,
         },
       });
+
+      const kept =
+        undoOp.redoFileSnapshot === undefined
+          ? []
+          : await syncWorkingCopyFiles(
+              undoOp.redoFileSnapshot,
+              legacyFiles,
+              diskSnapshotBeforeThisOp
+            );
 
       const restoredFileCount =
         undoOp.redoFileSnapshot !== undefined ? Object.keys(undoOp.redoFileSnapshot).length : 0;
@@ -3917,6 +3983,19 @@ export async function createJJ(options) {
         const reversal = computeGraphReversal(ops, targetOp);
         await assertFilesRestorable(reversal.fileSnapshot, reversal.legacyFiles);
 
+        // Capture disk state right before THIS restore() mutates it — see
+        // issue #43(1)/the matching fix in undo()/redo(): recording
+        // `view: targetOp.view` verbatim reused targetOp's OWN recorded
+        // `fileSnapshot` (disk state before targetOp ran), not disk state
+        // before THIS restore ran. A later restore()/undo() scanning
+        // forward past this one would then pick up that stale, wrong
+        // snapshot instead of what was actually on disk right before this
+        // restore executed — this is exactly the "forward restore to
+        // 'edit tip' lost style.css" repro.
+        const diskSnapshotBeforeThisOp = await snapshotFilesystem({
+          also: reversal.fileSnapshot,
+        });
+
         // Operations written by 1.15.0 or earlier say nothing about earlier
         // bookmarks except the ones the target itself set. Later versions
         // record them, and the reversal below brings all of them back.
@@ -3955,20 +4034,7 @@ export async function createJJ(options) {
         await graph.load();
         const changeSnapshot = pickChanges(Object.keys(reversal.changeSnapshotToApply));
 
-        // Capture disk state right before THIS restore() mutates it — see
-        // issue #43(1)/the matching fix in undo()/redo(): recording
-        // `view: targetOp.view` verbatim reused targetOp's OWN recorded
-        // `fileSnapshot` (disk state before targetOp ran), not disk state
-        // before THIS restore ran. A later restore()/undo() scanning
-        // forward past this one would then pick up that stale, wrong
-        // snapshot instead of what was actually on disk right before this
-        // restore executed — this is exactly the "forward restore to
-        // 'edit tip' lost style.css" repro.
-        const diskSnapshotBeforeThisOp = await snapshotFilesystem({
-          also: reversal.fileSnapshot,
-        });
-
-        const kept = await applyGraphReversal(reversal, diskSnapshotBeforeThisOp);
+        await applyGraphReversal(reversal);
 
         // Restoring the view hides (not deletes) every change that was
         // created after targetOp and is not reachable from the restored
@@ -3986,6 +4052,15 @@ export async function createJJ(options) {
           changeSnapshot,
           view: { ...targetOp.view, fileSnapshot: diskSnapshotBeforeThisOp, hiddenChanges },
         });
+
+        const kept =
+          reversal.fileSnapshot === undefined
+            ? []
+            : await syncWorkingCopyFiles(
+                reversal.fileSnapshot,
+                reversal.legacyFiles,
+                diskSnapshotBeforeThisOp
+              );
 
         return {
           restoredTo: args.operation,
@@ -4332,6 +4407,8 @@ export async function createJJ(options) {
       await graph.updateChange(destChange);
 
       let newWorkingCopyId = currentWorkingCopyId;
+      /** @type {any} */
+      let newChangeToCheckOut = null;
 
       // If squashing the working copy, create a new empty working copy on top of dest
       if (isSquashingWorkingCopy) {
@@ -4377,16 +4454,7 @@ export async function createJJ(options) {
         };
 
         await graph.addChange(newChange); // Middleware will sync to Git
-        // Sync the working directory to match (issue #30's fix for
-        // new()/edit(); squash()'s own synthetic post-squash change never
-        // did this) — a no-op when source's parent was already dest (the
-        // common case), but necessary whenever source/dest aren't adjacent.
-        warnKept(
-          await syncWorkingCopyFiles(
-            newChange.fileSnapshot,
-            /** @type {any} */ (newChange).legacySnapshot
-          )
-        );
+        newChangeToCheckOut = newChange;
         await workingCopy.setCurrentChange(newChangeId);
         newWorkingCopyId = newChangeId;
       }
@@ -4415,6 +4483,15 @@ export async function createJJ(options) {
           fileSnapshot: fileSnapshotBefore,
         },
       });
+
+      // Sync the working directory to match (issue #30's fix for
+      // new()/edit(); squash()'s own synthetic post-squash change never
+      // did this) — a no-op when source's parent was already dest (the
+      // common case), but necessary whenever source/dest aren't adjacent.
+      if (newChangeToCheckOut) {
+        const { fileSnapshot, legacySnapshot } = newChangeToCheckOut;
+        warnKept(await syncWorkingCopyFiles(fileSnapshot, legacySnapshot));
+      }
 
       // Dispatch change:squashed event (informational)
       await dispatchEventAsync(
@@ -6746,8 +6823,10 @@ export async function createJJ(options) {
         }
       }
 
-      // Load current (left) files from working copy
+      // Load current (left) files from working copy. A file that nothing tracks
+      // yet, but that the source has too, is one of them: the merge would replace it.
       const fileSnapshotBefore = await snapshotFilesystem({
+        also: sourceChange.fileSnapshot,
         onUnreadable: (file, error) => {
           // File might be deleted - throw error for explicit handling
           throw new JJError(
@@ -6770,7 +6849,10 @@ export async function createJJ(options) {
         }
       }
 
-      // Detect conflicts (v0.5: pass custom drivers and working copy dir)
+      // Detect conflicts (v0.5: pass custom drivers and working copy dir). The
+      // files are written after the operation is recorded.
+      /** @type {Array<() => Promise<void>>} */
+      const writes = [];
       const detectedConflicts = await conflicts.detectConflicts({
         baseFiles,
         leftFiles,
@@ -6780,6 +6862,7 @@ export async function createJJ(options) {
         baseChange: baseChangeId, // v0.5: metadata for drivers
         leftChange: currentChangeId,
         rightChange: sourceId,
+        writes,
       });
 
       // v0.5: Dry-run mode - return preview without applying changes
@@ -6792,14 +6875,6 @@ export async function createJJ(options) {
           left: currentChangeId,
           right: sourceId,
         };
-      }
-
-      // Track the files the merge added, or undo() would leave them behind. The
-      // next snapshot of the working copy still has to find them new.
-      for (const filePath of rightFiles.keys()) {
-        if (leftFiles.has(filePath)) continue;
-        const stats = await contents.lstat(path.join(dir, filePath));
-        if (stats) await workingCopy.trackFile(filePath, { size: NOT_RECORDED, mode: stats.mode });
       }
 
       // Store detected conflicts
@@ -6831,6 +6906,17 @@ export async function createJJ(options) {
         conflictsSnapshot, // Store conflicts state before merge for undo
         conflictsSnapshotAfter,
       });
+
+      for (const write of writes) await write();
+
+      // Track the files the merge added, or undo() would leave them behind. The
+      // next snapshot of the working copy still has to find them new.
+      const trackedFiles = new Set(await workingCopy.listFiles());
+      for (const filePath of rightFiles.keys()) {
+        if (trackedFiles.has(filePath) || !isWorkingCopyPath(filePath)) continue;
+        const stats = await contents.lstat(path.join(dir, filePath));
+        if (stats) await workingCopy.trackFile(filePath, { size: NOT_RECORDED, mode: stats.mode });
+      }
 
       return {
         merged: true,
@@ -7530,8 +7616,10 @@ export async function createJJ(options) {
 
           // Restore files from change snapshot to the new workspace
           if (change.fileSnapshot) {
-            for (const [filePath, content] of Object.entries(change.fileSnapshot)) {
+            const { files } = checkPaths(change.fileSnapshot);
+            for (const [filePath, content] of Object.entries(files)) {
               try {
+                if (await contents.isBehindLink(filePath, args.path)) continue;
                 const fullPath = path.join(args.path, filePath);
                 await contents.write(fullPath, content);
                 if (workingCopy.wasExecutable(filePath) && fs.promises.chmod) {
@@ -9459,8 +9547,9 @@ export async function createJJ(options) {
         throw new JJError('CHANGE_NOT_FOUND', `Source change ${fromChangeId} not found`);
       }
 
-      const restoredPaths = [];
-      const filesToRestore = args.paths || Object.keys(fromChange.fileSnapshot || {});
+      const restoredPaths = (args.paths || Object.keys(fromChange.fileSnapshot || {})).filter(
+        (/** @type {string} */ name) => entryOf(fromChange.fileSnapshot, name) !== undefined
+      );
 
       // The writes are part of this operation, not operations of their own:
       // one undo() has to revert all of them.
@@ -9469,39 +9558,39 @@ export async function createJJ(options) {
           await jj.write({ path: filePath, data: await contents.value(entry) });
           return;
         }
-        // The snapshot write() would have taken.
-        const operation = /** @type {{ fileSnapshot?: Record<string, string> }} */ (openOperation);
-        operation.fileSnapshot ??= await snapshotFilesystem();
+        if (!isWorkingCopyPath(filePath) || (await contents.isBehindLink(filePath))) {
+          throw new JJError('INVALID_PATH', `Not a file of the working copy: ${filePath}`, {
+            path: filePath,
+          });
+        }
         await contents.write(path.join(dir, filePath), entry);
       };
-      openOperation = {};
-      let fileSnapshot;
+      const fileSnapshot = await snapshotFilesystem({
+        also: Object.fromEntries(
+          restoredPaths.map((/** @type {string} */ name) => [withoutLeadingSlash(name), ''])
+        ),
+      });
+      await oplog.recordOperation({
+        timestamp: new Date().toISOString(),
+        user: await getUserOplogInfo(),
+        description: `restore ${restoredPaths.length} path(s) from ${fromChangeId}`,
+        parents: [],
+        view: {
+          bookmarks: {},
+          remoteBookmarks: {},
+          heads: [],
+          workingCopy: workingCopy.getCurrentChangeId(),
+          fileSnapshot,
+        },
+      });
+
+      isPartOfOperation = true;
       try {
-        for (const filePath of filesToRestore) {
-          const content = fromChange.fileSnapshot[filePath];
-          if (content !== undefined) {
-            await restoreEntry(filePath, content);
-            restoredPaths.push(filePath);
-          }
+        for (const filePath of restoredPaths) {
+          await restoreEntry(filePath, fromChange.fileSnapshot[filePath]);
         }
       } finally {
-        fileSnapshot = openOperation.fileSnapshot;
-        openOperation = null;
-
-        // Record operation
-        await oplog.recordOperation({
-          timestamp: new Date().toISOString(),
-          user: await getUserOplogInfo(),
-          description: `restore ${restoredPaths.length} path(s) from ${fromChangeId}`,
-          parents: [],
-          view: {
-            bookmarks: {},
-            remoteBookmarks: {},
-            heads: [],
-            workingCopy: workingCopy.getCurrentChangeId(),
-            fileSnapshot,
-          },
-        });
+        isPartOfOperation = false;
       }
 
       return {

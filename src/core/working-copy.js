@@ -184,6 +184,19 @@ export class WorkingCopy {
   }
 
   /**
+   * Track files that are about to be written, so that they are known also when
+   * writing them stops halfway.
+   *
+   * @param {string[]} paths
+   */
+  async expectFiles(paths) {
+    const states = this.state.fileStates;
+    const unknown = paths.filter((path) => !Object.prototype.hasOwnProperty.call(states, path));
+    for (const path of unknown) states[path] = { size: NOT_RECORDED };
+    if (unknown.length > 0) await this.save();
+  }
+
+  /**
    * Untrack a file from the working copy
    *
    * @param {string} path - File path to untrack

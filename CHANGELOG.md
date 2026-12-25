@@ -31,6 +31,18 @@
   or a stored copy that is missing or damaged. `edit()` leaves such files alone and
   returns them as `notRestored`
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- Operations throw `STORAGE_WRITE_FAILED`, and leave the files unchanged, when the
+  copy of a file cannot be stored, for example on a full disk. `describe()` and
+  `commit()` throw `SNAPSHOT_FILE_FAILED` for a file over 2 GiB, which cannot be
+  recorded; keep such files outside the repository directory
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- `merge()` reports a conflict when an untracked file has the name of a file that
+  the source adds with other content. It replaced the untracked file
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- Snapshot keys are validated: a path that is absolute, has a `..` part, or is in
+  `.git` or `.jj` is not part of a snapshot, and `write()` rejects a `..` part
+  before it writes and not after
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - `moveFile()`, `remove()`, `conflicts.resolveAll()` and
   `conflicts.markResolved()` record an operation, so `undo()` reverts them and not
   the operation before. `restore()` records one operation and not one per file
@@ -52,6 +64,14 @@
 - `merge()`, conflict resolution, `restore()`, `absorb()` and `backout()` had the
   same problem with large and binary files. `undo()` of a `merge()` reverts the
   files it changed ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- An operation is recorded, with the files as they were, before it changes any
+  file, and each file is replaced in one step. When it stops halfway, `undo()`
+  brings the files back (`redo()` after a stopped `undo()`). Untracked files that
+  `write()`, `remove()`, `moveFile()`, `merge()` or `restore()` replace or delete,
+  and the ones that `new({ preserveSnapshot: true })` replaces, are recorded too
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- `edit()` stopped halfway when a file name contained `..`, as in `a..b`
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - `read({ path, changeId })` returns an empty file as empty; `absorb()` no longer
   takes an emptied file for a deleted one
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
