@@ -38,6 +38,7 @@ const isTracked = (dir, error) =>
       : `Git tracks the .jj directory of ${dir}`,
     {
       path: `${dir}/.jj`,
+      ...(error && { unknown: true }),
       suggestion: error
         ? 'Check the repository with "git status" and "git fsck"'
         : 'It may come from whoever made the repository. Take it out of Git with ' +
@@ -79,27 +80,35 @@ async function findIndex(fs, dir) {
   // A worktree or a submodule.
   const text = String(await fs.promises.readFile(`${dir}/.git`, 'utf8'));
   const target = withSlashes(text.replace(/^gitdir: /, '').trim());
-  return `${/^\/|^[a-z]:\//i.test(target) ? target : join(dir, target)}/index`;
+  // Not put into a shorter form: `a/..` is not the directory of `a` when `a` is a link.
+  return `${/^\/|^[a-z]:\//i.test(target) ? target : `${dir}/${target}`}/index`;
 }
 
 /**
  * @param {any} fs
  * @param {string} dir - Repository directory
- * @returns {() => Promise<void>} Throws when the Git repository that `dir` is in tracks its
- *   `.jj`, or when that is not known. The index is only read again after a change
+ * @returns {() => Promise<void>} Throws when a Git repository that `dir` is in tracks its
+ *   `.jj`, or when that is not known. An index is only read again after a change
  */
 function trackedCheck(fs, dir) {
-  let known = '';
+  /** @type {Map<string, string>} */
+  const known = new Map();
   /** The directory by its real name, which is what Git calls it. */
   let from = '';
   let isResolved = false;
-  /** The one further up where a repository begins, '' when there is none. */
-  let above = '';
+  /**
+   * The ones further up where a repository begins. Each of them can bring files here,
+   * also when there is a repository in between.
+   * @type {string[]}
+   */
+  let above = [];
   const findAbove = async () => {
-    for (let top = dirname(from); ; top = dirname(top)) {
-      if (await findIndex(fs, top)) return top;
-      if (dirname(top) === top || top === '.') return '';
+    const found = [];
+    for (let top = from; top !== dirname(top) && top !== '.';) {
+      top = dirname(top);
+      if (await findIndex(fs, top)) found.push(top);
     }
+    return found;
   };
   return async () => {
     if (!isResolved) {
@@ -109,25 +118,53 @@ function trackedCheck(fs, dir) {
       // Only once: no commit can put a repository around this one later.
       above = await findAbove();
     }
-    let top = from;
-    let index = await findIndex(fs, top);
-    if (!index && above) {
-      top = above;
-      index = await findIndex(fs, top);
+    for (const top of [from, ...above]) {
+      const index = await findIndex(fs, top);
+      if (!index) continue;
+      const directory = from.slice(top.length).replace(/^\//, '');
+      const stamp = await whileUnknown(() => checkIndex(fs, index, directory, dir, known.get(top)));
+      if (stamp) known.set(top, stamp);
     }
-    if (!index) return;
-    let stats;
-    try {
-      stats = await fs.promises.stat(index);
-    } catch (error) {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return; // Nothing tracked yet
-      throw isTracked(dir, error);
-    }
-    const stamp = [index, stats.mtimeMs, stats.ctimeMs, stats.size, stats.ino].join(' ');
-    if (stamp === known) return;
-    await assertNotIn(fs, index, from.slice(top.length).replace(/^\//, ''), dir);
-    known = stamp;
   };
+}
+
+/**
+ * Another program may be writing the index right now, so look again before giving up.
+ *
+ * @template T
+ * @param {() => Promise<T>} check
+ * @returns {Promise<T>}
+ */
+async function whileUnknown(check) {
+  for (let wait = 10; ; wait *= 2) {
+    try {
+      return await check();
+    } catch (error) {
+      if (!error.context?.unknown || wait > 200) throw error;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
+/**
+ * @param {any} fs
+ * @param {string} index
+ * @param {string} directory - Relative to the top of the Git repository
+ * @param {string} dir - The same, for the message
+ * @param {string|undefined} known - What this returned before
+ * @returns {Promise<string|undefined>} Stands for the state of the index that was read
+ */
+async function checkIndex(fs, index, directory, dir, known) {
+  let stats;
+  try {
+    stats = await fs.promises.stat(index);
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined; // Nothing tracked yet
+    throw isTracked(dir, error);
+  }
+  const stamp = [index, stats.mtimeMs, stats.ctimeMs, stats.size, stats.ino].join(' ');
+  if (stamp !== known) await assertNotIn(fs, index, directory, dir);
+  return stamp;
 }
 
 /**

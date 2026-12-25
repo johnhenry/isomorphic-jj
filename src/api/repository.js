@@ -1520,6 +1520,7 @@ export async function createJJ(options) {
    */
   async function checkOutClone(git, cloneDir, wasThere, onProgress) {
     const at = { fs, dir: cloneDir, cache: {} };
+    let isStarted = false;
     try {
       const head = await git.resolveRef({ ...at, ref: 'HEAD' }).catch(() => null);
       if (!head) return; // an empty repository
@@ -1542,13 +1543,19 @@ export async function createJJ(options) {
           { files }
         );
       }
+      isStarted = true;
       await git.checkout({ ...at, onProgress });
     } catch (error) {
+      // That one is thrown before anything is written.
+      if (wasThere.directory && isStarted && error.code !== 'CheckoutConflictError') {
+        error.message += `. Files that were already checked out are still in ${cloneDir}`;
+        error.left = cloneDir;
+      }
       const left = wasThere.directory ? `${cloneDir}/.git` : cloneDir;
       if (!(wasThere.directory && wasThere.git)) {
         await removeAll(left).catch((failure) => {
           error.message += `. ${left} could not be removed: ${failure.message}`;
-          error.left = left;
+          error.left ??= left;
         });
       }
       throw error;
@@ -1566,23 +1573,24 @@ export async function createJJ(options) {
 
   /**
    * Whether a workspace directory holds only what workspace.add() put there:
-   * the `.git`/`.jj` pointer files and unmodified checked-out files.
+   * the `.git`/`.jj` pointer files, which the caller has checked, and unmodified
+   * checked-out files.
    *
    * @param {any} workspace
+   * @param {string} place - The directory
    * @returns {Promise<boolean>}
    */
-  const isUntouched = async (workspace) => {
+  const isUntouched = async (workspace, place) => {
     await graph.load();
     const change = workspace.changeId ? await graph.getChange(workspace.changeId) : null;
     const expected = new Map(Object.entries((change && change.fileSnapshot) || {}));
-    expected.set('.git', `gitdir: ${path.resolve(dir, '.git')}\n`);
-    expected.set('.jj', `jjdir: ${path.resolve(dir, '.jj')}\n`);
     const lstat = (fs.promises.lstat || fs.promises.stat).bind(fs.promises);
 
     const check = async (/** @type {string} */ current, /** @type {string} */ prefix) => {
       for (const name of await fs.promises.readdir(current)) {
         const full = `${current}/${name}`;
         const rel = prefix ? `${prefix}/${name}` : name;
+        if (rel === '.git' || rel === '.jj') continue;
         const stats = await lstat(full);
         if (stats.isDirectory()) {
           if (!(await check(full, rel))) return false;
@@ -1608,7 +1616,7 @@ export async function createJJ(options) {
     };
 
     try {
-      return await check(workspace.path, '');
+      return await check(place, '');
     } catch (error) {
       if (error.code === 'ENOENT') return false; // remove() handles a missing directory
       throw error;
@@ -7776,8 +7784,8 @@ export async function createJJ(options) {
             const { files } = checkPaths(change.fileSnapshot);
             for (const [filePath, content] of Object.entries(files)) {
               try {
-                if (await contents.linkAbove(filePath, args.path)) continue;
-                const fullPath = path.join(args.path, filePath);
+                if (await contents.linkAbove(filePath, workspace.path)) continue;
+                const fullPath = path.join(workspace.path, filePath);
                 await contents.write(fullPath, content);
                 const isLink = linkTarget(content) !== null;
                 if (!isLink && workingCopy.wasExecutable(filePath) && fs.promises.chmod) {
@@ -7787,7 +7795,7 @@ export async function createJJ(options) {
                 throw new JJError(
                   'WORKSPACE_FILE_RESTORE_FAILED',
                   `Failed to restore file ${filePath} to workspace: ${error.message}`,
-                  { filePath, workspacePath: args.path, originalError: error.message }
+                  { filePath, workspacePath: workspace.path, originalError: error.message }
                 );
               }
             }
@@ -7798,7 +7806,7 @@ export async function createJJ(options) {
         await oplog.recordOperation({
           timestamp: new Date().toISOString(),
           user: await getUserOplogInfo(),
-          description: `add workspace at ${args.path}`,
+          description: `add workspace at ${workspace.path}`,
           parents: [],
           view: {
             bookmarks: {},
@@ -7826,9 +7834,10 @@ export async function createJJ(options) {
         // add() itself writes files into the workspace, so "empty" cannot be
         // the test: removal is safe when nothing there differs from what add()
         // wrote.
-        const force =
-          args.force || (args.id !== 'default' && !!workspace && (await isUntouched(workspace)));
-        await workspaces.remove(args.id, force);
+        await workspaces.remove(
+          args.id,
+          args.force || ((/** @type {string} */ place) => isUntouched(workspace, place))
+        );
 
         // Record operation
         await oplog.recordOperation({

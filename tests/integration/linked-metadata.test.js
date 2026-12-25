@@ -176,6 +176,98 @@ describe('a link in .jj', () => {
     expect(fs.existsSync(own)).toBe(false);
   });
 
+  describe('workspace.remove() checks the directory that it deletes', () => {
+    /** A list of workspaces that names `place`, and a directory that looks like one. */
+    const removeAt = async (place, { opened = dir, pointer = `${dir}/.jj` } = {}) => {
+      const jj = await createJJ({ fs, dir });
+      await jj.init(user);
+      const { id, path: own } = await jj.workspace.add({ path: path.join(base, 'new') });
+      const list = at('.jj/repo/store/workspaces.json');
+      const data = JSON.parse(fs.readFileSync(list, 'utf8'));
+      data.workspaces[id].path = place;
+      fs.writeFileSync(list, JSON.stringify(data));
+      fs.mkdirSync(at('x/sub'), { recursive: true });
+      fs.writeFileSync(at('x/sub/.jj'), `jjdir: ${pointer}\n`);
+      const again = await createJJ({ fs, dir: opened });
+      await expect(again.workspace.remove({ id, force: true })).rejects.toMatchObject({
+        code: 'NOT_A_WORKSPACE',
+      });
+      expect(fs.existsSync(at('x/sub/.jj'))).toBe(true);
+      expect(fs.existsSync(own)).toBe(true);
+    };
+
+    itPosix('through a link and back', async () => {
+      fs.mkdirSync(at('x'));
+      await link('../../out/sub', 'x/lnk');
+      await removeAt(`${dir}/x/lnk/../sub`);
+    });
+
+    itPosix('through a link in the repository', async () => {
+      fs.mkdirSync(at('x'));
+      await link('x', 'lnk');
+      await removeAt(`${dir}/lnk/sub`);
+      await removeAt(`${dir}/lnk/sub/`);
+      await link('x/sub', 'last');
+      await removeAt(`${dir}/last/.`);
+    });
+
+    it('with a pointer that only fits the current directory', async () => {
+      const cwd = process.cwd();
+      process.chdir(dir);
+      try {
+        for (const opened of [dir, '.']) await removeAt(at('x/sub'), { opened, pointer: '.jj' });
+      } finally {
+        process.chdir(cwd);
+      }
+    });
+
+    it.each([
+      ['a relative directory', () => path.relative('.', dir)],
+      ['another name', () => at('../alias')],
+    ])('and knows its own with %s', async (_, name) => {
+      if (!onWindows) fs.symlinkSync(dir, path.join(base, 'server'));
+      const opened = name().replace('alias', onWindows ? 'repo' : 'server');
+      for (const [first, second] of [
+        [opened, dir],
+        [dir, opened],
+        [opened, opened],
+      ]) {
+        for (const force of [false, true]) {
+          fs.rmSync(at('.jj'), { recursive: true, force: true });
+          const jj = await createJJ({ fs, dir: first });
+          await jj.init(user);
+          await jj.write({ path: 'a.txt', data: 'a' });
+          await jj.describe({ message: 'm' });
+          await jj.workspace.add({ path: path.join(path.relative('.', base), 'new') });
+          expect(fs.readFileSync(path.join(base, 'new/a.txt'), 'utf8')).toBe('a');
+          const pointer = fs.readFileSync(path.join(base, 'new/.jj'), 'utf8').slice(7).trim();
+          expect(fs.realpathSync(pointer)).toBe(at('.jj'));
+          const again = await createJJ({ fs, dir: second });
+          await again.status();
+          const { id } = (await again.workspace.list()).find((one) => one.id !== 'default');
+          await again.workspace.remove({ id, force });
+          expect(fs.existsSync(path.join(base, 'new'))).toBe(false);
+        }
+      }
+      if (!onWindows) fs.unlinkSync(path.join(base, 'server'));
+    });
+
+    itPosix('a new one with a link and `..` in its path is made in one place', async () => {
+      fs.mkdirSync(at('x'));
+      fs.mkdirSync(path.join(base, 'server/deep'), { recursive: true });
+      await link('../../server/deep', 'x/lnk');
+      const jj = await createJJ({ fs, dir });
+      await jj.init(user);
+      await jj.write({ path: 'a.txt', data: 'a' });
+      await jj.describe({ message: 'm' });
+      const { id } = await jj.workspace.add({ path: `${dir}/x/lnk/../w` });
+      expect(fs.existsSync(at('x/w'))).toBe(false);
+      expect(fs.readdirSync(path.join(base, 'server/w')).sort()).toContain('a.txt');
+      await jj.workspace.remove({ id });
+      expect(fs.readdirSync(path.join(base, 'server'))).toEqual(['deep']);
+    });
+  });
+
   itPosix('at the place of a new workspace is refused', async () => {
     const jj = await createJJ({ fs, dir });
     await jj.init(user);
@@ -326,6 +418,28 @@ describe('a .jj that Git tracks', () => {
     await expect(createJJ({ fs, dir: at('tree') })).rejects.toMatchObject(refused);
   });
 
+  it('is refused in a repository of its own, inside the one that tracks it', async () => {
+    put('own/deep/a', 'a');
+    run('init', '-q', at('own'));
+    run('init', '-q', at('own/deep'));
+    const jj = await createJJ({ fs, dir: at('own/deep'), git, http });
+    await jj.git.init(user);
+    // What a pull of the outermost one brings.
+    const oid = run('hash-object', '-w', 'a.txt').toString().trim();
+    run('update-index', '--add', '--cacheinfo', `100644,${oid},own/deep/.jj/config.json`);
+    await expect(jj.describe({ message: 'm' })).rejects.toMatchObject(refused);
+    await expect(createJJ({ fs, dir: at('own/deep') })).rejects.toMatchObject(refused);
+    await createJJ({ fs, dir: at('own') });
+  });
+
+  it('is not said to be there while another program writes the index', async () => {
+    run('add', '-A');
+    const index = fs.readFileSync(at('.git/index'));
+    fs.writeFileSync(at('.git/index'), index.subarray(0, 30));
+    setTimeout(() => fs.writeFileSync(at('.git/index'), index), 60);
+    await createJJ({ fs, dir });
+  });
+
   it('is found under another spelling, and similar names are not', () => {
     const index = (...names) => {
       for (const name of names) {
@@ -471,6 +585,39 @@ describe('git.clone()', () => {
     fs.writeFileSync(at('copy/mine'), 'mine');
     await expect(clone()).rejects.toMatchObject(refused('.jj'));
     expect(fs.readdirSync(at('copy'))).toEqual(['mine']);
+  });
+
+  it('says what is left when the checkout stops halfway in a directory that was there', async () => {
+    commit(
+      tree([
+        ['100644', 'a', blob('a')],
+        ['100644', 'b', blob('b')],
+      ])
+    );
+    const promises = { ...fs.promises };
+    promises.writeFile = async (name, ...rest) => {
+      if (/copy.b$/.test(name)) throw new Error('the disk is full');
+      return fs.promises.writeFile(name, ...rest);
+    };
+    jj = await createJJ({ fs: { ...fs, promises }, dir, git, http });
+    fs.mkdirSync(at('copy'));
+    fs.writeFileSync(at('copy/mine'), 'mine');
+    const left = at('copy').replaceAll('\\', '/');
+    await expect(clone()).rejects.toMatchObject({
+      message: expect.stringContaining('already checked out'),
+      context: { left },
+    });
+    expect(fs.existsSync(at('copy/.git'))).toBe(false);
+    expect(fs.existsSync(at('copy/mine'))).toBe(true);
+
+    // Nothing is written over a file that was there, so nothing is left.
+    fs.rmSync(at('copy'), { recursive: true });
+    fs.mkdirSync(at('copy'));
+    fs.writeFileSync(at('copy/a'), 'mine');
+    const error = await clone().catch((failure) => failure);
+    expect(error.code).toBe('CLONE_FAILED');
+    expect(error.context.left).toBe(undefined);
+    expect(fs.readdirSync(at('copy'))).toEqual(['a']);
   });
 
   itPosix('refuses a directory that has a linked .jj', async () => {
