@@ -1795,7 +1795,7 @@ await jj.git.import();
 await jj.git.export();
 ```
 
-**Commits made with Git**: after `git commit`, `git commit --amend`, `git merge`, `git rebase`, `git pull`, or a switch to a branch with commits of its own, `HEAD` is at a commit that isomorphic-jj does not know. Its next commit would take that one off the branch, so `describe()`, `commit()`, `new()` and the other methods that make commits throw `GIT_HEAD_MOVED` and change nothing. `status()` and `diff()` work, but do not record files then. Go on from the commit like this:
+**Commits made with Git**: after `git commit`, `git commit --amend`, `git merge`, `git rebase`, `git pull`, or a switch to a branch with commits of its own, `HEAD` is at a commit that the working copy is not on top of. The next commit would take that one off the branch, so `describe()`, `commit()`, `new()` and the other methods that make commits throw `GIT_HEAD_MOVED` and change nothing. `status()` and `diff()` work, but do not record files then. Go on from the commit like this:
 
 ```javascript
 await jj.git.import();
@@ -1803,6 +1803,8 @@ const commitId = '…'; // error.context.commitId, or `git rev-parse HEAD`
 const change = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === commitId);
 await jj.new({ parents: [change.changeId] });
 ```
+
+`git.import()` alone is not enough: the working copy has to be on top of the commit. Instead of `new()`, `rebase({ changeId, newParent })` puts your change on it, and `edit()` checks it out. `undo()` of these protects the commit again.
 
 What you changed since the last `describe()` is in the change that was checked out before, also when the Git commit has it too. A switch to an older branch, a new branch and `git reset` to an earlier commit need none of this.
 

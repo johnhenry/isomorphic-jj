@@ -94,11 +94,15 @@
 
 ### Fixed
 
+- `git.import()` works as the first call after `createJJ()`. It set the bookmarks and
+  then threw `WORKING_COPY_NOT_LOADED`
+  ([#103](https://github.com/johnhenry/isomorphic-jj/issues/103)).
 - A commit that Git made is not taken off its branch any more. After `git commit`,
   `--amend`, `merge`, `rebase` or `pull`, the next `describe()` moved the branch to a
   commit without it, also when it was someone else's. All methods that make commits
   throw `GIT_HEAD_MOVED` then, before they change anything. Call `git.import()`, and
   then `new({ parents: [changeId] })` with the change that has the commit in the error.
+  `git.import()` alone is not enough, and `undo()` of that `new()` protects it again.
   An existing repository is protected from its first new commit on. `git.import()` also
   imports the commit of a detached `HEAD`
   ([#103](https://github.com/johnhenry/isomorphic-jj/issues/103)).
@@ -120,6 +124,10 @@
 - A change keeps its Git commit when nothing in it is different. `edit()` of a change
   made from a commit of your own made that commit again
   ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
+- `git.export()` and `git.push()` also report a commit without the latest files of its
+  change when the program was stopped before it made the new commit, or when
+  `createJJ()` was called without `git`
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
 - `rebase()` and `moveChange()` throw `INVALID_OPERATION` when the new parent is a
   descendant of the change. They made two changes ancestors of each other
   ([#101](https://github.com/johnhenry/isomorphic-jj/issues/101)).

@@ -178,7 +178,7 @@ export class CommitFiles {
    * from its Git commit.
    *
    * @param {string} commitId
-   * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[], gitTree: string, gitParents: string[], importedParents: string[] }>}
+   * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[], gitTree: string, gitParents: string[], importedParents: string[], importedCommit: string }>}
    */
   async read(commitId) {
     const { tree, parents, files } = await this.backend.readCommitFiles(commitId);
@@ -205,6 +205,7 @@ export class CommitFiles {
       gitTree: tree,
       gitParents: parents,
       importedParents: parents,
+      importedCommit: commitId,
     };
   }
 
