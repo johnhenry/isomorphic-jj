@@ -124,6 +124,30 @@
 - A change keeps its Git commit when nothing in it is different. `edit()` of a change
   made from a commit of your own made that commit again
   ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
+- `squash()` merges a file that both changes edited, as `jj` does, and records a conflict
+  when both edited the same lines. It replaced the file with the one of the source, so
+  newer work in the target was gone. It returns `conflicts`, as `rebase()` does
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- `rebase()` puts edits to different lines of a file together. It reported a conflict for
+  every file that both sides had edited
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- `new({ parents })` records an untracked file that it writes over, in the change it
+  leaves, as `edit()` does
+  ([#119](https://github.com/johnhenry/isomorphic-jj/issues/119)).
+- `squash()` and `rebase()` carry the new files to the changes above, as `jj` does.
+  Those kept the files they had, so their commits looked as if they took the squashed
+  or rebased work back
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- Data loss: `squash()`, `rebase()` and `moveChange()` of the working copy took back
+  changes that no `describe()` or `commit()` had recorded yet: edited files got their
+  old content, and files made with `write()` were deleted. They record the working copy
+  first now, as an operation of its own. All earlier versions do it. `undo()` as the
+  next operation brings the files back, and later on `operations.restore()` to the
+  operation before does
+  ([#105](https://github.com/johnhenry/isomorphic-jj/issues/105)).
+- `squash()` into the change that is checked out writes the files of the source to disk.
+  The next `describe()` dropped them from the change
+  ([#105](https://github.com/johnhenry/isomorphic-jj/issues/105)).
 - `git.export()` and `git.push()` also report a commit without the latest files of its
   change when the program was stopped before it made the new commit, or when
   `createJJ()` was called without `git`
