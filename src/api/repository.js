@@ -2307,8 +2307,17 @@ export async function createJJ(options) {
         });
       }
 
-      // TODO: Prevent creating cycles in the change graph
-      // For now, we'll allow it but it should be validated
+      if (graph.getAncestors(newParent).includes(changeId)) {
+        throw new JJError(
+          'INVALID_OPERATION',
+          `Cannot rebase ${changeId.slice(0, 8)} onto its descendant ${newParent.slice(0, 8)}`,
+          {
+            changeId,
+            newParent,
+            suggestion: 'Rebase the changes between them first, or specify another change',
+          }
+        );
+      }
 
       // Snapshot BEFORE mutating so undo()/redo()/operations.restore() can
       // reverse the reparenting — see issue #29.
