@@ -7,6 +7,54 @@
 - `merge()` throws `INVALID_ARGUMENT` when `dest` names a change other than the
   working copy. It always merged into the working copy and ignored `dest`
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
+- `undo()` throws `CANNOT_UNDO` and changes nothing for an operation it cannot
+  revert, where it used to report success: `git.fetch()`, `git.push()`,
+  `git.clone()`, `git.export()`, `workspace.remove()`, `operations.abandon()`, the
+  operation that created the repository, and operations recorded by 1.15.0 or
+  earlier that did not save what they changed (bookmark and tag operations among
+  them). `operations.restore()` still goes back past them
+  ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
+- `undo()` hides the changes that the undone operation created from `log()`,
+  described ones too, as `operations.restore()` does. They stay resolvable by
+  change ID, and `redo()` shows them again
+  ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
+- The working copy's large and binary files are copied to
+  `.jj/repo/store/files/` when an operation is recorded, one copy per distinct
+  content. In `change.fileSnapshot` and in conflict sides, such a file is a
+  reference that starts with a NUL character; `read({ path, changeId })` returns
+  its content. From the first such file on, `graph.json` has `"version": 2`, and
+  1.15.0 and earlier throw `STORAGE_VERSION_MISMATCH` for the repository, because
+  they would write the reference into the file. There is no way back to those
+  versions then. Their `write()`, `moveFile()` and `remove()` still change the file
+  on disk.
+  A repository with only text files of up to 1 MB stays at version 1
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- `undo()`, `redo()` and `operations.restore()` throw `CANNOT_UNDO`, list the
+  `files`, and change nothing when the content to put back is not there: an
+  operation recorded by 1.15.0 or earlier with a file over 1 MB or a binary file,
+  or a stored copy that is missing or damaged. `edit()` leaves such files alone and
+  returns them as `notRestored`
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- Operations throw `STORAGE_WRITE_FAILED`, and leave the files unchanged, when the
+  copy of a file cannot be stored, for example on a full disk. `describe()` and
+  `commit()` throw `SNAPSHOT_FILE_FAILED` for a file over 2 GiB, which cannot be
+  recorded; keep such files outside the repository directory
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- `merge()` reports a conflict when an untracked file has the name of a file that
+  the source adds with other content. It replaced the untracked file
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- Snapshot keys are validated: a path that is absolute, has a `..` part, or is in
+  `.git` or `.jj` is not part of a snapshot. The same goes for names that Windows
+  or macOS take for those, such as `git~1` and `.git.`, and on Windows for names
+  with a colon. `write()`, `writeStream()`, `moveFile()` and `remove()` throw
+  `INVALID_PATH` for them before they change anything. When another program made
+  such a file, the snapshot prints a warning and `status()` lists it in
+  `notRecorded`
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- `moveFile()`, `remove()`, `conflicts.resolveAll()` and
+  `conflicts.markResolved()` record an operation, so `undo()` reverts them and not
+  the operation before. `restore()` records one operation and not one per file
+  ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
 
 ### Added
 
@@ -15,6 +63,36 @@
 
 ### Fixed
 
+- Data loss: `undo()`, `redo()`, `operations.restore()`, `edit()`, `new()`,
+  `squash()`, `rebase()` and `workspace.add()` deleted or left out every file over
+  1 MB, and every file past 10 MB in total, and rewrote files that are not valid
+  UTF-8 with replacement characters. They now restore the exact bytes, symbolic
+  links and the executable bit, and never change a file whose content is not
+  recorded ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- `merge()`, conflict resolution, `restore()`, `absorb()` and `backout()` had the
+  same problem with large and binary files. `undo()` of a `merge()` reverts the
+  files it changed ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- An operation is recorded, with the files as they were, before it changes any
+  file, and each file is replaced in one step. When it stops halfway, `undo()`
+  brings the files back (`redo()` after a stopped `undo()`). Untracked files that
+  `write()`, `remove()`, `moveFile()`, `merge()` or `restore()` replace or delete,
+  and the ones that `new({ preserveSnapshot: true })` replaces, are recorded too
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- `edit()` stopped halfway when a file name contained `..`, as in `a..b`
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- `read({ path, changeId })` returns an empty file as empty; `absorb()` no longer
+  takes an emptied file for a deleted one
+  ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- `undo()` and `redo()` of bookmark and tag operations, tracking included,
+  reported success and changed nothing. The same was true of `metaedit()`,
+  `unabandon()`, `split()`, `backout()`, `duplicate()`, `parallelize()`, `sign()`,
+  `unsign()`, `absorb()`, `simplifyParents()`, `restore()`, `git.import()`,
+  `git.remote.*`, `workspace.add()`/`rename()`/`forget()`/`updateStale()`,
+  `sparse.*` and `operations.revert()`. All of them are reverted now
+  ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
+- `operations.restore()` restores all bookmarks and tags. It dropped every
+  bookmark that the target operation had not set itself, and left tags alone
+  ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
 - Types: Node's `fs` is accepted as the `fs` option
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
 - `simplifyParents()` removed every parent of a change with more than one. It

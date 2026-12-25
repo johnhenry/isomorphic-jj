@@ -109,12 +109,8 @@ describe('issue #43(1) — write()/snapshot() record their own operation', () =>
     expect(await jj.file.list()).toEqual(['a.txt']);
   });
 
-  it('undo() of the very first (root) operation lands on its own recorded state rather than throwing', async () => {
-    // No landingOp exists before the init() operation -- exercises the
-    // no-parent fallback path in undo(), where reversal.fileSnapshot stays
-    // undefined (nothing to revert) rather than being (re)computed.
-    const result = await jj.undo();
-    expect(result.restoredState.workingCopy).toBeTruthy();
+  it('undo() of the very first (root) operation throws, as there is nothing to go back to (#71)', async () => {
+    await expect(jj.undo()).rejects.toMatchObject({ code: 'CANNOT_UNDO' });
   });
 });
 

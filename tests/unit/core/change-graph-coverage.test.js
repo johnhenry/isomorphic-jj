@@ -42,7 +42,7 @@ describe('ChangeGraph - coverage', () => {
     });
 
     it('should throw STORAGE_VERSION_MISMATCH for unsupported version', async () => {
-      await storage.write('repo/store/graph.json', { version: 2, changes: {} });
+      await storage.write('repo/store/graph.json', { version: 3, changes: {} });
       await expect(graph.load()).rejects.toMatchObject({ code: 'STORAGE_VERSION_MISMATCH' });
     });
   });

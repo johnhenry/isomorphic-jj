@@ -544,9 +544,19 @@ console.log(`Total: ${stats.changes.total}, Mine: ${stats.changes.mine}`);
 // View operation history
 const ops = await jj.obslog({ limit: 20 });
 
-// Undo last operation. Bookmark and tag changes are not undone yet:
-// https://github.com/johnhenry/isomorphic-jj/issues/71
+// Undo last operation: history, files, bookmarks, tags, workspaces, sparse
+// patterns or Git remotes. git.fetch/push/clone/export, workspace.remove and
+// operations.abandon cannot be undone: undo() then throws CANNOT_UNDO.
 await jj.undo();
+// Files come back byte for byte, whatever their size or type. When the content is
+// not there (an operation recorded by 1.15.0 or earlier), undo() throws
+// CANNOT_UNDO as well, and leaves every file as it is. A file over 2 GiB cannot be
+// recorded: keep it outside the repository directory.
+// Once a repository has a binary file, a file over 1 MB or a symbolic link, 1.15.0
+// and earlier refuse to open it (STORAGE_VERSION_MISMATCH). Their write(),
+// moveFile() and remove() still change the file on disk.
+// A file that was replaced comes back as a file of its own: one that was a hard
+// link to another file no longer is one.
 
 // Undo again to go back one more operation
 await jj.undo();

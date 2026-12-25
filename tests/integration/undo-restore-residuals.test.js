@@ -147,15 +147,18 @@ describe('issue #37(b) — log() hides changes orphaned by an undone new()/squas
     expect(idsAfterUndo).toContain(source.changeId); // un-abandoned source is back and reachable
   });
 
-  it('does NOT hide an orphan that has a real description, even if unreachable', async () => {
+  it('hides a described change too, and keeps it resolvable by ID (#71)', async () => {
     await currentId();
     await jj.describe({ message: 'root' });
 
     const created = await jj.new({ message: 'a real message' });
     await jj.undo();
 
-    // Described changes stay visible even when unreferenced — only the
-    // empty+undescribed combination is hidden.
+    // Left visible, undo() of duplicate(), backout() or git.import() would
+    // look like it did nothing. operations.restore() hides them as well (#56).
+    expect(await logIds()).not.toContain(created.changeId);
+    expect((await jj.show({ change: created.changeId })).description).toBe('a real message');
+    await jj.redo();
     expect(await logIds()).toContain(created.changeId);
   });
 });

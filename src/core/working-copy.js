@@ -5,7 +5,10 @@
  */
 
 import { JJError } from '../utils/errors.js';
-import { validateChangeId, validatePath } from '../utils/validation.js';
+import { isWorkingCopyPath, validateChangeId, validatePath } from '../utils/validation.js';
+
+/** Size of a tracked file that no snapshot has seen: snapshot() reports it as added. */
+export const NOT_RECORDED = -1;
 
 /**
  * Normalize an mtime value to a millisecond epoch number so two stat()
@@ -58,6 +61,8 @@ export class WorkingCopy {
     this.dir = dir;
     this.workspaceId = workspaceId;
     this.state = null;
+    /** @type {string[]} Files that the last snapshot() found and cannot record */
+    this.refused = [];
   }
 
   /**
@@ -181,6 +186,19 @@ export class WorkingCopy {
   }
 
   /**
+   * Track files that are about to be written, so that they are known also when
+   * writing them stops halfway.
+   *
+   * @param {string[]} paths
+   */
+  async expectFiles(paths) {
+    const states = this.state.fileStates;
+    const unknown = paths.filter((path) => !Object.prototype.hasOwnProperty.call(states, path));
+    for (const path of unknown) states[path] = { size: NOT_RECORDED };
+    if (unknown.length > 0) await this.save();
+  }
+
+  /**
    * Untrack a file from the working copy
    *
    * @param {string} path - File path to untrack
@@ -194,6 +212,33 @@ export class WorkingCopy {
 
     delete this.state.fileStates[path];
     await this.save();
+  }
+
+  /**
+   * Remember which files are executable, also after they are untracked, so that
+   * bringing one back can make it executable again.
+   *
+   * @param {Map<string, boolean>} seen - path -> executable; other paths keep
+   *   what is known about them
+   */
+  async rememberExecutables(seen) {
+    const before = this.state.executables || [];
+    const now = new Set(before);
+    for (const [path, executable] of seen) {
+      if (executable) now.add(path);
+      else now.delete(path);
+    }
+    if (now.size === before.length && before.every((/** @type {string} */ p) => now.has(p))) return;
+    this.state.executables = [...now];
+    await this.save();
+  }
+
+  /**
+   * @param {string} path
+   * @returns {boolean}
+   */
+  wasExecutable(path) {
+    return (this.state.executables || []).includes(path);
   }
 
   /**
@@ -317,9 +362,16 @@ export class WorkingCopy {
     /** @type {string[]} */
     const modified = [];
 
+    /** @type {string[]} */
+    const refused = [];
+
     for (const rel of onDisk) {
       // Respect sparse checkout: don't snapshot files outside the sparse set.
       if (!this.matchesSparsePatterns(rel)) continue;
+      if (!isWorkingCopyPath(rel)) {
+        refused.push(rel);
+        continue;
+      }
       seen.add(rel);
 
       let stats;
@@ -339,7 +391,7 @@ export class WorkingCopy {
       // mtimeMs above and issue #41).
       const next = { mtime: mtimeMs(stats.mtime), size: stats.size, mode: stats.mode };
 
-      if (!prev) {
+      if (!prev || prev.size === NOT_RECORDED) {
         this.state.fileStates[rel] = next;
         added.push(rel);
       } else if (mtimeMs(stats.mtime) !== mtimeMs(prev.mtime) || prev.size !== stats.size) {
@@ -347,6 +399,15 @@ export class WorkingCopy {
         modified.push(rel);
       }
     }
+
+    const unreported = refused.filter((rel) => !this.refused.includes(rel));
+    if (unreported.length > 0) {
+      const more = unreported.length > 5 ? ` and ${unreported.length - 5} more` : '';
+      console.warn(
+        `Not recorded, as Windows or macOS would take the name for something else: ${unreported.slice(0, 5).join(', ')}${more}`
+      );
+    }
+    this.refused = refused;
 
     /** @type {string[]} */
     const deleted = [];

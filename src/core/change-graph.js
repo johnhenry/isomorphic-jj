@@ -7,6 +7,41 @@
 import { JJError } from '../utils/errors.js';
 import { validateChangeId } from '../utils/validation.js';
 import { randomHex } from '../utils/id-generation.js';
+import { SNAPSHOT_FORMAT } from './file-contents.js';
+
+/** Version of a graph.json that 1.15.0 and earlier can read. */
+const PLAIN_VERSION = 1;
+/**
+ * Version of a repository whose snapshots refer to stored files. Versions up to
+ * 1.15.0 would write such a reference into the file, so they have to refuse it,
+ * and they do that for any version other than 1.
+ */
+const REFERENCES_VERSION = 2;
+
+/**
+ * Mark a change whose file snapshot comes from a version that left files out
+ * of it (see FileContents). The mark goes when the snapshot is taken again.
+ *
+ * @param {Record<string, any>} change
+ * @returns {Record<string, any>} The same change
+ */
+export function markLegacySnapshot(change) {
+  // An empty one too: every file may have been left out.
+  if (change.fileSnapshot) change.legacySnapshot = true;
+  return change;
+}
+
+/**
+ * @param {any} data - Content of graph.json; its changes are marked in place
+ * @returns {any} The same data
+ */
+export function upgradeGraphData(data) {
+  if (data.snapshotFormat !== SNAPSHOT_FORMAT) {
+    Object.values(data.changes).forEach(markLegacySnapshot);
+    data.snapshotFormat = SNAPSHOT_FORMAT;
+  }
+  return data;
+}
 
 export class ChangeGraph {
   /**
@@ -16,6 +51,32 @@ export class ChangeGraph {
     this.storage = storage;
     this.nodes = new Map(); // changeId → Change
     this.commitIndex = new Map(); // commitId → changeId
+    /** Whether snapshots may refer to stored files, see FileContents. */
+    this.hasReferences = () => false;
+  }
+
+  /**
+   * @param {any} data - Content of graph.json as it is
+   * @returns {number} The version to write
+   */
+  versionFor(data) {
+    return this.hasReferences() || data?.version === REFERENCES_VERSION
+      ? REFERENCES_VERSION
+      : PLAIN_VERSION;
+  }
+
+  /**
+   * Make older versions refuse the repository when they have to. Call it before
+   * anything else that they read gets a reference, such as the operation log.
+   */
+  async updateVersion() {
+    const data = await this.storage.read('repo/store/graph.json');
+    if (data && data.version !== this.versionFor(data)) {
+      await this.storage.write('repo/store/graph.json', {
+        ...data,
+        version: this.versionFor(data),
+      });
+    }
   }
 
   /**
@@ -26,7 +87,8 @@ export class ChangeGraph {
     this.commitIndex.clear();
 
     await this.storage.write('repo/store/graph.json', {
-      version: 1,
+      version: this.versionFor(null),
+      snapshotFormat: SNAPSHOT_FORMAT,
       changes: {},
     });
   }
@@ -43,7 +105,7 @@ export class ChangeGraph {
       });
     }
 
-    if (data.version !== 1) {
+    if (data.version !== PLAIN_VERSION && data.version !== REFERENCES_VERSION) {
       throw new JJError('STORAGE_VERSION_MISMATCH', `Unsupported graph version: ${data.version}`, {
         version: data.version,
         suggestion: 'Upgrade isomorphic-jj or run migration tool',
@@ -53,7 +115,7 @@ export class ChangeGraph {
     this.nodes.clear();
     this.commitIndex.clear();
 
-    for (const [changeId, change] of Object.entries(data.changes)) {
+    for (const [changeId, change] of Object.entries(upgradeGraphData(data).changes)) {
       this.nodes.set(changeId, change);
       this.commitIndex.set(change.commitId, changeId);
     }
@@ -70,7 +132,8 @@ export class ChangeGraph {
     }
 
     await this.storage.write('repo/store/graph.json', {
-      version: 1,
+      version: this.versionFor(await this.storage.read('repo/store/graph.json')),
+      snapshotFormat: SNAPSHOT_FORMAT,
       changes,
     });
   }
@@ -88,6 +151,11 @@ export class ChangeGraph {
         changeId: change.changeId,
         suggestion: 'Use evolveChange() to update an existing change',
       });
+    }
+
+    // It starts from its parent's files, so what those leave out it does too.
+    if (change.parents?.some((/** @type {string} */ id) => this.nodes.get(id)?.legacySnapshot)) {
+      markLegacySnapshot(change);
     }
 
     this.nodes.set(change.changeId, change);

@@ -36,6 +36,7 @@ describe('ChangeGraph', () => {
       const data = await storage.read('repo/store/graph.json');
       expect(data).toEqual({
         version: 1,
+        snapshotFormat: 2,
         changes: {},
       });
     });

@@ -80,12 +80,11 @@ export interface Change {
 }
 
 /**
- * File snapshot data for undo operations
+ * What a snapshot holds for one file: its text, or, for a file that is binary,
+ * over 1 MB, a symbolic link or was unreadable, a reference that starts with a NUL
+ * character. Use `read({ path, changeId })` to get the content of any of them.
  */
-export interface FileSnapshot {
-  content: Uint8Array | string;
-  mode: number;
-}
+export type FileSnapshot = string;
 
 /**
  * Log entry with additional metadata
@@ -163,6 +162,7 @@ export type ConflictType =
  * differs from `base`, each paired with (one of) the commitId(s) that has
  * it.
  */
+/** A side is an entry as in {@link FileSnapshot}: text, or a reference. */
 export interface ConflictSides {
   base?: string | Uint8Array;
   left?: string | Uint8Array;
@@ -230,6 +230,11 @@ export interface Status {
   modified: string[];
   added: string[];
   removed: string[];
+  /**
+   * Files in the repository directory whose name cannot be recorded, because
+   * Windows or macOS would take it for something else (`git~1`, `.git.`).
+   */
+  notRecorded: string[];
   conflicts: string[];
 }
 
@@ -926,6 +931,8 @@ export interface UndoResult {
   restoredState: {
     workingCopy: ChangeID;
     filesRestored: number;
+    /** Files left as they are, because the operation could not read them. */
+    notRestored?: string[];
   };
 }
 
@@ -1248,11 +1255,24 @@ export interface JJ extends EventTarget {
   obslog(opts?: ObslogOptions): Promise<Operation[]>;
 
   // Operations
+  /**
+   * Revert the last operation; called again, the one before it. Throws
+   * `CANNOT_UNDO` for an operation that cannot be reverted: `git.fetch`, `push`,
+   * `clone` and `export`, `workspace.remove`, `operations.abandon`, the one that
+   * created the repository, and operations recorded by 1.15.0 or earlier that
+   * did not save the state they replaced.
+   */
   undo(opts?: UndoOptions): Promise<UndoResult>;
   /** Re-apply an operation previously reverted by {@link JJ.undo} (matches `jj redo`, v1.5). */
   redo(): Promise<{
     redoneOperation: { description: string; undoneOpId: OperationID };
-    restoredState: { workingCopy: ChangeID; heads: ChangeID[]; fileCount: number };
+    restoredState: {
+      workingCopy: ChangeID;
+      heads: ChangeID[];
+      fileCount: number;
+      /** Files left as they are, because the operation could not read them. */
+      notRestored?: string[];
+    };
   }>;
   operations: {
     list(opts?: { limit?: number }): Promise<Operation[]>;
@@ -1461,6 +1481,8 @@ export interface JJ extends EventTarget {
       status: 'added' | 'modified' | 'deleted';
       fromContent: string;
       toContent: string;
+      /** Set when a side is not UTF-8 text; its content is then a lossy decoding. */
+      binary?: boolean;
     }>;
   }>;
 

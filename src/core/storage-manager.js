@@ -27,6 +27,48 @@ export class Storage {
     // cycle and silently lose an update. This only protects callers that
     // share this Storage instance — cross-process locking is out of scope.
     this._locks = new KeyedMutex();
+
+    /**
+     * Paths whose content undo() has to be able to bring back.
+     * @type {Set<string>}
+     */
+    this.undoPaths = new Set();
+    /**
+     * What each of those paths held before its first write since the last
+     * recorded operation (`null`: it did not exist).
+     * @type {Map<string, any>}
+     */
+    this.beforeImages = new Map();
+  }
+
+  /**
+   * Keep what `path` holds now, unless a write since the last recorded
+   * operation already did. Read from the filesystem, not from the cache:
+   * callers change cached objects in place before they write them.
+   *
+   * @param {string} path - Relative path within .jj/
+   * @returns {Promise<void>}
+   */
+  async keepBeforeImage(path) {
+    if (!this.undoPaths.has(path) || this.beforeImages.has(path)) return;
+    let before = null;
+    try {
+      before = JSON.parse(await this.fs.promises.readFile(`${this.jjDir}/${path}`, 'utf8'));
+    } catch {
+      // Missing or unreadable: there is nothing to bring back.
+    }
+    this.beforeImages.set(path, before);
+  }
+
+  /**
+   * Hand over the before images and start again.
+   *
+   * @returns {Map<string, any>}
+   */
+  takeBeforeImages() {
+    const taken = this.beforeImages;
+    this.beforeImages = new Map();
+    return taken;
   }
 
   /**
@@ -113,6 +155,7 @@ export class Storage {
    * @param {Object|string} data - Data to write (object will be stringified)
    */
   async _writeLocked(path, data) {
+    await this.keepBeforeImage(path);
     const fullPath = `${this.jjDir}/${path}`;
     // Random suffix (not just a millisecond timestamp) so two concurrent
     // writes to the same path never collide on the temp filename — a

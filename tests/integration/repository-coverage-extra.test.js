@@ -71,24 +71,26 @@ describe('repository.js coverage — show/undo/redo files', () => {
     expect(res.restoredState.fileCount).toBeGreaterThanOrEqual(0);
   });
 
-  it('describe skips files larger than the per-file snapshot limit', async () => {
+  it('describe records files over 1 MB by reference, not as text', async () => {
     const big = 'x'.repeat(1024 * 1024 + 10); // just over 1MB
     await jj.write({ path: 'big.txt', data: big });
     await jj.write({ path: 'small.txt', data: 'ok' });
     const c = await jj.describe({ message: 'has big file' });
-    // The oversized file is skipped from the snapshot; the small one is kept.
-    expect(c.fileSnapshot['big.txt']).toBeUndefined();
+    expect(c.fileSnapshot['big.txt'].length).toBeLessThan(200);
+    expect(await jj.read({ path: 'big.txt', changeId: c.changeId })).toBe(big);
     expect(c.fileSnapshot['small.txt']).toBe('ok');
   });
 
-  it('describe stops snapshotting once the total size limit is exceeded', async () => {
+  it('describe records text by reference once the total is over 10 MB', async () => {
     const chunk = 'y'.repeat(900 * 1024); // ~0.9MB, under per-file limit
     for (let i = 0; i < 13; i++) {
       await jj.write({ path: `f${i}.txt`, data: chunk });
     }
     const c = await jj.describe({ message: 'many large files' });
-    // Not all 13 files fit under the 10MB total budget.
-    expect(Object.keys(c.fileSnapshot).length).toBeLessThan(13);
+    const entries = Object.values(c.fileSnapshot);
+    expect(entries.length).toBe(13);
+    expect(entries.filter((entry) => entry === chunk).length).toBe(12);
+    expect(await jj.read({ path: 'f12.txt', changeId: c.changeId })).toBe(chunk);
   });
 
   it('describe throws SNAPSHOT_FILE_FAILED when a tracked file cannot be read', async () => {
