@@ -251,7 +251,19 @@ describe('symbolic links to directories', () => {
       await jj.edit({ changeId: first });
       await fs.promises.writeFile(at('d/new.bin'), 'untracked');
       await jj.edit({ changeId: second });
+      expect(await targetOf('d')).toBe('../outside');
+      // In the change that was left.
+      expect(await recorded(first)).toMatchObject({ 'd/new.bin': 'untracked' });
+      await jj.undo();
       expect(await read('d/new.bin')).toBe('untracked');
+    });
+
+    it('stays away when a file there cannot be recorded', async () => {
+      await jj.edit({ changeId: first });
+      await put('d/own/.git/config', 'of another repository');
+      const { notRestored } = await jj.edit({ changeId: second });
+      expect(notRestored).toContain('d');
+      expect(await read('d/own/.git/config')).toBe('of another repository');
     });
   });
 

@@ -747,6 +747,12 @@ For a new file with the same name, and a file that has a conflict now, its own v
 its whole old file. The diff of that change can then also take back other lines that came
 from below. Look at it with `diff()` once the conflict is resolved.
 
+When one side has a file or a link where the other side has a directory, the change keeps
+its own, with everything that it has there: the target in `squash()`, the rebased change in
+`rebase()`, and a change above both. That is a conflict of type `path`, whose `message`
+says which side was kept. Any command that carries an edit to the changes above can record
+one; it prints a warning then. See [conflicts.resolve()](#jjconflictsresolveoptions).
+
 With `autoSnapshot: false`, files that nothing tracks stay on disk and are not recorded.
 
 **Example**:
@@ -1931,13 +1937,17 @@ List all conflicts in working copy.
 {
   conflictId: string;
   path: string;
-  type: 'content' | 'add-add' | 'delete-modify' | 'modify-delete';
+  type: 'content' | 'path' | 'add-add' | 'delete-modify' | 'modify-delete';
   sides: Array<{
     name: string;        // 'ours' | 'theirs' | 'base'
     content: string;
     changeId: string;
   }>;
   changes?: string[];    // The changes in which the file has the conflict markers
+  files?: {              // Type 'path' only: what each side has there, by file path
+    left: Record<string, string>;   // Kept
+    right: Record<string, string>;
+  };
 }
 ```
 
@@ -2008,6 +2018,11 @@ console.log(markers);
 ### `jj.conflicts.resolve(options)`
 Resolve a single conflict, in every change that has its markers. The file on disk is
 written when the checked-out change is one of them.
+
+A conflict of type `path`, between a file and a directory, has no markers, and
+`conflicts.markers()` throws `INVALID_CONFLICT_TYPE` for it. `strategy: 'ours'` leaves the
+change as it is, and `strategy: 'theirs'` puts the other side in the place; the changes above
+follow. With `resolution`, there is a file with that content.
 
 **CLI equivalent**: N/A (programmatic API)
 

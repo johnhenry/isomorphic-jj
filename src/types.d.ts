@@ -188,6 +188,14 @@ export interface Conflict {
    * conflict, and those above it that do not edit the file.
    */
   changes?: string[];
+  /**
+   * With type `'path'`: one side has a file or a link at `path`, and the other one a
+   * directory. The change `changeId` kept `left`. Each side has all files that it has
+   * there, by path.
+   */
+  files?: { left: FileSnapshot; right: FileSnapshot };
+  executables?: { left: string[]; right: string[] };
+  changeId?: ChangeID;
   /** Present when a merge driver attempted and failed to resolve this conflict. */
   driverFailed?: boolean;
   driverError?: string;

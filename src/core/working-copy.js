@@ -278,7 +278,7 @@ export class WorkingCopy {
         }
       } catch (error) {
         if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
-          // File was deleted
+          // File was deleted, or its directory became a file
           modified.push(path);
         } else {
           throw new JJError('STORAGE_READ_FAILED', `Failed to stat ${path}: ${error.message}`, {

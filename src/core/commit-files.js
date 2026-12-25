@@ -23,6 +23,7 @@ import {
   MAX_INLINE_TOTAL,
   withoutLeadingSlash,
 } from './file-contents.js';
+import { findBoth, isAt } from './file-or-directory.js';
 import { utf8Decode } from '../utils/bytes.js';
 import { isWorkingCopyPath } from '../utils/validation.js';
 
@@ -269,7 +270,10 @@ export class CommitFiles {
     const names = Object.keys(snapshot);
     for (const [filePath, file] of base?.files || []) {
       if (file.mode !== SUBMODULE || entryOf(snapshot, filePath) !== undefined) continue;
-      if (!names.some((name) => name.startsWith(`${filePath}/`))) files.set(filePath, file);
+      const isInTheWay = names.some(
+        (name) => name.startsWith(`${filePath}/`) || filePath.startsWith(`${name}/`)
+      );
+      if (!isInTheWay) files.set(filePath, file);
     }
 
     const tracked = (/** @type {string} */ name) =>
@@ -376,10 +380,25 @@ export class CommitFiles {
       }
     }
 
+    // The change made a file out of a directory, or the other way round.
+    const names = Object.keys(change.fileSnapshot || {});
+    const all = [...names, ...candidates];
+    const both = candidates.size > 0 ? findBoth(all) : [];
+    const inTheWay = new Set(
+      [...candidates].filter((filePath) => both.some((name) => isAt(filePath, name)))
+    );
+    if (inTheWay.size > 0) {
+      console.warn(
+        `Not in change ${change.changeId.slice(0, 8)} any more, as it has another file or ` +
+          `directory in the place: ${[...inTheWay].join(', ')}`
+      );
+    }
+
     /** @type {Record<string, GitFile>} */
     const kept = {};
     for (const filePath of candidates) {
       if (entryOf(change.fileSnapshot, filePath) !== undefined) continue;
+      if (inTheWay.has(filePath)) continue;
       kept[filePath] = base?.files.get(filePath) || change.outsideSparse[filePath];
     }
     if (Object.keys(kept).length > 0) change.outsideSparse = kept;
