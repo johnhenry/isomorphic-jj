@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.15.0 — 2026-12-25 — CLI and `abandon()` act on the change you name
 
 ### Changed
 
@@ -38,6 +38,8 @@
   `force`.
 - Revsets: `descendants()`, `range()`, `common_ancestor()`, `diverge_point()`
   and `connected()` accept revset expressions, not only 32-character IDs.
+- Revsets: `last(7d)`, `last(24h)`, `since()` and `between()` found no change made
+  through the API, and `last(N)` did not return the newest ones.
 - `detectCapabilities()` reported Web Workers as Node without IndexedDB.
 - Types: `types.d.ts` compiles with `skipLibCheck: false`; merge drivers,
   `metaedit`, `conflicts.*`, `config.load`, `tag.track`/`untrack` and event
