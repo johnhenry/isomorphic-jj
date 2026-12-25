@@ -20,7 +20,7 @@ import { JJError } from '../utils/errors.js';
 import { bytesToHex, utf8Encode } from '../utils/bytes.js';
 import { lstat } from '../utils/lstat.js';
 import { mkdirp } from '../utils/mkdirp.js';
-import { isWorkingCopyPath } from '../utils/validation.js';
+import { isWorkingCopyPath, withSlashes } from '../utils/validation.js';
 
 /** Largest text file kept in the snapshot itself, in bytes. */
 export const MAX_INLINE_SIZE = 1024 * 1024;
@@ -349,7 +349,7 @@ export class FileContents {
       seen.set(parent, link);
       return link;
     };
-    return find;
+    return (filePath) => find(withSlashes(filePath));
   }
 
   /**
@@ -364,10 +364,28 @@ export class FileContents {
   /**
    * @param {string} filePath - Path relative to the repository
    * @returns {Promise<string[]|null>} The path itself and, when it is a symbolic
-   *   link, what that leads to. null when a link on the way leads elsewhere, or to a
-   *   place outside the repository
+   *   link, what that leads to. null when a directory on the way is a link, or when
+   *   it leads to a place outside the repository
    */
   async followLinks(filePath) {
+    if (!isWorkingCopyPath(filePath) || (await this.linkAbove(filePath))) return null;
+    const stats = await this.lstat(path.join(this.dir, filePath));
+    if (!stats?.isSymbolicLink?.()) return [filePath];
+    const paths = await this.readLinks(filePath);
+    const real = await this.realPath(filePath);
+    if (real === undefined) return paths;
+    if (real === null || !isWorkingCopyPath(real)) return null;
+    return paths ?? [filePath, real];
+  }
+
+  /**
+   * Follow links by their text. Only where that is what the system does: `a/..` is
+   * not the directory of `a` when `a` is a link.
+   *
+   * @param {string} filePath
+   * @returns {Promise<string[]|null>} Every path on the way, null when not sure
+   */
+  async readLinks(filePath) {
     /** @type {string[]} */
     const paths = [];
     for (let at = filePath; ;) {
@@ -375,10 +393,40 @@ export class FileContents {
       paths.push(at);
       const fullPath = path.join(this.dir, at);
       if (!(await this.lstat(fullPath))?.isSymbolicLink?.()) return paths;
-      const target = (await this.fs.promises.readlink(fullPath)).replaceAll('\\', '/');
-      if (target.startsWith(`${this.dir}/`)) at = path.join(target.slice(this.dir.length + 1));
+      let target = withSlashes(await this.fs.promises.readlink(fullPath));
+      const inside = target.startsWith(`${this.dir}/`);
+      if (inside) target = target.slice(this.dir.length + 1);
       else if (target.startsWith('/')) return null;
-      else at = path.join(path.dirname(at), target);
+      const names = target.split('/').filter((name) => name !== '' && name !== '.');
+      const goesBack = names.some((name, i) => i > 0 && name === '..' && names[i - 1] !== '..');
+      if (goesBack || target.includes('\\')) return null;
+      at = path.join(inside ? '' : path.dirname(at), ...names);
+    }
+  }
+
+  /**
+   * Where a path leads to according to the filesystem.
+   *
+   * @param {string} filePath - Path relative to the repository
+   * @returns {Promise<string|null|undefined>} Relative to the repository, null when
+   *   it is outside, undefined when the filesystem cannot tell
+   */
+  async realPath(filePath) {
+    const { promises } = this.fs;
+    if (!promises.realpath) return undefined;
+    const fullPath = path.join(this.dir, filePath);
+    try {
+      const root = withSlashes(await promises.realpath(this.dir)).replace(/\/$/, '');
+      const real = (await this.lstat(fullPath))
+        ? await promises.realpath(fullPath)
+        : path.join(
+            await promises.realpath(path.dirname(fullPath)),
+            String(fullPath.split('/').at(-1))
+          );
+      const slashed = withSlashes(real);
+      return slashed.startsWith(`${root}/`) ? slashed.slice(root.length + 1) : null;
+    } catch {
+      return undefined;
     }
   }
 

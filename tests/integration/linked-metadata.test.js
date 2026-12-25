@@ -1,0 +1,447 @@
+/**
+ * What a repository made by someone else can bring: a `.jj` of its own, with links
+ * in it, and links that only the filesystem can follow. Nothing outside changes.
+ */
+
+import { execFileSync, spawn } from 'child_process';
+import fs from 'fs';
+import nodeHttp from 'http';
+import http from 'isomorphic-git/http/node';
+import git from 'isomorphic-git';
+import os from 'os';
+import path from 'path';
+import { createJJ } from '../../src/index.js';
+import { FileContents } from '../../src/core/file-contents.js';
+import { isWorkingCopyPath } from '../../src/utils/validation.js';
+
+const user = { userName: 'T', userEmail: 't@example.com' };
+const onWindows = process.platform === 'win32';
+const itPosix = onWindows ? it.skip : it;
+
+let base;
+let dir;
+let before;
+const at = (name) => path.join(dir, name);
+const link = (target, name) => fs.promises.symlink(target, at(name));
+
+/** Everything in `base` but the repository: name -> content, mode for a directory. */
+const outside = () => {
+  const found = {};
+  const walk = (above) => {
+    for (const name of fs.readdirSync(path.join(base, above))) {
+      const full = `${above}${name}`;
+      if (['repo', 'server', 'new'].includes(full)) continue;
+      const stats = fs.lstatSync(path.join(base, full));
+      found[full] = stats.mode;
+      if (stats.isDirectory()) walk(`${full}/`);
+      else found[full] += fs.readFileSync(path.join(base, full), 'utf8');
+    }
+  };
+  walk('');
+  return found;
+};
+
+beforeEach(() => {
+  base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jj-metadata-')));
+  dir = path.join(base, 'repo');
+  fs.mkdirSync(dir);
+  fs.mkdirSync(path.join(base, 'out/sub'), { recursive: true });
+  fs.writeFileSync(path.join(base, 'out/f'), 'outside');
+  before = outside();
+});
+
+afterEach(() => {
+  expect(outside()).toEqual(before);
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+/** The places in .jj that are written, and a link there that leads out. */
+const PLACES = [
+  '',
+  '.gitignore',
+  'config.json',
+  'repo',
+  'repo/store',
+  'repo/store/type',
+  'repo/store/git_target',
+  'repo/store/extra',
+  'repo/store/graph.json',
+  'repo/store/bookmarks.json',
+  'store',
+  'store/tags.json',
+  'repo/store/files',
+  'repo/op_store',
+  'repo/op_store/operations',
+  'repo/op_heads/heads',
+  'repo/op_log',
+  'repo/op_log/oplog.jsonl',
+  'repo/conflicts',
+  'working_copy',
+  'working_copy/type',
+  'working_copy/checkout',
+  'working_copy/default',
+  'working_copy/default/state.json',
+];
+
+/** Put a link that leads out of the repository in its .jj. */
+const linkInMetadata = (place, target = 'out/sub') => {
+  const full = at(place ? `.jj/${place}` : '.jj');
+  fs.rmSync(full, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.symlinkSync(path.join(base, target), full);
+};
+
+describe('a link in .jj', () => {
+  const refused = { code: 'LINKED_METADATA' };
+
+  itPosix.each(PLACES)('.jj/%s: the repository is not opened', async (place) => {
+    for (const target of ['out/sub', 'out/f', 'out/new']) {
+      linkInMetadata(place, target);
+      await expect(createJJ({ fs, dir })).rejects.toMatchObject(refused);
+      await expect(createJJ({ fs, dir, git, http })).rejects.toMatchObject(refused);
+    }
+  });
+
+  itPosix.each(PLACES)('.jj/%s: init() and git.init() write nothing', async (place) => {
+    const plain = await createJJ({ fs, dir });
+    const withGit = await createJJ({ fs, dir, git, http });
+    linkInMetadata(place);
+    const files = fs.readdirSync(dir, { recursive: true });
+    await expect(plain.init(user)).rejects.toMatchObject(refused);
+    await expect(withGit.init(user)).rejects.toMatchObject(refused);
+    await expect(withGit.git.init(user)).rejects.toMatchObject(refused);
+    expect(fs.readdirSync(dir, { recursive: true })).toEqual(files);
+  });
+
+  itPosix.each([
+    '',
+    'repo',
+    'repo/store',
+    'repo/store/graph.json',
+    'store/tags.json',
+    'repo/store/files',
+    'repo/op_log/oplog.jsonl',
+    'working_copy/default',
+  ])('.jj/%s, made while the repository is open: nothing is written', async (place) => {
+    const jj = await createJJ({ fs, dir });
+    await jj.init(user);
+    await jj.write({ path: 'a.txt', data: 'a' });
+    fs.rmSync(at(place ? `.jj/${place}` : '.jj'), { recursive: true, force: true });
+    linkInMetadata(place);
+    const attempts = [
+      () => jj.write({ path: 'big', data: 'z'.repeat(1.1 * 1024 * 1024) }),
+      () => jj.describe({ message: 'm' }),
+      () => jj.tag.create({ name: 't' }),
+      () => jj.commit({ message: 'c' }),
+    ];
+    const results = await Promise.allSettled(attempts.map((attempt) => attempt()));
+    expect(results.some(({ status }) => status === 'rejected')).toBe(true);
+  });
+
+  it('does not get in the way of a workspace, where .jj is a file', async () => {
+    const jj = await createJJ({ fs, dir });
+    await jj.init(user);
+    await jj.write({ path: 'a.txt', data: 'a' });
+    const workspace = await jj.workspace.add({ path: path.join(base, 'new') });
+    expect(fs.lstatSync(path.join(workspace.path, '.jj')).isFile()).toBe(true);
+    await createJJ({ fs, dir: workspace.path });
+    await (await createJJ({ fs, dir })).status();
+  });
+
+  itPosix('at the place of a new workspace is refused', async () => {
+    const jj = await createJJ({ fs, dir });
+    await jj.init(user);
+    for (const name of ['.jj', '.git']) {
+      fs.mkdirSync(at(`w${name}`));
+      await link(path.join(base, 'out/f'), `w${name}/${name}`);
+      await expect(jj.workspace.add({ path: at(`w${name}`) })).rejects.toMatchObject(refused);
+    }
+  });
+
+  itPosix('is found under any spelling of the directory', async () => {
+    linkInMetadata('config.json');
+    for (const spelling of [`${dir}/`, `${base}//repo`, `${dir}/./`, path.relative('.', dir)]) {
+      await expect(createJJ({ fs, dir: spelling })).rejects.toMatchObject(refused);
+    }
+  });
+});
+
+describe('git.clone()', () => {
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull };
+  const bare = () => path.join(base, 'server/r.git');
+  const run = (args, input) =>
+    execFileSync('git', args, { cwd: bare(), env, input, stdio: 'pipe' }).toString().trim();
+  const blob = (text) => run(['hash-object', '-w', '--stdin'], text);
+  /** @param {Array<[string, string, string]>} entries - mode, name, object ID */
+  const tree = (entries) =>
+    run(
+      ['hash-object', '-t', 'tree', '--literally', '-w', '--stdin'],
+      Buffer.concat(
+        entries.flatMap(([mode, name, oid]) => [
+          Buffer.from(`${mode} ${name}\0`),
+          Buffer.from(oid, 'hex'),
+        ])
+      )
+    );
+  const commit = (oid, branch = 'main') => {
+    const identity = ['-c', 'user.name=T', '-c', 'user.email=t@example.com'];
+    const id = run([...identity, 'commit-tree', oid, '-m', 'c']);
+    run(['update-ref', `refs/heads/${branch}`, id]);
+  };
+
+  let server;
+  let jj;
+  let url;
+
+  beforeEach(async () => {
+    fs.mkdirSync(bare(), { recursive: true });
+    run(['init', '-q', '--bare', '-b', 'main', '.']);
+    server = nodeHttp.createServer((request, response) => {
+      const [pathInfo, query = ''] = request.url.split('?');
+      const cgi = spawn('git', ['http-backend'], {
+        env: {
+          ...env,
+          GIT_PROJECT_ROOT: path.dirname(bare()),
+          GIT_HTTP_EXPORT_ALL: '1',
+          PATH_INFO: pathInfo,
+          QUERY_STRING: query,
+          REQUEST_METHOD: request.method,
+          CONTENT_TYPE: request.headers['content-type'] || '',
+        },
+      });
+      request.pipe(cgi.stdin);
+      const output = [];
+      cgi.stdout.on('data', (chunk) => output.push(chunk));
+      cgi.on('close', () => {
+        const all = Buffer.concat(output);
+        const split = all.indexOf('\r\n\r\n');
+        for (const line of all.subarray(0, split).toString().split('\r\n')) {
+          const [name, value] = line.split(/: (.*)/s);
+          if (name === 'Status') response.statusCode = parseInt(value, 10);
+          else if (name) response.setHeader(name, value);
+        }
+        response.end(all.subarray(split + 4));
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    url = `http://127.0.0.1:${server.address().port}/r.git`;
+    jj = await createJJ({ fs, dir, git, http });
+    await jj.git.init(user);
+  });
+
+  afterEach(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const clone = (options) => jj.git.clone({ url, dir: 'copy', ...options });
+  const refused = (...files) => ({ code: 'CLONE_FAILED', context: { files } });
+
+  it.each([
+    ['a link', '.jj', '120000', () => blob('../../out/sub')],
+    ['a file', '.jj', '100644', () => blob('x')],
+    ['another spelling', '.JJ', '120000', () => blob('../../out/sub')],
+    ['one that macOS takes for it', '.j\u200cj', '120000', () => blob('../../out/sub')],
+    ['one that Windows takes for it', '.jj. ', '120000', () => blob('../../out/sub')],
+  ])('refuses a .jj that is %s, and leaves nothing', async (_, name, mode, oid) => {
+    commit(tree([[mode, name, oid()]]));
+    await expect(clone()).rejects.toMatchObject(refused(name));
+    expect(fs.existsSync(at('copy'))).toBe(false);
+  });
+
+  it.each(PLACES.slice(1))('refuses a link at .jj/%s', async (place) => {
+    const names = `.jj/${place}`.split('/');
+    let entry = ['120000', names.at(-1), blob(`${'../'.repeat(names.length)}../out/sub`)];
+    for (const name of names.slice(0, -1).reverse()) entry = ['40000', name, tree([entry])];
+    commit(tree([entry]));
+    await expect(clone()).rejects.toMatchObject(refused('.jj'));
+    expect(fs.existsSync(at('copy'))).toBe(false);
+  });
+
+  it('refuses one deeper down, as jj does', async () => {
+    commit(tree([['40000', 'sub', tree([['100644', '.jj', blob('x')]])]]));
+    await expect(clone()).rejects.toMatchObject(refused('sub/.jj'));
+  });
+
+  it('keeps what was in the directory', async () => {
+    commit(tree([['100644', '.jj', blob('x')]]));
+    fs.mkdirSync(at('copy'));
+    fs.writeFileSync(at('copy/mine'), 'mine');
+    await expect(clone()).rejects.toMatchObject(refused('.jj'));
+    expect(fs.readdirSync(at('copy'))).toEqual(['mine']);
+  });
+
+  itPosix('refuses a directory that has a linked .jj', async () => {
+    commit(tree([['100644', 'a', blob('a')]]));
+    fs.mkdirSync(at('copy'));
+    await link(path.join(base, 'out/sub'), 'copy/.jj');
+    await expect(clone()).rejects.toMatchObject({ code: 'LINKED_METADATA' });
+    expect(fs.readdirSync(at('copy'))).toEqual(['.jj']);
+  });
+
+  it('still clones: files, modes, links, a branch, an empty repository', async () => {
+    await clone({ dir: 'empty' });
+    commit(
+      tree([
+        ['100755', 'run', blob('run')],
+        ['40000', 'sub', tree([['100644', 'a', blob('a')]])],
+      ])
+    );
+    commit(tree([['100644', 'other', blob('other')]]), 'side');
+    await clone();
+    expect(fs.readFileSync(at('copy/sub/a'), 'utf8')).toBe('a');
+    if (!onWindows) expect(fs.statSync(at('copy/run')).mode & 0o100).toBe(0o100);
+    expect(await git.currentBranch({ fs, dir: at('copy') })).toBe('main');
+    const status = await git.statusMatrix({ fs, dir: at('copy') });
+    expect(status.filter(([name]) => name !== '.gitignore')).toEqual([
+      ['run', 1, 1, 1],
+      ['sub/a', 1, 1, 1],
+    ]);
+    await clone({ dir: 'side', ref: 'side' });
+    expect(await git.currentBranch({ fs, dir: at('side') })).toBe('side');
+    expect(fs.existsSync(at('side/other'))).toBe(true);
+  });
+
+  it('a branch with a .jj does not get into the working copy', async () => {
+    commit(tree([['100644', 'b', blob('b')]]));
+    commit(
+      tree([
+        ['120000', '.jj', blob('../out/sub')],
+        ['100644', 'a', blob('a')],
+      ]),
+      'bad'
+    );
+    await jj.git.remote.add({ name: 'origin', url });
+    await jj.git.fetch({ remote: 'origin' });
+    const [ref] = execFileSync(
+      'git',
+      ['for-each-ref', '--format=%(objectname)', 'refs/remotes/origin/bad'],
+      {
+        cwd: dir,
+        env,
+      }
+    )
+      .toString()
+      .split('\n');
+    execFileSync('git', ['update-ref', 'refs/heads/bad', ref], { cwd: dir, env });
+    await jj.git.import();
+    const { changeId } = (await jj.bookmark.list()).find(({ name }) => name === 'bad');
+    const attempts = [
+      () => jj.merge({ source: changeId }),
+      () => jj.new({ parents: [changeId] }),
+      () => jj.edit({ changeId }),
+      () => jj.restore({ from: changeId }),
+      () => jj.undo(),
+    ];
+    for (const attempt of attempts) {
+      await attempt().catch(() => {});
+      expect(fs.lstatSync(at('.jj')).isDirectory()).toBe(true);
+    }
+  });
+});
+
+describe('a link that leads out', () => {
+  let jj;
+
+  beforeEach(async () => {
+    jj = await createJJ({ fs, dir });
+    await jj.init(user);
+  });
+
+  const CASES = [
+    ['through a linked directory and back', ['../out/sub', 'd/../f']],
+    ['the same, to a file that is not there', ['../out/sub', 'd/../new']],
+    ['the same, absolute', ['../out/sub', () => `${dir}/d/../f`]],
+    ['the same, absolute and not there', ['../out/sub', () => `${dir}/d/../new`]],
+    ['by a chain', ['../out', 'd/f']],
+  ];
+  const WRITERS = [
+    ['write()', () => jj.write({ path: 'l', data: 'x' })],
+    ['writeStream()', () => jj.writeStream({ path: 'l' })],
+    ['file.chmod()', () => jj.file.chmod({ path: 'l', mode: 0o700 })],
+  ];
+
+  describe.each(WRITERS)('%s', (_, write) => {
+    itPosix.each(CASES)('%s', async (_name, [directory, target]) => {
+      await link(directory, 'd');
+      await link(typeof target === 'function' ? target() : target, 'l');
+      await expect(write()).rejects.toMatchObject({ code: 'INVALID_PATH' });
+    });
+
+    itPosix('a name with a backslash', async () => {
+      await link('../out/f', 'a\\b');
+      await link('a\\b', 'l');
+      await expect(write()).rejects.toMatchObject({ code: 'INVALID_PATH' });
+    });
+
+    itPosix('without realpath()', async () => {
+      const promises = { ...fs.promises };
+      delete promises.realpath;
+      jj = await createJJ({ fs: { ...fs, promises }, dir });
+      await link('../out/sub', 'd');
+      for (const target of ['d/../f', 'd/../new', `${dir}/d/../f`, './/../out/f']) {
+        await link(target, 'l');
+        await expect(write()).rejects.toMatchObject({ code: 'INVALID_PATH' });
+        fs.unlinkSync(at('l'));
+      }
+    });
+  });
+
+  itPosix('one that stays inside is followed, also through a linked directory', async () => {
+    fs.mkdirSync(at('real/sub'), { recursive: true });
+    fs.writeFileSync(at('real/f'), 'f');
+    await link('real/sub', 'd');
+    await link('d/../f', 'l');
+    await jj.write({ path: 'l', data: 'new' });
+    expect(fs.readFileSync(at('real/f'), 'utf8')).toBe('new');
+    await jj.undo();
+    expect(fs.readFileSync(at('real/f'), 'utf8')).toBe('f');
+  });
+
+  itPosix('the error names the file itself when that is inside', async () => {
+    fs.mkdirSync(at('packages/b'), { recursive: true });
+    await link('packages/b', 'cur');
+    await expect(jj.write({ path: 'cur/i.js', data: 'x' })).rejects.toMatchObject({
+      message: 'cur/i.js is behind a symbolic link',
+      suggestion: 'Use the path of the file itself: packages/b/i.js',
+    });
+    await link('../out', 'd');
+    await expect(jj.write({ path: 'd/f', data: 'x' })).rejects.toMatchObject({
+      message: 'd/f is behind a symbolic link',
+      suggestion: 'Use the path of the file itself, or replace the link',
+    });
+  });
+
+  itPosix.each(['d/', 'd//', 'd/.', 'd/./'])('with a slash at the end: %s', async (name) => {
+    await link('../out', 'd');
+    const mode = fs.statSync(path.join(base, 'out')).mode;
+    await expect(jj.write({ path: name, data: 'x' })).rejects.toMatchObject({});
+    await expect(jj.writeStream({ path: name })).rejects.toMatchObject({ code: 'INVALID_PATH' });
+    await expect(jj.file.chmod({ path: name, mode: 0o700 })).rejects.toMatchObject({
+      code: 'INVALID_PATH',
+    });
+    expect(fs.statSync(path.join(base, 'out')).mode).toBe(mode);
+    await jj.moveFile({ from: name, to: `moved${name.slice(1)}` });
+    expect(fs.readlinkSync(at('moved'))).toBe('../out');
+    await jj.remove({ path: `moved${name.slice(1)}` });
+    expect(fs.readdirSync(dir)).toEqual(['.jj']);
+  });
+
+  it('a slash at the end is not part of a name', () => {
+    for (const name of ['d/', 'd//', 'd/.', '/']) expect(isWorkingCopyPath(name)).toBe(false);
+    expect(isWorkingCopyPath('d/.x')).toBe(true);
+  });
+
+  itPosix('on Windows a backslash separates directories', async () => {
+    await link('../out', 'd');
+    const contents = new FileContents(fs, dir);
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      expect(await contents.linkAbove('d\\f')).toBe('d');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+    expect(await contents.linkAbove('d\\f')).toBe(null);
+  });
+});

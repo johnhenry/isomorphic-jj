@@ -32,6 +32,26 @@ export function validateChangeId(changeId) {
   }
 }
 
+const isWindows = () => globalThis.process?.platform === 'win32';
+
+/**
+ * @param {string} filePath
+ * @returns {string} With `/` for each `\\` on Windows. Elsewhere that is a character of a name
+ */
+export const withSlashes = (filePath) => (isWindows() ? filePath.replace(/\\/g, '/') : filePath);
+
+/**
+ * With a slash at the end the system takes a symbolic link for the directory it leads to.
+ *
+ * @param {string} filePath
+ * @returns {string}
+ */
+export const withoutTrailingSlash = (filePath) => {
+  let end = filePath.length;
+  while (filePath[end - 1] === '/' || filePath.slice(0, end).endsWith('/.')) end--;
+  return filePath.slice(0, end);
+};
+
 /** Characters that macOS ignores in file names. */
 const IGNORED_IN_NAMES = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
 
@@ -45,9 +65,9 @@ const IGNORED_IN_NAMES = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
  */
 export function isWorkingCopyPath(filePath) {
   if (filePath === '' || filePath.startsWith('/') || filePath.includes('\0')) return false;
-  const isWindows = globalThis.process?.platform === 'win32';
+  if (filePath !== withoutTrailingSlash(filePath)) return false;
   return filePath.split(/[/\\]/).every((part) => {
-    if (part === '..' || (isWindows && part.includes(':'))) return false;
+    if (part === '..' || (isWindows() && part.includes(':'))) return false;
     const name = part
       .replace(IGNORED_IN_NAMES, '')
       .split(':')[0]
@@ -86,7 +106,7 @@ export function validatePath(path) {
   }
 
   // Auto-normalize: strip leading slashes (common with REST APIs)
-  const normalizedPath = normalizePath(path);
+  const normalizedPath = withoutTrailingSlash(normalizePath(path));
 
   if (normalizedPath.split(/[/\\]/).includes('..')) {
     throw new JJError('INVALID_PATH', 'Path traversal (..) not allowed', {

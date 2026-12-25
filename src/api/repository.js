@@ -28,10 +28,11 @@ import { UserConfig } from '../core/user-config.js';
 import { IsomorphicGitBackend } from '../backend/isomorphic-git-backend.js';
 import { utf8Decode } from '../utils/bytes.js';
 import { JJError } from '../utils/errors.js';
-import { validatePath, isWorkingCopyPath } from '../utils/validation.js';
+import { isWorkingCopyPath, validatePath, withoutTrailingSlash } from '../utils/validation.js';
 import { generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
 import { lstat } from '../utils/lstat.js';
+import { assertNoLinkedMetadata, guardMetadata } from '../utils/metadata-fs.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
 // Files under .jj/ whose previous content every operation records, so undo()
@@ -69,8 +70,8 @@ export async function createJJ(options) {
     });
   }
 
-  const fs = options.fs;
   const dir = options.dir;
+  const fs = options.fs && guardMetadata(options.fs, dir);
   const git = options.git;
   const http = options.http;
   const backend = options.backend;
@@ -91,6 +92,8 @@ export async function createJJ(options) {
       suggestion: 'Provide a repository directory path',
     });
   }
+
+  await assertNoLinkedMetadata(fs, dir);
 
   // Create core components
   const storage = /** @type {any} */ (new Storage(fs, dir));
@@ -586,21 +589,26 @@ export async function createJJ(options) {
   };
 
   /**
-   * Throw for a path that a symbolic link takes out of the repository.
+   * Throw for a path with a symbolic link above it, also when that leads to another
+   * place in the repository: only the link is recorded there.
    *
    * @param {string} filePath - From the caller of an API method
    * @param {boolean} [follow] - Also look at where the file itself leads to
    * @returns {Promise<string[]>} The files that writing to the path changes
    */
   const resolveInRepository = async (filePath, follow = false) => {
-    const name = path.join(withoutLeadingSlash(filePath));
+    const name = path.join(withoutLeadingSlash(withoutTrailingSlash(filePath)));
     const paths = follow
       ? await contents.followLinks(name)
       : (await contents.linkAbove(name)) === null && [name];
     if (paths) return paths;
-    throw new JJError('INVALID_PATH', `A symbolic link leads out of the repository: ${filePath}`, {
+    const real = await contents.realPath(name);
+    throw new JJError('INVALID_PATH', `${filePath} is behind a symbolic link`, {
       path: filePath,
-      suggestion: 'Use the path of the file itself, or replace the link',
+      suggestion:
+        real && isWorkingCopyPath(real)
+          ? `Use the path of the file itself: ${real}`
+          : 'Use the path of the file itself, or replace the link',
     });
   };
 
@@ -1501,6 +1509,57 @@ export async function createJJ(options) {
   }
 
   /**
+   * Write the files of a new clone. Refuses, as jj does, a commit with a `.jj` in it
+   * at any depth: the library would take it for its own, and follow its links. On
+   * any error the clone is removed, as git.clone() does.
+   *
+   * @param {any} git - isomorphic-git
+   * @param {string} cloneDir
+   * @param {{ directory: boolean, git: boolean }} wasThere - Before the clone, so to be kept
+   * @param {any} onProgress
+   */
+  async function checkOutClone(git, cloneDir, wasThere, onProgress) {
+    const at = { fs, dir: cloneDir, cache: {} };
+    try {
+      const head = await git.resolveRef({ ...at, ref: 'HEAD' }).catch(() => null);
+      if (!head) return; // an empty repository
+      /** @type {string[]} */
+      const files = [];
+      const check = async (/** @type {string} */ oid, /** @type {string} */ above) => {
+        const { tree } = await git.readTree({ ...at, oid });
+        for (const entry of tree) {
+          const name = above + entry.path;
+          if (!isWorkingCopyPath(entry.path)) files.push(name);
+          else if (entry.type === 'tree') await check(entry.oid, `${name}/`);
+        }
+      };
+      await check(head, '');
+      if (files.length > 0) {
+        throw new JJError(
+          'INVALID_PATH',
+          `The repository has files with names that are reserved: ${files.join(', ')}. ` +
+            'It was not checked out',
+          { files }
+        );
+      }
+      await git.checkout({ ...at, onProgress });
+    } catch (error) {
+      if (!wasThere.git) await removeAll(`${cloneDir}/.git`).catch(() => {});
+      if (!wasThere.directory) await fs.promises.rmdir?.(cloneDir).catch(() => {});
+      throw error;
+    }
+  }
+
+  /** @param {string} fullPath @returns {Promise<void>} */
+  async function removeAll(fullPath) {
+    if ((await contents.lstat(fullPath))?.isDirectory()) {
+      for (const name of await fs.promises.readdir(fullPath))
+        await removeAll(`${fullPath}/${name}`);
+      await fs.promises.rmdir(fullPath);
+    } else await fs.promises.unlink(fullPath);
+  }
+
+  /**
    * Whether a workspace directory holds only what workspace.add() put there:
    * the `.git`/`.jj` pointer files and unmodified checked-out files.
    *
@@ -1577,6 +1636,8 @@ export async function createJJ(options) {
      * to match the JJ CLI semantics.
      */
     async init(/** @type {Record<string, any>} */ opts = {}) {
+      await assertNoLinkedMetadata(fs, dir);
+
       // If Git backend is available, delegate to jj.git.init()
       if (gitBackend) {
         return await jj.git.init(opts);
@@ -1677,6 +1738,7 @@ export async function createJJ(options) {
 
       // Before anything is written, as trackFile() below would only then reject it.
       validatePath(args.path);
+      args = { ...args, path: withoutTrailingSlash(args.path) };
       await workingCopy.load();
 
       // Capture disk state right before this write mutates it, and record
@@ -1979,6 +2041,7 @@ export async function createJJ(options) {
       }
 
       validatePath(args.path);
+      args = { ...args, path: withoutTrailingSlash(args.path) };
 
       // Check if we're in Node.js
       if (typeof process === 'undefined' || !fs.createWriteStream) {
@@ -2095,6 +2158,7 @@ export async function createJJ(options) {
       // Before anything is moved. Tracking the file would only then reject it.
       validatePath(args.from);
       validatePath(args.to);
+      args = { ...args, from: withoutTrailingSlash(args.from), to: withoutTrailingSlash(args.to) };
       const fromPath = `${dir}/${args.from}`;
       const toPath = `${dir}/${args.to}`;
 
@@ -2464,6 +2528,7 @@ export async function createJJ(options) {
       }
 
       validatePath(args.path);
+      args = { ...args, path: withoutTrailingSlash(args.path) };
       const fullPath = `${dir}/${args.path}`;
 
       await resolveInRepository(args.path);
@@ -6214,6 +6279,8 @@ export async function createJJ(options) {
           });
         }
 
+        await assertNoLinkedMetadata(fs, dir);
+
         // Initialize Git backend
         await gitBackend.init({
           defaultBranch: opts.defaultBranch || 'main',
@@ -6394,6 +6461,12 @@ export async function createJJ(options) {
             .replace(/\.git$/, '');
         const fullCloneDir = path.join(dir, cloneDir);
 
+        await assertNoLinkedMetadata(fs, fullCloneDir);
+        const wasThere = {
+          directory: Boolean(await contents.lstat(fullCloneDir)),
+          git: Boolean(await contents.lstat(`${fullCloneDir}/.git`)),
+        };
+
         // Clone using isomorphic-git
         try {
           await git.clone({
@@ -6404,11 +6477,13 @@ export async function createJJ(options) {
             ref: args.ref,
             depth: args.depth,
             singleBranch: args.singleBranch,
+            noCheckout: true, // not before the names in it are checked
             noTags: args.noTags,
             corsProxy: options.corsProxy,
             onProgress: args.onProgress || options.onProgress,
             onAuth: args.onAuth,
           });
+          await checkOutClone(git, fullCloneDir, wasThere, args.onProgress || options.onProgress);
         } catch (error) {
           const networkCodes = [
             'HttpError',
@@ -6420,12 +6495,15 @@ export async function createJJ(options) {
             'EAI_AGAIN',
           ];
           const code = networkCodes.includes(error.code) ? 'NETWORK_ERROR' : 'CLONE_FAILED';
-          throw new JJError(code, `Clone failed: ${error.message}`, { originalError: error });
+          throw new JJError(code, `Clone failed: ${error.message}`, {
+            ...(error.context?.files && { files: error.context.files }),
+            originalError: error,
+          });
         }
 
         // Initialize JJ repository structure in cloned directory
         const clonedBackend = /** @type {any} */ (
-          new IsomorphicGitBackend({ fs, http, dir: fullCloneDir })
+          new IsomorphicGitBackend({ fs: guardMetadata(fs, fullCloneDir), http, dir: fullCloneDir })
         );
         await clonedBackend._createJJRepoStructure();
 
@@ -7578,6 +7656,7 @@ export async function createJJ(options) {
           );
         }
 
+        args = { ...args, path: withoutTrailingSlash(args.path) };
         const fullPath = path.join(dir, args.path);
 
         // Convert string mode to number if needed

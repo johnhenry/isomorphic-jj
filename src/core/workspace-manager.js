@@ -11,6 +11,7 @@ import { JJError } from '../utils/errors.js';
 import { validateChangeId } from '../utils/validation.js';
 import { generateId } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
+import { lstat } from '../utils/lstat.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
 export class WorkspaceManager {
@@ -95,6 +96,18 @@ export class WorkspaceManager {
       if (workspace.path === args.path) {
         throw new JJError('WORKSPACE_EXISTS', `Workspace already exists at ${args.path}`, {
           path: args.path,
+        });
+      }
+    }
+
+    // They are written below, and writing would follow a link.
+    for (const name of ['.git', '.jj']) {
+      const fullPath = path.join(args.path, name);
+      const stats = await lstat(this.fs, fullPath).catch(() => null);
+      if (stats?.isSymbolicLink?.()) {
+        throw new JJError('LINKED_METADATA', `${fullPath} is a symbolic link`, {
+          path: fullPath,
+          suggestion: 'Remove the link, or use another directory',
         });
       }
     }

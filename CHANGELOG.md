@@ -64,6 +64,13 @@
   the repository. `edit()`, `undo()`, `redo()` and `merge()` do not write or delete
   there. `write()` to a link to a file in the repository still changes that file,
   and `restore()` replaces the link itself.
+- `createJJ()`, `init()` and `git.init()` throw `LINKED_METADATA` when `.jj`, or
+  something in it, is a symbolic link, and nothing is read or written through one.
+  `workspace.add()` throws it for a `.git` or `.jj` that is a link. A `.jj` file, as
+  in a workspace, still works.
+- `git.clone()` throws `CLONE_FAILED`, lists the `files`, and removes the clone when
+  the repository has an entry named `.jj` at any depth, or another name that is
+  reserved. `jj` refuses it as well.
 - `moveFile()`, `remove()`, `conflicts.resolveAll()` and
   `conflicts.markResolved()` record an operation, so `undo()` reverts them and not
   the operation before. `restore()` records one operation and not one per file
