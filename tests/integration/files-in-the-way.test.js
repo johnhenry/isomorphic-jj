@@ -203,6 +203,18 @@ test('other files nothing tracks are recorded, replaced and named', async () => 
   }
 });
 
+test.each([
+  ['restore()', (target) => jj.restore({ from: target, paths: ['d'] })],
+  ['merge()', (target) => jj.merge({ source: target })],
+  ['edit()', (target) => jj.edit({ changeId: target })],
+])('an empty directory makes room in %s', async (_, run) => {
+  const { target } = await start('d');
+  fs.mkdirSync(at('d/empty'), { recursive: true });
+  await run(target);
+  expect(fs.readFileSync(at('d'), 'utf8')).toBe('of target\n');
+  expect(warnings()).toBe('');
+});
+
 test('undo() brings back what the second of two redo() replaced', async () => {
   for (const message of ['one', 'two']) {
     await jj.write({ path: 'a', data: `${message}\n` });

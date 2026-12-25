@@ -631,7 +631,9 @@ export async function createJJ(options) {
       const place = filePath.startsWith(`${names[0]}/`) ? names[0] : filePath;
       if (names.length === 0) {
         known ??= new Set((await workingCopy.listFiles()).map(fold));
-        if (known.has(fold(filePath)) || !(await contents.lstat(path.join(dir, filePath)))) {
+        // Not in the way: a tracked file, nothing, or an empty directory.
+        const stats = known.has(fold(filePath)) || (await contents.lstat(path.join(dir, filePath)));
+        if (stats === true || !stats || stats.isDirectory()) {
           return { names, canGo: true, because: '' };
         }
       }
