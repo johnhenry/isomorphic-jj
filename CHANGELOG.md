@@ -52,8 +52,18 @@
   `notRecorded`
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - When a change gets a new Git commit, its descendants get one too, so that each
-  commit has the commit of the parent change as its parent. The current Git branch
-  follows the working-copy change; it used to go to the change described last
+  commit has the commit of the parent change as its parent. **Rewording or editing a
+  change that you have pushed rewrites its commit and those of all its descendants,
+  so the remote rejects the next push unless you force it.** The current Git branch
+  follows the working-copy change: `edit()` and then `describe()` of an older change
+  move the branch to that change. It used to go to the change described last
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- Operations throw `GIT_INDEX_DAMAGED`, and change nothing, while Git's index file
+  cannot be read. A missing one is made again from the current commit
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- The files of a submodule that is checked out, and of any other Git repository in a
+  subdirectory, are not recorded, as in Git and `jj`. A submodule stays the
+  submodule that the parent commit has
   ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
 - The Git index has no influence on commits. What you staged yourself stays staged
   and is not committed. It used to go into the next commit, and every operation
@@ -75,6 +85,42 @@
 
 ### Fixed
 
+- `squash()` merges a file that both changes edited, as `jj` does, and records a conflict
+  when both edited the same lines. It replaced the file with the one of the source, so
+  newer work in the target was gone. It returns `conflicts`, as `rebase()` does
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- `rebase()` puts edits to different lines of a file together. It reported a conflict for
+  every file that both sides had edited
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- `new({ parents })` records an untracked file that it writes over, in the change it
+  leaves, as `edit()` does
+  ([#119](https://github.com/johnhenry/isomorphic-jj/issues/119)).
+- `squash()` and `rebase()` carry the new files to the changes above, as `jj` does.
+  Those kept the files they had, so their commits looked as if they took the squashed
+  or rebased work back
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- Data loss: `squash()`, `rebase()` and `moveChange()` of the working copy took back
+  changes that no `describe()` or `commit()` had recorded yet: edited files got their
+  old content, and files made with `write()` were deleted. They record the working copy
+  first now, as an operation of its own. All earlier versions do it. `undo()` as the
+  next operation brings the files back, and later on `operations.restore()` to the
+  operation before does
+  ([#105](https://github.com/johnhenry/isomorphic-jj/issues/105)).
+- `squash()` into the change that is checked out writes the files of the source to disk.
+  The next `describe()` dropped them from the change
+  ([#105](https://github.com/johnhenry/isomorphic-jj/issues/105)).
+- `git.export()` and `git.push()` also report a commit without the latest files of its
+  change when the program was stopped before it made the new commit, or when
+  `createJJ()` was called without `git`
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- `rebase()` and `moveChange()` throw `INVALID_OPERATION` when the new parent is a
+  descendant of the change. They made two changes ancestors of each other
+  ([#101](https://github.com/johnhenry/isomorphic-jj/issues/101)).
+- `edit()` of the change that is already checked out records the working copy, as
+  `jj edit @` does. It removed files that `write()` had written and no command had
+  recorded yet, and took back changes to others. A file that was deleted on disk is
+  now recorded as deleted, not written again
+  ([#86](https://github.com/johnhenry/isomorphic-jj/issues/86)).
 - Data loss: `undo()`, `redo()`, `operations.restore()`, `edit()`, `new()`,
   `squash()`, `rebase()` and `workspace.add()` deleted or left out every file over
   1 MB, and every file past 10 MB in total, and rewrote files that are not valid
@@ -105,6 +151,16 @@
 - `operations.restore()` restores all bookmarks and tags. It dropped every
   bookmark that the target operation had not set itself, and left tags alone
   ([#71](https://github.com/johnhenry/isomorphic-jj/issues/71)).
+- `absorb()` compares files with a line diff and not by position. Deleted lines are
+  deleted in the change that wrote them, where they became empty lines, and lines
+  added or deleted near the top no longer make every later line count as changed.
+  Added lines between lines of two changes stay in the working copy, as in `jj`. The
+  changes above an updated one keep their own lines in the same way
+  ([#83](https://github.com/johnhenry/isomorphic-jj/issues/83)).
+- Data loss: `git.clone()` into a directory that already has a Git repository deleted
+  its `.git` when the clone failed, for example without a network. It throws
+  `CLONE_FAILED` now before it does anything
+  ([#99](https://github.com/johnhenry/isomorphic-jj/issues/99)).
 - The Git commit of a change holds exactly the files of the change. It was made
   from the files on disk and in the Git index, so a deleted, moved or renamed file
   stayed in later commits, and a commit made for a change that was not checked out
@@ -116,7 +172,14 @@
   ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
 - `describe()`, `commit()` and `new()` carry an edit in a change to the changes above
   it, as `snapshot()` does. Those kept the old content, so they looked as if they
-  took the edit back ([#93](https://github.com/johnhenry/isomorphic-jj/issues/93)).
+  took the edit back. An edit in the second parent of a merge reaches the merge too,
+  also from `snapshot()` and `edit()`
+  ([#93](https://github.com/johnhenry/isomorphic-jj/issues/93)).
+- `duplicate()` of a change that has its files only in its Git commit, as older versions
+  imported them, gave the copy the files of the parent. `describe()` of the working copy
+  by its change ID records deleted files, and one that throws `SNAPSHOT_FILE_FAILED` no
+  longer changes the description
+  ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
 - Types: Node's `fs` is accepted as the `fs` option
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
 - `simplifyParents()` removed every parent of a change with more than one. It

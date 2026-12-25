@@ -397,15 +397,68 @@ describe('issue #82 — .gitignore, sparse patterns, the index', () => {
     expect((await status()).map(([name]) => name)).toEqual(['forced.env', 'staged-only.txt']);
   });
 
-  it('commits while the index has unmerged entries or cannot be read', async () => {
+  it('a copy of a change without recorded files has the files of its commit', async () => {
     await put('a.txt', 'a');
     await jj.describe({ message: 'one' });
-    await fs.promises.writeFile(at('.git/index'), 'not an index');
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    await put('a.txt', 'b');
+    const one = current();
+    await jj.new();
+    await put('b.txt', 'b');
+    await jj.describe({ message: 'two' });
+    // As in a repository of an older version.
+    delete (await change(one)).fileSnapshot;
+    delete (await change(one)).executables;
+    (await change(one)).parents = [current()];
+    (await change(current())).parents = [];
+    const { changeIds } = await jj.duplicate({ changeId: one });
+    expect(Object.keys(await treeOf((await change(changeIds[0])).commitId))).toEqual(['a.txt']);
+  });
+
+  it('describe() of the working copy by its ID records a deleted file, and fails clean', async () => {
+    await put('a.txt', 'a');
+    await put('b.txt', 'b');
+    await jj.describe({ message: 'one' });
+    await fs.promises.rm(at('b.txt'));
+    await jj.describe({ changeId: current(), message: 'without b' });
+    expect(await names(current())).toEqual(['a.txt']);
+
+    const manual = await createJJ({ fs, dir, git, http: httpClient, autoSnapshot: false });
+    await fs.promises.rm(at('a.txt'));
+    await expect(manual.describe({ message: 'fails' })).rejects.toMatchObject({
+      code: 'SNAPSHOT_FILE_FAILED',
+    });
+    const id = manual.workingCopy.getCurrentChangeId();
+    expect((await manual.graph.getChange(id)).description).toBe('without b');
+  });
+
+  it('makes a missing index again', async () => {
+    await put('a.txt', 'a');
+    await put('dir/b.txt', 'b');
+    await jj.describe({ message: 'one' });
+    await jj.new();
+    await fs.promises.rm(at('.git/index'));
+    await put('c.txt', 'c');
+    await jj.describe({ message: 'two' });
+    expect(await git.listFiles({ fs, dir })).toEqual(['a.txt', 'c.txt', 'dir/b.txt']);
+    expect(await status()).toEqual([]);
+  });
+
+  it('stops while the index is damaged, and goes on when it is deleted', async () => {
+    await put('a.txt', 'a');
+    await jj.describe({ message: 'one' });
+    const head = await git.resolveRef({ fs, dir, ref: 'HEAD' });
+    const index = await fs.promises.readFile(at('.git/index'));
+    for (const bytes of ['not an index', index.subarray(0, 40), index.subarray(0, -1)]) {
+      await fs.promises.writeFile(at('.git/index'), bytes);
+      await put('a.txt', 'b');
+      const damaged = { code: 'GIT_INDEX_DAMAGED' };
+      await expect(jj.describe({ message: 'two' })).rejects.toMatchObject(damaged);
+      await expect(jj.undo()).rejects.toMatchObject(damaged);
+      expect(await git.resolveRef({ fs, dir, ref: 'HEAD' })).toBe(head);
+    }
+    await fs.promises.rm(at('.git/index'));
     await jj.describe({ message: 'two' });
     await checkCommits();
-    expect(warn.mock.calls.join()).toContain('Git index');
+    expect(await status()).toEqual([]);
   });
 
   it('honors core.autocrlf, as Git does', async () => {
@@ -489,6 +542,47 @@ describe('issue #82 — commits from Git and from older versions', () => {
     await jj.graph.load();
     await jj.workingCopy.load();
   };
+
+  it.each(['stops before it makes the commit', 'runs without Git'])(
+    'names the files when a describe() %s',
+    async (how) => {
+      await put('a.txt', 'a');
+      await jj.describe({ message: 'one' });
+      const one = current();
+      await jj.bookmark.set({ name: 'feature', target: one });
+      await put('new.txt', 'n');
+      if (how === 'runs without Git') {
+        await (await createJJ({ fs, dir })).describe({ message: 'two' });
+      } else {
+        // As after a kill: nothing more happens once it writes to .git.
+        const stopped = new Promise((resolve) => {
+          const promises = { ...fs.promises };
+          for (const name of ['writeFile', 'mkdir', 'rename']) {
+            promises[name] = (place, ...rest) => {
+              if (!/[\\/]\.git[\\/]/.test(place)) return fs.promises[name](place, ...rest);
+              resolve();
+              return new Promise(() => {});
+            };
+          }
+          createJJ({ fs: { ...fs, promises }, dir, git, http: httpClient }).then((other) =>
+            other.describe({ message: 'two' })
+          );
+        });
+        await stopped;
+      }
+      jj = await open();
+      await jj.status();
+      expect(Object.keys((await change(one)).fileSnapshot)).toContain('new.txt');
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      expect((await jj.git.export()).mismatched).toMatchObject([
+        { changeId: one, files: ['new.txt'] },
+      ]);
+      await jj.describe({ message: 'two' });
+      expect(await names(one)).toEqual(['a.txt', 'new.txt']);
+      expect(await jj.git.export()).not.toHaveProperty('mismatched');
+      warn.mockRestore();
+    }
+  );
 
   it('names files that an old commit has and its change does not', async () => {
     await put('a.txt', 'a');

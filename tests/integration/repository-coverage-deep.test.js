@@ -137,13 +137,6 @@ describe('repository.js coverage — deep paths', () => {
     it('_findFileAncestor returns null for empty starting points', async () => {
       expect(await jj._findFileAncestor('x.txt', [])).toBeNull();
     });
-    it('_findLineAncestors returns empty map for empty starting points', async () => {
-      const m = await jj._findLineAncestors('x.txt', 'a', 'b', []);
-      expect(m.size).toBe(0);
-    });
-    it('_findLineAncestor returns null for empty starting points', async () => {
-      expect(await jj._findLineAncestor('x.txt', 0, 'a', [])).toBeNull();
-    });
     it('_topologicalSort orders parents before children', async () => {
       const root = await currentId();
       await jj.new({ message: 'child' });
@@ -157,22 +150,6 @@ describe('repository.js coverage — deep paths', () => {
       const child = await currentId();
       const desc = await jj._findDescendants(root, NOPE);
       expect(desc).toContain(child);
-    });
-    it('_rebuildDescendants (deprecated) rebuilds descendant snapshots', async () => {
-      const root = await currentId();
-      await jj.write({ path: 'r.txt', data: 'a\nb' });
-      await jj.describe({ message: 'root' });
-      await jj.new({ message: 'child' });
-      await jj.write({ path: 'r.txt', data: 'a\nb-child' });
-      await jj.describe({ message: 'child' });
-      await jj.new({ message: 'grandchild' });
-      await jj.write({ path: 'r.txt', data: 'a\nb-grand' });
-      const grand = await jj.describe({ message: 'grandchild' });
-      // Directly invoke the deprecated helper with a non-existent stop id so all
-      // descendants of root are rebuilt (exercises the rebuild loop).
-      await jj._rebuildDescendants(root, '9'.repeat(32));
-      const shown = await jj.show({ change: grand.changeId });
-      expect(shown.fileSnapshot['r.txt']).toBeDefined();
     });
   });
 
