@@ -1191,7 +1191,7 @@ export interface JJ extends EventTarget {
   snapshot(): Promise<{ added: string[]; modified: string[]; deleted: string[] }>;
 
   // History editing
-  squash(args: SquashArgs): Promise<void>;
+  squash(args?: SquashArgs): Promise<Change & { conflicts: Conflict[] }>;
   split(args: SplitArgs): Promise<SplitResult>;
   rebase(args: RebaseArgs): Promise<Change>;
   abandon(args: AbandonArgs): Promise<void>;

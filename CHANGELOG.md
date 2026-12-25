@@ -85,6 +85,16 @@
 
 ### Fixed
 
+- `squash()` merges a file that both changes edited, as `jj` does, and records a conflict
+  when both edited the same lines. It replaced the file with the one of the source, so
+  newer work in the target was gone. It returns `conflicts`, as `rebase()` does
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- `rebase()` puts edits to different lines of a file together. It reported a conflict for
+  every file that both sides had edited
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- `new({ parents })` records an untracked file that it writes over, in the change it
+  leaves, as `edit()` does
+  ([#119](https://github.com/johnhenry/isomorphic-jj/issues/119)).
 - `squash()` and `rebase()` carry the new files to the changes above, as `jj` does.
   Those kept the files they had, so their commits looked as if they took the squashed
   or rebased work back

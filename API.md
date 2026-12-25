@@ -731,7 +731,12 @@ Combine changes together.
 }
 ```
 
-**Returns**: `Promise<{ changeId: string }>`
+**Returns**: `Promise<{ changeId: string, conflicts: Conflict[], ... }>`, the target
+change. When both changes edited the same lines of a file, the file gets conflict
+markers, and `conflicts` lists it. Of a binary file the target keeps its version.
+
+The changes above both changes are rebased. With `autoSnapshot: false`, files that
+nothing tracks stay on disk and are not recorded.
 
 **Example**:
 ```javascript
