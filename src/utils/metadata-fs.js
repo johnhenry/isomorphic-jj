@@ -48,6 +48,20 @@ const isTracked = (dir, error, code = 'TRACKED_METADATA') =>
     }
   );
 
+/** @param {string} dir */
+const isFolded = (dir) =>
+  new JJError(
+    'TRACKED_METADATA',
+    `Cannot tell whether Git tracks the .jj directory of ${dir}: the Git index is sparse and ` +
+      'does not list the files there',
+    {
+      path: `${dir}/.jj`,
+      suggestion:
+        'Run "git sparse-checkout reapply --no-sparse-index", or check the directory out with ' +
+        '"git sparse-checkout add"',
+    }
+  );
+
 /**
  * @param {any} error
  * @returns {boolean} True for an error of this file, to be passed on as it is
@@ -96,7 +110,6 @@ function trackedCheck(fs, dir) {
   const known = new Map();
   /** The directory by its real name, which is what Git calls it. */
   let from = '';
-  let isResolved = false;
   /**
    * The ones further up where a repository begins. Each of them can bring files here,
    * also when there is a repository in between.
@@ -112,11 +125,13 @@ function trackedCheck(fs, dir) {
     return found;
   };
   return async () => {
-    if (!isResolved) {
-      const real = await Promise.resolve(fs.promises.realpath?.(dir)).catch(() => undefined);
-      isResolved = Boolean(real || !fs.promises.realpath); // false before the directory is made
-      from = join(withSlashes(real || dir));
-      // Only once: no commit can put a repository around this one later.
+    // Each time: a directory above can become a link while the repository is open.
+    const real = await Promise.resolve(fs.promises.realpath?.(dir)).catch(() => undefined);
+    const now = join(withSlashes(real || dir));
+    if (now !== from || (!real && fs.promises.realpath)) {
+      from = now;
+      known.clear();
+      // Not each time: no commit can put a repository around this one later.
       above = await findAbove();
     }
     for (const top of [from, ...above]) {
@@ -187,10 +202,11 @@ async function assertNotIn(fs, index, directory, dir) {
     const damaged = new Error(`${file} is damaged, or in a format that is not known`);
     throw isTracked(dir, damaged, 'GIT_INDEX_DAMAGED');
   };
-  const { tracked, shared } = await read(index);
+  const { tracked, folded, shared } = await read(index);
   if (tracked || (shared && (await read(join(dirname(index), `sharedindex.${shared}`))).tracked)) {
     throw isTracked(dir);
   }
+  if (folded) throw isFolded(dir);
 }
 
 /**

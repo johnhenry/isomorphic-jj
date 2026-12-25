@@ -13,7 +13,9 @@ const KNOWN_REQUIRED = ['link', 'sdir'];
 /**
  * @typedef {object} IndexResult
  * @property {boolean} tracked - Whether a `.jj` directly in the directory is tracked, in
- *   any spelling that macOS or Windows take for it, or may be
+ *   any spelling that macOS or Windows take for it
+ * @property {boolean} folded - Whether a sparse index names the directory, or one above it,
+ *   instead of the files in it. They may have a `.jj` then
  * @property {string|null} shared - Hash of the shared index that has more names, in the
  *   file `sharedindex.<hash>` next to this one
  */
@@ -34,7 +36,7 @@ export function findMetadata(index, directory = '') {
   for (const hashSize of HASH_SIZES) {
     try {
       const result = readIndex(index, directory, hashSize);
-      if (!found || result?.tracked) found = result || found;
+      if (!found || result?.tracked || result?.folded) found = result || found;
     } catch (error) {
       if (!(error instanceof RangeError)) throw error; // It read past the end.
     }
@@ -58,6 +60,7 @@ function readIndex(index, directory, hashSize) {
   /** Of the entry before, in version 4. */
   let name = new Uint8Array(0);
   let tracked = false;
+  let folded = false;
 
   let at = 12;
   for (let left = view.getUint32(8); left > 0; left--) {
@@ -86,7 +89,9 @@ function readIndex(index, directory, hashSize) {
       name = index.subarray(at, nameEnd);
       at = start + ((nameEnd - start + 8) & ~7);
     }
-    tracked ||= isOurs(name);
+    const ours = isOurs(name);
+    if (ours === 'folded') folded = true;
+    else if (ours) tracked = true;
   }
 
   let shared = null;
@@ -104,13 +109,13 @@ function readIndex(index, directory, hashSize) {
     }
     at += 8 + size;
   }
-  return at === end ? { tracked, shared } : null;
+  return at === end ? { tracked, folded, shared } : null;
 }
 
 /**
  * @param {string} directory
- * @returns {(name: Uint8Array) => boolean} Whether a name in the index is a `.jj` in the
- *   directory, or a directory above it that the index does not list the files of
+ * @returns {(name: Uint8Array) => boolean|'folded'} Whether a name in the index is a `.jj`
+ *   in the directory. 'folded': it is the directory, or one above it, for all files there
  */
 function matcher(directory) {
   const decoder = new TextDecoder();
@@ -129,7 +134,8 @@ function matcher(directory) {
       start = slash + 1;
       // A sparse index names a directory, with a slash at the end, for all below it.
       if (start === name.length) {
-        return `${wanted}/`.startsWith(`${fold(decoder.decode(name.subarray(0, slash)))}/`);
+        const names = fold(decoder.decode(name.subarray(0, slash)));
+        return `${wanted}/`.startsWith(`${names}/`) && 'folded';
       }
     }
     // Only a dot, or a character that is ignored, can begin such a name.

@@ -386,6 +386,42 @@ describe('a .jj that Git tracks', () => {
     await expect(jj.describe({ message: 'one' })).rejects.toMatchObject(refused);
   });
 
+  itPosix('is refused when a directory above becomes a link after opening', async () => {
+    put('sub/own/a.txt', 'a');
+    const jj = await createJJ({ fs, dir: at('sub/own') });
+    await jj.init(user);
+    // The same files, but where Git tracks them.
+    put('elsewhere/a', 'a');
+    fs.cpSync(at('sub/own'), at('elsewhere/own'), { recursive: true });
+    track('elsewhere');
+    await jj.describe({ message: 'one' });
+    fs.renameSync(at('sub'), at('before'));
+    fs.symlinkSync('elsewhere', at('sub'));
+    await expect(jj.describe({ message: 'two' })).rejects.toMatchObject(refused);
+    fs.unlinkSync(at('sub'));
+    fs.renameSync(at('before'), at('sub'));
+    await jj.describe({ message: 'three' });
+  });
+
+  it('is not said to be there when a sparse index leaves the directory out', async () => {
+    for (const name of ['sub/deep/a', 'in/a']) put(name, 'a');
+    track('a.txt', 'sub', 'in');
+    run('sparse-checkout', 'init', '--cone', '--sparse-index');
+    run('sparse-checkout', 'set', 'in');
+    expect(findMetadata(fs.readFileSync(at('.git/index')), 'sub/deep')).toMatchObject({
+      tracked: false,
+      folded: true,
+    });
+    fs.mkdirSync(at('sub/deep'), { recursive: true });
+    await expect(createJJ({ fs, dir: at('sub/deep') })).rejects.toMatchObject({
+      ...refused,
+      message: expect.stringMatching(/^Cannot tell .* index is sparse/),
+    });
+    await createJJ({ fs, dir: at('in') });
+    run('sparse-checkout', 'reapply', '--no-sparse-index');
+    await createJJ({ fs, dir: at('sub/deep') });
+  });
+
   it('is refused by init() and git.init()', async () => {
     const jj = await createJJ({ fs, dir, git, http });
     put('.jj/repo/store/graph.json', '{}');
