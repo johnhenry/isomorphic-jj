@@ -76,6 +76,8 @@ export interface Change {
   description: string;
   timestamp: Date;
   fileSnapshot?: Record<string, FileSnapshot>;
+  /** The files of `fileSnapshot` that are executable. */
+  executables?: string[];
   metadata?: Record<string, any>;
 }
 
@@ -718,6 +720,18 @@ export interface GitExportArgs {
 }
 
 /**
+ * A change whose Git commit does not have exactly the content of the change. Only
+ * commits made by 1.15.0 or earlier can be like that. `describe({ changeId })`
+ * makes the commit again, and those of its descendants.
+ */
+export interface CommitMismatch {
+  changeId: ChangeID;
+  commitId: CommitID;
+  /** Files that differ, or whose content the older version did not record. */
+  files: string[];
+}
+
+/**
  * Git clone arguments (matches `jj git clone`)
  */
 export interface GitCloneArgs {
@@ -1355,9 +1369,11 @@ export interface JJ extends EventTarget {
   git?: {
     init(opts?: InitOptions): Promise<void>;
     fetch(args?: RemoteFetchArgs): Promise<void>;
-    push(args?: RemotePushArgs): Promise<void>;
+    push(args?: RemotePushArgs): Promise<{ mismatched?: CommitMismatch[]; [key: string]: any }>;
     import(): Promise<{ imported: string[] }>;
-    export(args?: GitExportArgs): Promise<{ exported: string[] }>;
+    export(
+      args?: GitExportArgs
+    ): Promise<{ exported: string[]; mismatched?: CommitMismatch[] }>;
     clone(args: GitCloneArgs): Promise<{ url: string; directory: string; ref: string }>;
     root(): Promise<{ root: string; gitDir: string }>;
     remote: {

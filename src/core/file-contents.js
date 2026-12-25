@@ -84,6 +84,14 @@ export function linkTarget(entry) {
 }
 
 /**
+ * @param {string} target
+ * @returns {string} The entry of a symbolic link
+ */
+export function linkEntry(target) {
+  return LINK + target;
+}
+
+/**
  * @param {string} entry
  * @returns {{ hash: string, size: number } | null} null also for a malformed one
  */
@@ -245,7 +253,7 @@ export class FileContents {
       if (!stats || stats.isDirectory()) return null;
       if (stats.isSymbolicLink?.()) {
         this.madeReference = true;
-        return { entry: LINK + (await promises.readlink(fullPath)), stats };
+        return { entry: linkEntry(await promises.readlink(fullPath)), stats };
       }
 
       const known = this.known.get(filePath);
