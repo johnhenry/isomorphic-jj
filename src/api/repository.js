@@ -1756,6 +1756,9 @@ export async function createJJ(options) {
       },
 
       async updateChange(/** @type {any} */ change) {
+        // It says that the commit has the files of the change. That is known again when
+        // the commit is made, which a kill can prevent, and which needs the Git backend.
+        delete change.gitTree;
         await baseGraph.updateChange(change);
         if (hooks.onUpdateChange) {
           await hooks.onUpdateChange(change);
@@ -6714,6 +6717,14 @@ export async function createJJ(options) {
             .pop()
             .replace(/\.git$/, '');
         const fullCloneDir = path.join(dir, cloneDir);
+
+        // isomorphic-git deletes the .git it clones into when the clone fails.
+        if (await contents.lstat(path.join(fullCloneDir, '.git'))) {
+          throw new JJError('CLONE_FAILED', `${fullCloneDir} already has a Git repository`, {
+            path: fullCloneDir,
+            suggestion: 'Clone into another directory. To update this repository, use git.fetch()',
+          });
+        }
 
         // Clone using isomorphic-git
         try {
