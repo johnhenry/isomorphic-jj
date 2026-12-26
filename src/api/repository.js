@@ -641,10 +641,17 @@ export async function createJJ(options) {
         }
       }
       if (!stays.has(place)) {
-        const reason = await findReason(names.length > 0 ? names : [filePath]);
-        // A link that nothing tracks: what is behind it is not ours.
-        const isLink = place !== filePath && (await contents.linkAbove(filePath)) !== null;
-        stays.set(place, reason ?? (isLink && !known?.has(fold(place)) ? place : undefined));
+        const link = names.length > 0 ? await contents.linkAbove(filePath) : null;
+        known ??= new Set((await workingCopy.listFiles()).map(fold));
+        // snapshotFilesystem() records a link that is tracked or took the place of tracked
+        // files, also when it is ignored. If it stayed, the files would be gone from the
+        // change that is checked out.
+        const isRecorded =
+          link !== null && [...known].some((name) => `${name}/`.startsWith(`${fold(link)}/`));
+        stays.set(
+          place,
+          isRecorded ? undefined : await findReason(names.length ? names : [filePath])
+        );
       }
       const because = stays.get(place);
       return { names, canGo: because === undefined, because: because || '' };
@@ -661,8 +668,11 @@ export async function createJJ(options) {
     const change = baseGraph.nodes.get(workingCopy.getCurrentChangeId());
     const commit =
       isCommitId(change?.commitId) && (await gitBackend.readCommitFiles(change.commitId));
-    const readIgnoreFile = (/** @type {string} */ name) =>
-      fs.promises.readFile(path.join(dir, name), 'utf8').catch(() => null);
+    // Not one that is a link: Git reads none, and it can lead to anything.
+    const readIgnoreFile = async (/** @type {string} */ name) =>
+      (await contents.lstat(path.join(dir, name)).catch(() => null))?.isFile()
+        ? fs.promises.readFile(path.join(dir, name), 'utf8').catch(() => null)
+        : null;
     const candidates = names.filter((name) => !commit || !commit.files.has(name));
     return [...(await gitBackend.ignoredFiles(candidates, readIgnoreFile))][0];
   };

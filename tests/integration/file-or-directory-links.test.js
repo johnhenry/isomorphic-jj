@@ -171,6 +171,143 @@ describe.each(['link', 'directory'])('a change that makes a %s out of the other 
   });
 });
 
+describe.each([['../outside'], ['nowhere'], ['other'], ['work.txt']])(
+  'a directory that was just replaced with a link to %s',
+  (target) => {
+    let base1, source, mine;
+    const replace = () => {
+      fs.rmSync(at('d'), { recursive: true });
+      fs.symlinkSync(target, at('d'), 'dir');
+      warn.mockClear();
+    };
+    const expectUntouched = () => {
+      expect(fs.readFileSync(at('other/f'), 'utf8')).toBe('other');
+      expect(fs.readdirSync(at('other'))).toEqual(['f']);
+      expect(fs.readFileSync(at('work.txt'), 'utf8')).toBe('work');
+      expect(fs.existsSync(at('nowhere'))).toBe(false);
+    };
+
+    beforeEach(async () => {
+      if (!canLink) return;
+      toDirectory('1');
+      fs.mkdirSync(at('other'));
+      fs.writeFileSync(at('other/f'), 'other');
+      fs.writeFileSync(at('work.txt'), 'work');
+      await jj.describe({ message: 'base' });
+      base1 = checkedOut();
+      await jj.new({ message: 'source' });
+      source = checkedOut();
+      toDirectory('2');
+      fs.writeFileSync(at('d/g'), 'more');
+      await jj.describe({ message: 'source' });
+      await jj.new({ parents: [base1], message: 'mine' });
+      mine = checkedOut();
+    });
+
+    it.each([
+      ['edit()', () => jj.edit({ changeId: source })],
+      ['new()', () => jj.new({ parents: [source] })],
+    ])('%s records the link and brings the files back', async (_, run) => {
+      if (!canLink) return;
+      replace();
+      await run();
+      const files = ['d/f: 2', 'd/g: more'];
+      expect(await shapeOf(mine)).toEqual(['link']);
+      expect(fs.readFileSync(at('d/g'), 'utf8')).toBe('more');
+      await jj.status();
+      expect(await shapeOf(checkedOut())).toEqual(files);
+      await jj.commit({ message: 'go on' });
+      expect(await shapeOf(source)).toEqual(files);
+      await expectSound();
+      expectUntouched();
+      while (!isLink()) await jj.undo();
+      expect(fs.readlinkSync(at('d'))).toBe(target);
+      expect(checkedOut()).toBe(mine);
+      expect(await shapeOf(source)).toEqual(files);
+      expectUntouched();
+    });
+
+    it.each([
+      ['autoSnapshot is false', { autoSnapshot: false }, ''],
+      ['Git ignores the name of the link', {}, 'd\n'],
+    ])('the same when %s', async (_, options, ignored) => {
+      if (!canLink) return;
+      fs.writeFileSync(at('.gitignore'), `.jj/\n${ignored}`);
+      jj = await createJJ({ fs, dir, git, http, ...options });
+      await jj.graph.load();
+      await jj.workingCopy.load();
+      replace();
+      const { notRestored } = await jj.edit({ changeId: source });
+      expect(notRestored).toBeUndefined();
+      expect(await shapeOf(mine)).toEqual(['link']);
+      expect(fs.readFileSync(at('d/g'), 'utf8')).toBe('more');
+      await jj.describe({ message: 'source again' });
+      expect(await shapeOf(source)).toEqual(['d/f: 2', 'd/g: more']);
+      expectUntouched();
+      await jj.undo();
+      await jj.undo();
+      expect(fs.readlinkSync(at('d'))).toBe(target);
+      await jj.redo();
+      expect(fs.readFileSync(at('d/g'), 'utf8')).toBe('more');
+      expectUntouched();
+    });
+
+    it('undo() brings the files back, and redo() the link', async () => {
+      if (!canLink) return;
+      replace();
+      await jj.undo();
+      expect(fs.readFileSync(at('d/g'), 'utf8')).toBe('more');
+      await jj.redo();
+      expect(fs.readlinkSync(at('d'))).toBe(target);
+      expectUntouched();
+    });
+  }
+);
+
+test('a .gitignore that is a link names no ignored files', async () => {
+  if (!canLink) return;
+  fs.writeFileSync(path.join(base, 'patterns'), 'cfg\n');
+  try {
+    fs.mkdirSync(at('cfg'));
+    fs.writeFileSync(at('cfg/key'), '1');
+    await jj.describe({ message: 'directory' });
+    const directory = checkedOut();
+    await jj.new();
+    fs.rmSync(at('cfg'), { recursive: true });
+    fs.rmSync(at('.gitignore'), { force: true });
+    fs.symlinkSync('../patterns', at('.gitignore'));
+    await jj.describe({ message: 'none' });
+    fs.writeFileSync(at('cfg'), 'a file, not ignored');
+    const { notRestored } = await jj.edit({ changeId: directory });
+    expect(notRestored).toBeUndefined();
+    expect(fs.readFileSync(at('cfg/key'), 'utf8')).toBe('1');
+    await jj.undo();
+    expect(fs.readFileSync(at('cfg'), 'utf8')).toBe('a file, not ignored');
+    const { commitId } = await jj.describe({ message: 'with it' });
+    expect(await git.listFiles({ fs, dir, ref: commitId })).toContain('cfg');
+  } finally {
+    fs.rmSync(path.join(base, 'patterns'));
+  }
+});
+
+test('git.init() does not read a .gitignore that is a link', async () => {
+  if (!canLink) return;
+  const other = path.join(base, 'second');
+  fs.mkdirSync(other);
+  fs.symlinkSync('../repo/.gitignore', path.join(other, '.gitignore'));
+  const read = [];
+  const promises = {
+    ...fs.promises,
+    readFile: (name, ...rest) => {
+      read.push(String(name));
+      return fs.promises.readFile(name, ...rest);
+    },
+  };
+  const second = await createJJ({ fs: { ...fs, promises }, dir: other, git, http });
+  await second.git.init(user);
+  expect(read.filter((name) => name === path.join(other, '.gitignore'))).toEqual([]);
+});
+
 describe('a repository of 1.15.0, which followed the link', () => {
   const ids = [];
 
@@ -202,14 +339,14 @@ describe('a repository of 1.15.0, which followed the link', () => {
     if (!canLink) return;
     const [c1, c2] = ids;
     const { notRestored } = await jj.edit({ changeId: c1 });
-    expect(notRestored).toEqual(expect.arrayContaining(['d/f']));
-    expect(warn.mock.calls.join()).toMatch(/Left as they are.*d\/f.*without them; undo\(\)/);
-    expect(isLink()).toBe(true);
+    // The link is recorded in the change that was left, so the file can come back.
+    expect(notRestored).toBeUndefined();
+    expect(isLink()).toBe(false);
+    expect(fs.readFileSync(at('d/f'), 'utf8')).toBe('real');
     fs.writeFileSync(at('work.txt'), 'work');
     await jj.commit({ message: 'more' });
-    expect(await shapeOf(c1)).toEqual(['link']);
+    expect(await shapeOf(c1)).toEqual(['d/f: real']);
     expect(await shapeOf(c2)).toEqual(['d/f: outside']);
-    expect(isLink()).toBe(true);
     await expectSound();
 
     await jj.undo();

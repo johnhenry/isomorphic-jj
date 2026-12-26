@@ -282,9 +282,14 @@ export class CommitFiles {
       names.filter((name) => !tracked(name)),
       async (/** @type {string} */ name) => {
         const entry = entryOf(snapshot, name);
-        if (entry !== undefined) return this.contents.text(entry).catch(() => null);
+        // Git reads no `.gitignore` that is a link.
+        if (entry !== undefined) {
+          return linkTarget(entry) === null ? this.contents.text(entry).catch(() => null) : null;
+        }
         const outside = files.get(name);
-        return outside ? utf8Decode((await this.backend.getObject(outside.oid)).data) : null;
+        return outside && outside.mode !== '120000'
+          ? utf8Decode((await this.backend.getObject(outside.oid)).data)
+          : null;
       }
     );
 

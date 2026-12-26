@@ -31,12 +31,13 @@
   `.jj/repo/store/files/` when an operation is recorded, one copy per distinct
   content. In `change.fileSnapshot` and in conflict sides, such a file is a
   reference that starts with a NUL character; `read({ path, changeId })` returns
-  its content. From the first such file on, `graph.json` has `"version": 2`, and
-  1.15.0 and earlier throw `STORAGE_VERSION_MISMATCH` for the repository, because
-  they would write the reference into the file. There is no way back to those
-  versions then. Their `write()`, `moveFile()` and `remove()` still change the file
-  on disk.
-  A repository with only text files of up to 1 MB stays at version 1
+  its content. A symbolic link is a reference too. From the first such file or link
+  on, `graph.json` has `"version": 2`, and 1.15.0 and earlier throw
+  `STORAGE_VERSION_MISMATCH` for the repository, because they would write the
+  reference into the file. **One symbolic link is enough, and there is no way back
+  to those versions then.** Their `write()`, `moveFile()` and `remove()` still change
+  the file on disk. A repository without links, with only text files of up to 1 MB,
+  stays at version 1
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - `undo()`, `redo()` and `operations.restore()` throw `CANNOT_UNDO`, list the
   `files`, and change nothing when the content to put back is not there: an
@@ -66,9 +67,12 @@
   repository where that happened, the next snapshot of the working copy records the
   link instead. Earlier changes and commits keep the files: look for them with
   `git log --all -- <link>/`, and for links that lead out of the repository also in
-  what you have pushed. When you check out such an earlier change with `edit()`, the
-  files behind the link are not on disk: a warning names them, and the next command
-  records the change without them. Call `undo()` to keep the change as it was.
+  what you have pushed. When you check out such an earlier change with `edit()`, it
+  puts those files in a directory in the place of the link, and does not touch what
+  the link leads to; `undo()` brings the link back. A link that you put in the place
+  of a tracked directory is recorded in the change you leave, also with
+  `autoSnapshot: false`.
+- A `.gitignore` that is a symbolic link is not read. Git does not read one either.
 - `write()`, `writeStream()`, `moveFile()`, `remove()`, `restore()` and
   `file.chmod()` throw `INVALID_PATH` for a path behind a linked directory, and
   `write()`, `writeStream()` and `file.chmod()` also for a link that leads out of

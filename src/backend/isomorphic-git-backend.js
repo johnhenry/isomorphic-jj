@@ -1096,6 +1096,9 @@ export class IsomorphicGitBackend {
    */
   async _ensureGitignore() {
     const gitignorePath = `${this.dir}/.gitignore`;
+    // Not through a link. `.jj/.gitignore` keeps Git from seeing .jj as well.
+    const stats = await lstat(this.fs, gitignorePath).catch(() => null);
+    if (stats?.isSymbolicLink?.()) return;
     let content = '';
 
     try {
@@ -1109,9 +1112,6 @@ export class IsomorphicGitBackend {
     const hasJJ = lines.some((line) => line.trim() === '.jj' || line.trim() === '.jj/');
 
     if (!hasJJ) {
-      // Not through a link. `.jj/.gitignore` keeps Git from seeing .jj as well.
-      const stats = await lstat(this.fs, gitignorePath).catch(() => null);
-      if (stats?.isSymbolicLink?.()) return;
       // Add .jj to .gitignore
       const newContent = content + (content && !content.endsWith('\n') ? '\n' : '') + '.jj/\n';
       await this.fs.promises.writeFile(gitignorePath, newContent);
