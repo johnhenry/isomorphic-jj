@@ -219,6 +219,22 @@ test.each([
   expect(warnings()).toBe('');
 });
 
+test('new() keeps a file that nothing tracks, without automatic snapshots', async () => {
+  jj = await open({ autoSnapshot: false });
+  const { target, mine } = await start('config');
+  put('config', 'my own\n');
+  const { changeId } = await jj.new({ parents: [target] });
+  expect(fs.readFileSync(at('config'), 'utf8')).toBe('my own\n');
+  expect(warnings()).toContain('nothing tracks');
+  expect(warnings()).toContain('config');
+  expect((await jj.graph.getChange(changeId)).fileSnapshot.config).toBe('of target\n');
+  expect(await namesInGit(mine)).not.toContain('config');
+  for (const step of ['undo', 'redo', 'undo']) {
+    await jj[step]();
+    expect(fs.readFileSync(at('config'), 'utf8')).toBe('my own\n');
+  }
+});
+
 test('undo() brings back what the second of two redo() replaced', async () => {
   for (const message of ['one', 'two']) {
     await jj.write({ path: 'a', data: `${message}\n` });
