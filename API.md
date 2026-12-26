@@ -1836,7 +1836,7 @@ await jj.git.import();
 await jj.git.export();
 ```
 
-`git.export()` records the working copy first, as `describe()` does, so the branches get what `merge()`, `restore()` and `write()` did. It does not after a commit made with Git that the working copy is not on, or in a sparse checkout made with Git. `git.push()` sends the branches as they are: call `git.export()` before it.
+`git.export()` records the working copy first, as `describe()` does, so the branches get what `merge()`, `restore()` and `write()` did. **So a bookmark on the working-copy change also gets every new file in the directory that is not ignored, such as a scratch file or an `.env` that no `.gitignore` names, and the removal of files you deleted.** With `autoSnapshot: false`, files that nothing tracks are left out. It does not record anything, and prints a warning, after a commit made with Git that the working copy is not on, or in a sparse checkout made with Git. `git.push()` sends the branches as they are: call `git.export()` before it.
 
 **Commits made with Git**: after `git commit`, `git commit --amend`, `git merge`, `git rebase`, `git pull`, or a switch to a branch with commits of its own, `HEAD` is at a commit that the working copy is not on top of. The next commit would take that one off the branch, so `describe()`, `commit()`, `new()` and the other methods that make commits throw `GIT_HEAD_MOVED` and change nothing. `status()` and `diff()` work, but do not record files then. Go on from the commit like this:
 
@@ -1851,7 +1851,7 @@ await jj.new({ parents: [change.changeId] });
 
 What you changed since the last `describe()` is in the change that was checked out before, also when the Git commit has it too. A switch to an older branch, a new branch and `git reset` to an earlier commit need none of this.
 
-A Git commit is made from the files recorded in its change, with `.gitignore` applied to files that Git does not track yet. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`. They also print a warning for every change whose files have the markers of an unresolved conflict, because its commit has them too.
+A Git commit is made from the files recorded in its change, with `.gitignore` applied to files that Git does not track yet. A file that the change took away is not tracked in it, also when a parent has it, so an ignored one that you put there again stays out. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`. They also print a warning for every change whose files have the markers of an unresolved conflict, because its commit has them too.
 
 ---
 

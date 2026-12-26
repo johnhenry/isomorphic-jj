@@ -1066,9 +1066,9 @@ export async function createJJ(options) {
     if (files.length > 0) {
       console.warn(
         `Left as they are, their content is not in the change: ${listNames(files)}. The next ` +
-          'command records what is on disk under these names, if it can, even if it is ignored, ' +
-          'and git.export() puts that on the branch. To keep it out, call undo() now, move it ' +
-          'somewhere else and try again'
+          'command records what is on disk under these names, even if it is ignored, or the ' +
+          'change without them, and git.export() puts that on the branch. To keep it out, call ' +
+          'undo() now, move it somewhere else and try again'
       );
     }
   };
@@ -7806,7 +7806,15 @@ export async function createJJ(options) {
           () => false,
           () => true
         );
-        if (!isSparse && !(await findForeignHead())) await recordWorkingCopy();
+        if (isSparse || (await findForeignHead())) {
+          console.warn(
+            'git.export() did not record the working copy: ' +
+              (isSparse
+                ? 'git sparse-checkout left files out of it'
+                : 'a commit was made with Git that it is not on') +
+              '. The branches get what was recorded before'
+          );
+        } else await recordWorkingCopy();
 
         const allBookmarks = await bookmarks.list();
         const exportedRefs = [];

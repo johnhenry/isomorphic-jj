@@ -8,7 +8,7 @@
  *
  * A commit differs from the snapshot in these cases only:
  *   - a file that `.gitignore` names is left out, unless the change's previous
- *     commit or a parent's commit has it, as in Git;
+ *     commit has it, as in Git, or it is the one that a parent got since then;
  *   - files outside the sparse patterns, which a snapshot leaves out, are taken
  *     from the previous commit;
  *   - submodules, which a snapshot does not know, are taken from it too.
@@ -149,9 +149,20 @@ export class CommitFiles {
    * @returns {Promise<GitCommit[]>}
    */
   async parentCommits(change) {
+    const parents = (change.parents || []).map((/** @type {string} */ id) =>
+      this.graph.nodes.get(id)
+    );
+    return this.commitsWithIds(parents.map((/** @type {any} */ parent) => parent?.commitId));
+  }
+
+  /**
+   * @param {Array<string|undefined>} commitIds
+   * @returns {Promise<GitCommit[]>} Those that are there
+   */
+  async commitsWithIds(commitIds) {
     const commits = [];
-    for (const parentId of change.parents || []) {
-      const commit = await this.commitOf(this.graph.nodes.get(parentId));
+    for (const commitId of commitIds) {
+      const commit = await this.commitOf({ commitId });
       if (commit) commits.push(commit);
     }
     return commits;
@@ -208,6 +219,24 @@ export class CommitFiles {
       importedParents: parents,
       importedCommit: commitId,
     };
+  }
+
+  /**
+   * @param {string} entry
+   * @param {GitFile[]} files
+   * @returns {Promise<boolean>} Whether one of the files has the content of the entry
+   */
+  async isOneOf(entry, files) {
+    if (isUnreadable(entry)) return false;
+    const bytes = await this.contents.bytes(entry).catch(() => null);
+    for (const { oid, mode } of files) {
+      if (!bytes || mode === SUBMODULE) continue;
+      const { data } = await this.backend.getObject(oid);
+      for (const own of [bytes, withoutCarriageReturns(bytes)]) {
+        if (data.length === own.length && own.every((byte, i) => byte === data[i])) return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -276,10 +305,23 @@ export class CommitFiles {
       if (!isInTheWay) files.set(filePath, file);
     }
 
-    const tracked = (/** @type {string} */ name) =>
-      own?.files.has(name) || parents.some((commit) => commit.files.has(name));
+    // A file that the change took away is not tracked in it, also when a parent has it. One
+    // that a parent got since then, as after rebase() or merge(), is, when it is the parent's.
+    // An ignored file of the user's own with that name stays out.
+    const before = own ? await this.commitsWithIds(own.parents) : [];
+    const untracked = [];
+    const differing = [];
+    for (const name of names) {
+      if (own?.files.has(name)) continue;
+      const theirs = parents.flatMap((commit) => commit.files.get(name) || []);
+      if (theirs.length > 0 && !own) continue;
+      const isNew = theirs.length > 0 && !before.some((commit) => commit.files.has(name));
+      if (isNew && (await this.isOneOf(snapshot[name], theirs))) continue;
+      untracked.push(name);
+      if (isNew) differing.push(name);
+    }
     const ignored = await this.backend.ignoredFiles(
-      names.filter((name) => !tracked(name)),
+      untracked,
       async (/** @type {string} */ name) => {
         const entry = entryOf(snapshot, name);
         // Git reads no `.gitignore` that is a link.
@@ -293,28 +335,35 @@ export class CommitFiles {
       }
     );
 
+    const leftOut = differing.filter((name) => ignored.has(name));
+    if (leftOut.length > 0) {
+      console.warn(
+        `Not in the Git commit of change ${change.changeId.slice(0, 8)}, as it is ignored and not the file that a parent has: ${leftOut.join(', ')}`
+      );
+    }
+
     const autocrlf = await this.backend.convertsLineEndings?.();
     const executables = change.executables && new Set(change.executables);
     /** @type {string[]} */
     const uncertain = [];
     for (const [filePath, entry] of Object.entries(snapshot)) {
       if (ignored.has(filePath)) continue;
-      const before = own?.files.get(filePath) || parents[0]?.files.get(filePath);
+      const last = own?.files.get(filePath) || parents[0]?.files.get(filePath);
       const executable = executables
         ? executables.has(filePath)
-        : before
-          ? before.mode === EXECUTABLE
+        : last
+          ? last.mode === EXECUTABLE
           : this.workingCopy.wasExecutable(filePath);
       const mode = linkTarget(entry) !== null ? '120000' : executable ? EXECUTABLE : '100644';
 
       if (change.legacySnapshot && entry.includes('\ufffd')) {
         // What those versions made of a byte that is not UTF-8.
-        const text = before && utf8Decode((await this.backend.getObject(before.oid)).data);
+        const text = last && utf8Decode((await this.backend.getObject(last.oid)).data);
         const same = text && text.replace(/^\ufeff/, '') === entry.replace(/^\ufeff/, '');
         if (!same) uncertain.push(filePath);
         // Another version of the file is better than a damaged one.
-        if (before && text?.includes('\ufffd')) {
-          files.set(filePath, { oid: before.oid, mode });
+        if (last && text?.includes('\ufffd')) {
+          files.set(filePath, { oid: last.oid, mode });
           continue;
         }
       }
@@ -335,7 +384,7 @@ export class CommitFiles {
       }
       if (autocrlf && linkTarget(entry) === null) {
         // Like Git, leave a file alone that was committed with CRLF.
-        const data = before && (await this.backend.getObject(before.oid)).data;
+        const data = last && (await this.backend.getObject(last.oid)).data;
         if (!data || withoutCarriageReturns(data) === data) bytes = withoutCarriageReturns(bytes);
       }
       const oid = await this.backend.putObject('blob', bytes);

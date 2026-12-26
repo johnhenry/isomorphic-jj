@@ -208,6 +208,13 @@
 - A change keeps its Git commit when nothing in it is different. `edit()` of a change
   made from a commit of your own made that commit again
   ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
+- An ignored file could get into a commit: when a change took a file away and `.gitignore`
+  names it, and you put one with that name there again, for example a private `cfg`, the
+  next `describe()`, `status()`, `commit()` or `snapshot()` recorded it in the Git commit,
+  because the commit of the parent has a file with that name. All earlier versions do it.
+  It stays out now. From a change that has it already it goes away when you delete the file,
+  call `describe()`, and put the file there again. To see whether it happened to you, look at
+  `git log --all --stat -- <file>`; a secret that was pushed has to be changed.
 - `git.export()` records the working copy first. After `merge()`, `restore()` or
   `write()` without another command, the branch had a commit without their result
   ([#134](https://github.com/johnhenry/isomorphic-jj/issues/134)).
@@ -292,7 +299,8 @@
   place and it is ignored, in a nested repository, a pipe or a socket, over 2 GiB or not
   readable. With `autoSnapshot: false`, so does everything that nothing tracks. `edit()`
   and `new()` print a warning then. The next command records what is on disk under the names
-  in it, if it can, even if it is ignored; to keep it out, call `undo()` first. `merge()` and `restore()` throw
+  in it, even if it is ignored, or the change without them; to keep it out, call `undo()`
+  first. `merge()` and `restore()` throw
   `FILE_RESTORE_FAILED` and change nothing. An ignored file that nothing tracked was
   replaced, and recorded in the change that was left
   ([#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).
