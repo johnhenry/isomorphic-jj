@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 — 2026-12-26 — Undo keeps every file, Git commits match their changes, and links stay links
+
+Before you upgrade:
+
+- There is no way back to 1.x for a repository with a symbolic link, a binary file or a
+  file over 1 MB. Copy its `.jj` first if you may want one.
+- `init()` and `git.init()` throw `ALREADY_INITIALIZED` in an existing repository. If
+  your program calls one at every start, handle that error.
+- A change that you edit or reword gets a new Git commit, and so does every change above
+  it. When they were pushed, the next push needs force.
+- `isomorphic-git` has to be 1.45.3 or later.
+- `createJJ()` refuses a repository when Git tracks its `.jj`, or when `.jj` or something
+  in it is a symbolic link.
+- A symbolic link to a directory is recorded as a link. The files behind it, which 1.x
+  recorded and committed, are not part of the repository any more.
+- Ignored files are not part of a change any more. They stay on disk when you check out
+  another one, and `write()` of an ignored name needs `track: true` to get into a commit.
 
 ### Changed
 
@@ -51,7 +67,8 @@
   recorded; keep such files outside the repository directory
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - `merge()` reports a conflict when an untracked file has the name of a file that
-  the source adds with other content. It replaced the untracked file
+  the source adds with other content, and throws `FILE_RESTORE_FAILED` when it is ignored.
+  It replaced the file
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - Snapshot keys are validated: a path that is absolute, has a `..` part, or is in
   `.git` or `.jj` is not part of a snapshot. The same goes for names that Windows
