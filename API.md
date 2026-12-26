@@ -1313,6 +1313,10 @@ Move or rename a file.
 Under a name that `.gitignore` has, the file is not in the change any more, and a warning says
 so. With `track: true` it stays in the change.
 
+An ignored file that you move onto a name that the change tracks replaces that file, so its
+content gets into the change and its commit with the next command. A warning names both files
+before anything is moved. `undo()` before that command takes the move back.
+
 **Example**:
 ```javascript
 await jj.move({

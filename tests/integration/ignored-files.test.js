@@ -392,6 +392,41 @@ describe('write(), writeStream() and moveFile()', () => {
     expect(await inCommit('w.log')).toBe('w');
   });
 
+  test.each([
+    ['moveFile()', (args) => jj.moveFile(args)],
+    ['move()', (args) => jj.move(args)],
+    ['file.move()', (args) => jj.file.move(args)],
+  ])('%s of an ignored file onto a tracked one warns first', async (_, move) => {
+    put('ig/k', PRIVATE);
+    await jj.status();
+    const { length } = jj.oplog.operations;
+    let before;
+    warn.mockImplementation(() => {
+      before = [read('ig/k'), read('w'), jj.oplog.operations.length];
+    });
+    await move({ from: 'ig/k', to: 'w' });
+    expect(warnings()).toMatch('Ignored files moved to a name that the change tracks: ig/k to w.');
+    expect(before).toEqual([PRIVATE, 'w', length]);
+    expect(await inGit(PRIVATE)).toBe(false);
+    await jj.undo();
+    expect([read('ig/k'), read('w')]).toEqual([PRIVATE, 'w']);
+    await jj.describe({ message: 'one' });
+    expect(await inGit(PRIVATE)).toBe(false);
+
+    await move({ from: 'ig/k', to: 'w' });
+    await jj.describe({ message: 'one' });
+    expect(await inCommit('w')).toBe(PRIVATE);
+  });
+
+  test('moveFile() onto a tracked file does not warn for other files', async () => {
+    await jj.moveFile({ from: 'd/a', to: 'w' });
+    put('ig/k', PRIVATE);
+    await jj.moveFile({ from: 'ig/k', to: 'w', track: true });
+    put('ig/l', PRIVATE);
+    await jj.moveFile({ from: 'ig/l', to: 'ig/m' });
+    expect(warnings()).toBe('');
+  });
+
   test('a directory moves to and from an ignored name', async () => {
     await jj.moveFile({ from: 'd', to: 'ig' });
     expect(warnings()).toMatch('ig/a, ig/b');

@@ -4068,6 +4068,19 @@ export async function createJJ(options) {
       const out = await staysOut(targets, args.track);
       const wasTracked = new Set(await workingCopy.listFiles());
       const lost = targets.filter((name, i) => out.includes(name) && wasTracked.has(moved[i]));
+      const onTracked = moved.filter(
+        (name, i) => !wasTracked.has(name) && wasTracked.has(targets[i])
+      );
+      const ignored = await ignoredOnDisk(onTracked);
+      const intoChange = onTracked.filter((name) => ignored.has(name) || workingCopy.isOwn(name));
+      if (intoChange.length > 0 && !args.track) {
+        const pairs = intoChange.map((name) => `${name} to ${to + name.slice(from.length)}`);
+        console.warn(
+          `Ignored files moved to a name that the change tracks: ${listNames(pairs)}. The next ` +
+            'command that records the change puts their content in it, and in its commit. ' +
+            'undo() before that takes the move back'
+        );
+      }
       await workingCopy.expectFiles(targets.filter((name) => !out.includes(name)));
       await oplog.recordOperation({
         timestamp: new Date().toISOString(),

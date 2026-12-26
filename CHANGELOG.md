@@ -250,6 +250,8 @@ Before you upgrade:
   - `write()` and `writeStream()` of an ignored name that the change does not track write to
     disk only, and `moveFile()` to such a name takes the file out of the change, with a
     warning. `track: true` puts it in the change, as `jj file track --include-ignored` does.
+  - `moveFile()` of an ignored file onto a name that the change tracks puts its content in the
+    change and in its commit, as writing to that name does. A warning names both files.
   - When a change has a file under the name of your ignored one, yours stays, a warning names
     it, `status()` has it in `notRecorded`, and the change keeps its own version
     ([#135](https://github.com/johnhenry/isomorphic-jj/issues/135)).

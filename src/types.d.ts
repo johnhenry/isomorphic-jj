@@ -393,6 +393,10 @@ export interface ReadArgs {
  */
 export interface MoveFileArgs {
   from: string;
+  /**
+   * When the change tracks this name, and `from` is an ignored file that it does not track,
+   * the content gets into the change and its commit. A warning names both files.
+   */
   to: string;
   /**
    * Put the file in the change although `.gitignore` or another exclude file names it
