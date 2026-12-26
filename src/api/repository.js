@@ -1586,6 +1586,54 @@ export async function createJJ(options) {
   };
 
   /**
+   * @param {string} one
+   * @param {string} other
+   * @returns {string[]} The nearest changes that both are on
+   */
+  const commonParents = (one, other) => {
+    const line = [other, ...graph.getAncestors(other)];
+    const common = [one, ...graph.getAncestors(one)].filter((id) => line.includes(id));
+    const lower = new Set(common.flatMap((id) => graph.getParents(id)));
+    return common.filter((id) => !lower.has(id));
+  };
+
+  /**
+   * What a parent of a merge did is not gone when another parent did the same. So put what
+   * the other one did into the files of the parent, as they were and as they are now. Where
+   * the two do not go together, both stay as they are.
+   *
+   * @param {any[]} bases - The files that both parents are on
+   * @param {any} was
+   * @param {any} now
+   * @param {any} other
+   * @returns {any[]} `was` and `now`
+   */
+  const withOtherParent = (bases, was, now, other) => {
+    // Two branches from Git: what they have in common is not in the graph.
+    if (bases.length === 0) return [was, now];
+    const sides = [was, now].map((side) => ({
+      fileSnapshot: { ...side.fileSnapshot },
+      executables: bases.length === 1 ? replayExecutables(side, bases[0], other) : side.executables,
+    }));
+    for (const name of Object.keys({ ...was.fileSnapshot, ...now.fileSnapshot })) {
+      const [old, ...olds] = bases.map((base) => entryOf(base.fileSnapshot, name));
+      if (olds.some((entry) => entry !== old)) continue;
+      const theirs = entryOf(other.fileSnapshot, name);
+      const both = [was, now].map(({ fileSnapshot }) => {
+        const entry = entryOf(fileSnapshot, name);
+        if (entry === old || entry === theirs) return theirs;
+        return theirs === old ? entry : mergeCleanly(old, entry, theirs);
+      });
+      if (both.includes(null)) continue;
+      for (const [index, { fileSnapshot }] of sides.entries()) {
+        if (both[index] === undefined) delete fileSnapshot[name];
+        else fileSnapshot[name] = both[index];
+      }
+    }
+    return sides;
+  };
+
+  /**
    * After an operation gave changes other files or other parents: replay the changes
    * above them, parents first. Otherwise those look as if they took it back.
    *
@@ -1612,10 +1660,20 @@ export async function createJJ(options) {
       if (settled.includes(changeId)) continue;
       const change = await graph.getChange(changeId);
       let { fileSnapshot, executables } = await contentOf(change);
-      for (const parentId of (changeSnapshot[changeId] || change).parents || []) {
-        const was = await before(parentId);
+      const parents = (changeSnapshot[changeId] || change).parents || [];
+      for (const [index, parentId] of parents.entries()) {
+        let was = await before(parentId);
         const newParentId = insteadOf[parentId] || parentId;
-        const now = await contentOf(await graph.getChange(newParentId));
+        let now = await contentOf(await graph.getChange(newParentId));
+        for (const [place, id] of parents.entries()) {
+          if (id === parentId) continue;
+          // Those before this one have been replayed already.
+          const other = await (place < index
+            ? contentOf(await graph.getChange(insteadOf[id] || id))
+            : before(id));
+          const bases = await Promise.all(commonParents(parentId, id).map(before));
+          [was, now] = withOtherParent(bases, was, now, other);
+        }
         const own = { fileSnapshot, executables };
         const replayed = replayFiles(own, was, now);
         ({ fileSnapshot, executables } = replayed);

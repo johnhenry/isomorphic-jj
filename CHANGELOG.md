@@ -177,6 +177,9 @@ Before you upgrade:
   Those kept the files they had, so their commits looked as if they took the squashed
   or rebased work back
   ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- A merge keeps what both of its parents did when one of them does not do it any more,
+  after `edit()` or `squash()` of that one. A file that both had added went from the merge
+  and from the disk.
 - Data loss: `squash()`, `rebase()` and `moveChange()` of the working copy took back
   changes that no `describe()` or `commit()` had recorded yet: edited files got their
   old content, and files made with `write()` were deleted. They record the working copy
