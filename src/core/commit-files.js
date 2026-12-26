@@ -232,6 +232,7 @@ export class CommitFiles {
     for (const name of names) {
       const file = tracked?.get(name);
       if (!file || file.mode === SUBMODULE || own?.has(name)) continue;
+      if (change.broughtIn?.[name] === null) continue;
       const isAlone = entryOf(inPlace, name) === undefined;
       found[name] = isAlone ? null : { oid: file.oid, mode: file.mode };
     }

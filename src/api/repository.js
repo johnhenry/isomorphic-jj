@@ -6336,8 +6336,10 @@ export async function createJJ(options) {
         },
         divergent: false,
       };
-      for (const copy of [primary, ...others]) {
-        await commitFiles.bringIn(convergedChange, copy, Object.keys(mergedSnapshot), {});
+      const names = Object.keys(mergedSnapshot);
+      await commitFiles.bringIn(convergedChange, primary, names, {});
+      for (const other of others) {
+        await commitFiles.bringIn(convergedChange, other, names, primary.fileSnapshot || {});
       }
       await graph.updateChange(convergedChange);
       for (const other of others) {

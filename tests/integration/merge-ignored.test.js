@@ -96,6 +96,22 @@ test('git.export() and new() right after merge() have the file', async () => {
   expect(await inCommit('k', current())).toBe('of P');
 });
 
+test('two merges without a command between them', async () => {
+  await start();
+  await jj.edit({ change: P });
+  await jj.write({ path: 'k', data: '1\n2\n3\n4\n5\n' });
+  await jj.describe({ message: 'P' });
+  await jj.new();
+  await jj.write({ path: 'k', data: '1\n2\n3\n4\nfive\n' });
+  await jj.describe({ message: 'Q' });
+  const Q = current();
+  await jj.edit({ change: own });
+  await jj.merge({ source: P });
+  await jj.merge({ source: Q });
+  await jj.describe({ message: 'merged' });
+  expect(await inCommit('k')).toBe(fs.readFileSync(at('k'), 'utf8'));
+});
+
 test('squash() into the change that ignores it', async () => {
   await start();
   await jj.squash({ source: P, dest: own });

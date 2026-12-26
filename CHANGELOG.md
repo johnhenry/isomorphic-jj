@@ -162,9 +162,9 @@
 - A change keeps its Git commit when nothing in it is different. `edit()` of a change
   made from a commit of your own made that commit again
   ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
-- `merge()`, `squash()`, `restore()`, `converge()` and `backout()` keep a file that the other
-  change tracks when the `.gitignore` of the change it comes to names it, as `git merge` does. An ignored file
-  that nothing tracks still stays out
+- `merge()`, `squash()`, `restore()`, `converge()` and `backout()` keep a file that the
+  other change tracks when the `.gitignore` of the change it comes to names it, as
+  `git merge` does. An ignored file that nothing tracks still stays out
   ([#136](https://github.com/johnhenry/isomorphic-jj/issues/136)).
 - `git.export()` records the working copy first. After `merge()`, `restore()` or
   `write()` without another command, the branch had a commit without their result
