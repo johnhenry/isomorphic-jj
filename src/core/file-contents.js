@@ -494,17 +494,26 @@ export class FileContents {
   }
 
   /**
-   * Remove a directory that holds nothing but directories.
+   * Remove a directory that holds nothing but directories. With anything else in it, or a
+   * `.git` or `.jj` at any depth, nothing is removed: Git needs the empty ones in there.
    *
    * @param {string} fullPath
    */
   async removeEmptyDirectories(fullPath) {
     const { promises } = this.fs;
-    if (!(await this.lstat(fullPath))?.isDirectory()) return;
-    for (const name of await promises.readdir(fullPath)) {
-      await this.removeEmptyDirectories(`${fullPath}/${name}`);
-    }
-    await promises.rmdir?.(fullPath).catch(() => {});
+    /** @type {string[]} */
+    const found = [];
+    const isEmpty = async (/** @type {string} */ place) => {
+      if (!isWorkingCopyPath(String(place.split('/').at(-1)), false)) return false;
+      if (!(await this.lstat(place))?.isDirectory()) return false;
+      for (const name of await promises.readdir(place)) {
+        if (!(await isEmpty(`${place}/${name}`))) return false;
+      }
+      found.push(place); // after those in it
+      return true;
+    };
+    if (!(await isEmpty(fullPath))) return;
+    for (const place of found) await promises.rmdir?.(place).catch(() => {});
   }
 
   /**

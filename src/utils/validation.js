@@ -145,6 +145,13 @@ export function validatePath(path) {
     });
   }
 
+  if (normalizedPath !== '' && normalizedPath.split(/[/\\]/).every((part) => /^\.?$/.test(part))) {
+    throw new JJError('INVALID_PATH', `Not a file, but the repository itself: ${path}`, {
+      path: normalizedPath,
+      suggestion: 'Give the name of a file in the repository',
+    });
+  }
+
   if (!isWorkingCopyPath(normalizedPath)) {
     throw new JJError('INVALID_PATH', `Not a name for a file of the repository: ${path}`, {
       path: normalizedPath,
