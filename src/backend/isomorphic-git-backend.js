@@ -469,6 +469,17 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * @param {string} one
+   * @param {string} other
+   * @returns {Promise<string[]>} The newest commits that both are on. None also when the
+   *   history is not there to tell
+   */
+  async mergeBase(one, other) {
+    const { fs, dir } = this;
+    return git.findMergeBase({ fs, dir, oids: [one, other] }).catch(() => []);
+  }
+
+  /**
    * Point the current branch, or a detached HEAD, at a commit, and make the
    * index follow: entries of files that differ between the two commits are set
    * to the new one. Any other entry stays, whatever the user has staged there.

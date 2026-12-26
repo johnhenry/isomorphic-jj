@@ -1609,8 +1609,6 @@ export async function createJJ(options) {
    * @returns {any[]} `was` and `now`
    */
   const withOtherParent = (bases, was, now, other) => {
-    // Two branches from Git: what they have in common is not in the graph.
-    if (bases.length === 0) return [was, now];
     const sides = [was, now].map((side) => ({
       fileSnapshot: { ...side.fileSnapshot },
       executables: bases.length === 1 ? replayExecutables(side, bases[0], other) : side.executables,
@@ -1672,6 +1670,16 @@ export async function createJJ(options) {
             ? contentOf(await graph.getChange(insteadOf[id] || id))
             : before(id));
           const bases = await Promise.all(commonParents(parentId, id).map(before));
+          if (bases.length === 0) {
+            // Two branches from Git: only the newest commit of each is a change. Without
+            // any common commit, everything counts as their own work, and stays.
+            const [one, two] = [parentId, id].map(
+              (parent) => (changeSnapshot[parent] || baseGraph.nodes.get(parent))?.commitId
+            );
+            const commits = (await gitBackend?.mergeBase?.(one, two)) || [];
+            for (const commitId of commits) bases.push(await commitFiles.read(commitId));
+            if (bases.length === 0) bases.push({ fileSnapshot: {}, executables: [] });
+          }
           [was, now] = withOtherParent(bases, was, now, other);
         }
         const own = { fileSnapshot, executables };

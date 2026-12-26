@@ -70,6 +70,65 @@ const edits = {
   },
 };
 
+describe('two branches that Git made', () => {
+  const run = (...args) => execFileSync('git', args, { cwd: dir, env }).toString().trim();
+  const commit = (message, files) => {
+    for (const [name, data] of Object.entries(files)) {
+      if (data === null) fs.rmSync(path.join(dir, name));
+      else fs.writeFileSync(path.join(dir, name), data);
+    }
+    run('add', '-A');
+    run('commit', '-qm', message);
+  };
+  const start = async (unrelated) => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'same-'));
+    run('init', '-q', '-b', 'p');
+    run('config', 'user.name', 'G');
+    run('config', 'user.email', 'g@example.com');
+    run('config', 'core.autocrlf', 'false');
+    commit('R', { f: text(1, 5), gone: 'gone\n', low: 'low\n' });
+    if (unrelated) run('checkout', '-q', '--orphan', 'q');
+    else run('branch', 'q');
+    if (!unrelated) {
+      commit('p1', { p: 'p\n' });
+      commit('p2', { f: text('both', 5), same: 'same\n', gone: null });
+    }
+    if (!unrelated) run('checkout', '-q', 'q');
+    commit('q', { f: text('both', 'Q'), same: 'same\n', gone: null, q: 'q\n' });
+    run('checkout', '-q', 'p');
+    jj = await createJJ({ fs, dir, git, http });
+    await jj.git.init({ userName: 'T', userEmail: 't@example.com' });
+    await jj.git.import();
+    const bookmarks = await jj.bookmark.list();
+    for (const name of ['p', 'q']) id[name] = bookmarks.find((b) => b.name === name).changeId;
+    await change('M', { f: text('both', 'Q'), low: 'low\n', q: 'q\n', m: 'm\n' }, ['p', 'q']);
+  };
+
+  test('edit() of one that takes its work back, and takes out what both are on', async () => {
+    await start(false);
+    await jj.edit({ changeId: id.p });
+    await change('p', { f: text(1, 5), same: null, gone: 'gone\n', low: null });
+    await jj.edit({ changeId: id.M });
+    expect(await filesOf('M')).toEqual({ ...both, p: 'p\n' });
+    expect(onDisk()).toEqual({ ...both, p: 'p\n' });
+  });
+
+  test('without a common commit nothing goes that the other one has', async () => {
+    await start(true);
+    await jj.edit({ changeId: id.p });
+    await change('p', { low: null, gone: null, p: 'p\n' });
+    await jj.edit({ changeId: id.M });
+    expect(await filesOf('M')).toEqual({
+      f: text('both', 'Q'),
+      low: 'low\n',
+      q: 'q\n',
+      m: 'm\n',
+      p: 'p\n',
+    });
+  });
+});
+
 describe.each(Object.keys(edits))('%s', (name) => {
   test('of a change that takes its work back', async () => {
     await edits[name]({ f: text(1, 5), same: null, gone: 'gone\n' });
