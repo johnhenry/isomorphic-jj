@@ -204,6 +204,13 @@
 - A change keeps its Git commit when nothing in it is different. `edit()` of a change
   made from a commit of your own made that commit again
   ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
+- `git.export()` records the working copy first. After `merge()`, `restore()` or
+  `write()` without another command, the branch had a commit without their result
+  ([#134](https://github.com/johnhenry/isomorphic-jj/issues/134)).
+- `parallelize()` throws `INVALID_ARGUMENT` when the parent is one of the changes or on
+  top of one. Without `parent`, changes on top of each other go onto the parent of the
+  lowest one. In both cases a change became its own parent
+  ([#94](https://github.com/johnhenry/isomorphic-jj/issues/94)).
 - `git.export()` and `git.push()` also report a commit without the latest files of its
   change when the program was stopped before it made the new commit, or when
   `createJJ()` was called without `git`
@@ -280,8 +287,8 @@
 - What is on disk stays when a command would have to put a file or a directory in its
   place and it is ignored, in a nested repository, a pipe or a socket, over 2 GiB or not
   readable. With `autoSnapshot: false`, so does everything that nothing tracks. `edit()`
-  and `new()` print a warning then, and the next command records the change without the
-  files that the warning names; `undo()` goes back. `merge()` and `restore()` throw
+  and `new()` print a warning then. The next command records what is on disk under the names
+  in it, if it can, even if it is ignored; to keep it out, call `undo()` first. `merge()` and `restore()` throw
   `FILE_RESTORE_FAILED` and change nothing. An ignored file that nothing tracked was
   replaced, and recorded in the change that was left
   ([#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).

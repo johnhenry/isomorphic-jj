@@ -722,10 +722,12 @@ files of the change that are not on disk, when something there
 - cannot be read, is over 2 GiB, or is a pipe or a socket,
 - or is not tracked, with `autoSnapshot: false`.
 
-The next command records the change without the files in `notRestored`, or with what is on
-disk under their names. To keep them, call `undo()`, move away what is in the way, and try
-again. `new()`, `abandon()`, `undo()`, `redo()` and `operations.restore()` do the same;
-`merge()` and `restore()` throw `FILE_RESTORE_FAILED` instead and change nothing.
+The next command records what is on disk under the names in `notRestored` in the change
+instead, or the change without them. That is so for ignored files too: the change tracks the
+name, and `git.export()` puts what it records on the branch. To keep them out, call `undo()`
+before any other command, move them somewhere else, and try again. `new()`, `abandon()`,
+`undo()`, `redo()` and `operations.restore()` do the same; `merge()` and `restore()` throw
+`FILE_RESTORE_FAILED` instead and change nothing.
 
 **Example**:
 ```javascript
@@ -986,7 +988,8 @@ Make changes siblings (parallel branches).
 ```typescript
 {
   changes: string[];     // Changes to make siblings (minimum 2)
-  parent?: string;       // Common parent (default: parent of first change)
+  parent?: string;       // Common parent, below all of them (default: the common
+                         // ancestor; of changes on top of each other, the parent of the lowest)
 }
 ```
 
@@ -1832,6 +1835,8 @@ await jj.git.import();
 // Export JJ bookmarks to Git
 await jj.git.export();
 ```
+
+`git.export()` records the working copy first, as `describe()` does, so the branches get what `merge()`, `restore()` and `write()` did. It does not after a commit made with Git that the working copy is not on, or in a sparse checkout made with Git. `git.push()` sends the branches as they are: call `git.export()` before it.
 
 **Commits made with Git**: after `git commit`, `git commit --amend`, `git merge`, `git rebase`, `git pull`, or a switch to a branch with commits of its own, `HEAD` is at a commit that the working copy is not on top of. The next commit would take that one off the branch, so `describe()`, `commit()`, `new()` and the other methods that make commits throw `GIT_HEAD_MOVED` and change nothing. `status()` and `diff()` work, but do not record files then. Go on from the commit like this:
 
