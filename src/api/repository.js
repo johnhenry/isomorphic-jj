@@ -1029,7 +1029,9 @@ export async function createJJ(options) {
     if (files.length > 0) {
       console.warn(
         `Left as they are, their content is not in the change: ${listNames(files)}. The next ` +
-          'command records the change without them; undo() goes back'
+          'command records what is on disk under these names, if it can, even if it is ignored, ' +
+          'and git.export() puts that on the branch. To keep it out, call undo() now, move it ' +
+          'somewhere else and try again'
       );
     }
   };

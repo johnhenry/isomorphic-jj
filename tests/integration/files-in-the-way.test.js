@@ -241,6 +241,42 @@ test.each([true, false])('undo() twice and redo() twice keep it, autoSnapshot %s
   expect(look()).toMatchObject({ 'd/note': 'note\n' });
 });
 
+test.each([
+  ['cfg', 'cfg'],
+  ['conf', 'conf/key'],
+])('says that an ignored file in the place of %s gets recorded: %s', async (name, own) => {
+  await jj.write({ path: name, data: 'old\n' });
+  await jj.describe({ message: 'tracks it' });
+  const target = checkedOut();
+  await jj.new();
+  await jj.remove({ path: name });
+  await jj.write({ path: '.gitignore', data: `${own}\n` });
+  await jj.describe({ message: 'ignores it' });
+  put(own, 'private\n');
+  for (const run of [
+    () => jj.edit({ changeId: target }),
+    () => jj.new({ parents: [target] }),
+    () => jj.abandon(),
+  ]) {
+    warn.mockClear();
+    await run();
+    expect(look()[own]).toBe('private\n');
+    expect(warnings()).toMatch(
+      new RegExp(`: ${name}\\. The next command records what is on disk.*even if it is ignored`)
+    );
+    await jj.undo();
+  }
+  // The way to keep it out that the warning names.
+  await jj.edit({ changeId: target });
+  await jj.undo();
+  fs.renameSync(at(own), `${dir}-kept`);
+  if (own !== name) fs.rmdirSync(at(name));
+  await jj.edit({ changeId: target });
+  await jj.status();
+  fs.rmSync(`${dir}-kept`);
+  expect((await jj.graph.getChange(target)).fileSnapshot[name]).toBe('old\n');
+});
+
 /*
  * Random commands with files in the way. Whatever a command takes from the disk is in a
  * change, or undo() brings it back (after an undo(), redo()). Run more of them with WAY_SEED and WAY_RUNS.
