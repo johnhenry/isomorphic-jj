@@ -30,6 +30,11 @@
   later change edited the same lines there is a conflict, and the result has `conflicts`.
   The working copy is recorded first
   ([#94](https://github.com/johnhenry/isomorphic-jj/issues/94)).
+- `parallelize()` gives each change its own work only, as in `jj`. A change kept the files
+  of those that were below it. A change above them goes onto all of them and keeps its
+  files. Where two of them edited the same lines there is a conflict, and the result has
+  `conflicts`. The working copy is recorded first, and brought in line afterwards
+  ([#94](https://github.com/johnhenry/isomorphic-jj/issues/94)).
 
 ## 2.0.0 — 2026-12-26 — Undo keeps every file, Git commits match their changes, and links stay links
 

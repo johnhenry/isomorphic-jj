@@ -1570,6 +1570,8 @@ export interface JJ extends EventTarget {
       alreadyParallel?: boolean;
     }>;
     parent: ChangeID;
+    /** When two of them edited the same lines. */
+    conflicts?: Conflict[];
   }>;
 
   // Bisect operations

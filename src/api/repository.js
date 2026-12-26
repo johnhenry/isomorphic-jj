@@ -11722,26 +11722,97 @@ export async function createJJ(options) {
         );
       }
 
-      // Update all changes to have the same parent
-      const parallelizedChanges = [];
-      for (const change of changes) {
-        // Don't modify if already a direct child of the target parent
-        if (change.parents.length === 1 && change.parents[0] === parentId) {
-          parallelizedChanges.push({
-            changeId: change.changeId,
-            alreadyParallel: true,
-          });
-          continue;
+      /** @type {Record<string, any>} */
+      const changeSnapshot = {};
+      const filesBefore = await recordWorkingCopy(changeSnapshot);
+      const chosen = new Set(args.changes);
+      /**
+       * What a change on `id` goes onto now: the changes that were in one line there. One
+       * that is between them keeps its place, so it stands for those below it.
+       * @type {(id: string, seen?: Set<string>) => string[]}
+       */
+      const goesOnto = (id, seen = new Set()) => {
+        if (seen.has(id)) return [];
+        seen.add(id);
+        if (chosen.has(id)) {
+          return [
+            ...graph
+              .getParents(id)
+              .flatMap((/** @type {string} */ parent) => goesOnto(parent, seen)),
+            id,
+          ];
         }
+        return graph.getAncestors(id).some((/** @type {string} */ ancestor) => chosen.has(ancestor))
+          ? [id]
+          : [];
+      };
 
-        const oldParents = [...change.parents]; // Store old parents before modifying
-        change.parents = [parentId];
+      // All of them and the changes above, parents first, with what they were made on.
+      const all = new Set(chosen);
+      for (const id of chosen) {
+        for (const above of await jj._findDescendants(id, /** @type {any} */ (null)))
+          all.add(above);
+      }
+      const plan = [];
+      for (const id of await jj._topologicalSort([...all])) {
+        const { parents: was } = await graph.getChange(id);
+        const isOnOne = was.some((/** @type {string} */ parent) => chosen.has(parent));
+        const parents = chosen.has(id)
+          ? [parentId]
+          : isOnOne
+            ? [
+                ...new Set(
+                  was.flatMap((/** @type {string} */ parent) =>
+                    chosen.has(parent) ? goesOnto(parent) : [parent]
+                  )
+                ),
+              ]
+            : was;
+        plan.push({ id, was, parents, base: await mergeParents(was) });
+      }
+
+      await conflicts.load();
+      /** @type {any[]} */
+      const detectedConflicts = [];
+      const parallelizedChanges = new Map();
+      for (const { id, was, parents, base } of plan) {
+        const change = await graph.getChange(id);
+        const isSame = was.join() === parents.join();
+        if (chosen.has(id)) {
+          parallelizedChanges.set(
+            id,
+            isSame
+              ? { changeId: id, alreadyParallel: true }
+              : { changeId: id, oldParents: [...was], newParent: parentId }
+          );
+        }
+        const now = await mergeParents(parents);
+        if (!chosen.has(id)) {
+          // Changes that do not go together one by one did so in the line they were in.
+          for (const name of Object.keys(now.fileSnapshot)) {
+            const isIn = now.conflicts.some((conflict) => isAt(name, conflict.path));
+            if (!isIn && !isMarked(now.fileSnapshot[name])) continue;
+            const before = entryOf(base.fileSnapshot, name);
+            if (before === undefined) delete now.fileSnapshot[name];
+            else now.fileSnapshot[name] = before;
+          }
+        }
+        if (isSame && isSameContent(base, now)) continue;
+        const own = await contentOf(change);
+        const merged = await mergeFiles(
+          { id: was[0], files: base.fileSnapshot },
+          { id, files: own.fileSnapshot, executables: own.executables },
+          { id: parents[0], files: now.fileSnapshot, executables: now.executables }
+        );
+        changeSnapshot[id] ??= structuredClone(change);
+        change.parents = parents;
+        change.fileSnapshot = merged.files;
+        change.executables = merged.conflicts.reduce(
+          keptExecutables,
+          replayExecutables(own, base, now)
+        );
         await graph.updateChange(change);
-        parallelizedChanges.push({
-          changeId: change.changeId,
-          oldParents,
-          newParent: parentId,
-        });
+        detectedConflicts.push(...merged.conflicts);
       }
 
       // Record operation
@@ -11750,17 +11821,22 @@ export async function createJJ(options) {
         user: await getUserOplogInfo(),
         description: `parallelize ${args.changes.length} change(s)`,
         parents: [],
+        changeSnapshot,
         view: {
+          fileSnapshot: filesBefore,
           bookmarks: {},
           remoteBookmarks: {},
-          heads: args.changes,
+          heads: await computeCurrentHeads(),
           workingCopy: workingCopy.getCurrentChangeId(),
         },
       });
 
+      await checkOutAgain(changeSnapshot);
+
       return {
-        parallelized: parallelizedChanges,
+        parallelized: args.changes.map((/** @type {string} */ id) => parallelizedChanges.get(id)),
         parent: parentId,
+        ...(detectedConflicts.length > 0 && { conflicts: await withChanges(detectedConflicts) }),
       };
     },
   });
