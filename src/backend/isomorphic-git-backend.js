@@ -61,8 +61,8 @@ export class IsomorphicGitBackend {
     this.fs = fs;
     this.http = http;
     this.dir = dir;
-    /** Parents of commits, by commit ID. @type {Map<string, string[]>} */
-    this.parents = new Map();
+    /** By commit ID. @type {Map<string, { parents: string[], time: number }>} */
+    this.history = new Map();
   }
 
   /**
@@ -472,18 +472,19 @@ export class IsomorphicGitBackend {
 
   /**
    * @param {string} commitId
-   * @returns {Promise<string[]>} None for a commit that a shallow clone does not have
+   * @returns {Promise<{ parents: string[], time: number }|null>} null for a commit that a
+   *   shallow clone does not have
    */
-  async commitParents(commitId) {
+  async readHistory(commitId) {
     const { fs, dir } = this;
-    let parents = this.parents.get(commitId);
-    if (!parents) {
+    let found = this.history.get(commitId);
+    if (!found) {
       const read = await git.readCommit({ fs, dir, oid: commitId }).catch(() => null);
-      if (!read) return [];
-      parents = read.commit.parent;
-      this.parents.set(commitId, parents);
+      if (!read) return null;
+      found = { parents: read.commit.parent, time: read.commit.committer.timestamp };
+      this.history.set(commitId, found);
     }
-    return parents;
+    return found;
   }
 
   /**

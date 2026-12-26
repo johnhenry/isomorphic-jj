@@ -1609,15 +1609,70 @@ export async function createJJ(options) {
     }
     const before = async (/** @type {string} */ id) =>
       contentOf(changeSnapshot[id] || (await graph.getChange(id)));
+    const goesOnto = (/** @type {string} */ id) => insteadOf[id] || [id];
 
     for (const changeId of await jj._topologicalSort([...above])) {
       if (settled.includes(changeId)) continue;
       const change = await graph.getChange(changeId);
       let { fileSnapshot, executables } = await contentOf(change);
-      for (const parentId of (changeSnapshot[changeId] || change).parents || []) {
-        const was = await before(parentId);
-        const onto = insteadOf[parentId] || [parentId];
+      const parents = (changeSnapshot[changeId] || change).parents || [];
+      const ownConflicts = parents.length > 1 ? await conflictsIn(changeId) : [];
+      /** @type {Array<{ parentId: string, onto: string[], was: any, now: any }>} */
+      const steps = [];
+      if (parents.length > 1) {
+        // What the parents are together, before and after: what one of them does not do any
+        // more stays when another one does it too.
+        const onto = [...new Set(parents.flatMap(goesOnto))];
+        const was = await mergeParents(parents, { id: changeId, past: changeSnapshot });
         const now = await mergeParents(onto, { id: changeId });
+        const content = { fileSnapshot, executables };
+        const names = [...was.conflicts, ...now.conflicts].map((conflict) => conflict.path);
+        // new() of 1.x and 2.0.0 left out what the other parents did. A merge that does not
+        // have it gets what a parent takes over from another one now.
+        const first = await before(parents[0]);
+        const hasOthers = (/** @type {string} */ name) => {
+          const [alone, together, mine] = [first, was, content].map((side) =>
+            entryOf(side.fileSnapshot, name)
+          );
+          if (alone === together || mine === together) return true;
+          if (alone === undefined || together === undefined || mine === undefined) return false;
+          return (
+            [alone, together, mine].every((entry) => isInlineText(entry) && !isMarked(entry)) &&
+            mergeLines(alone, mine, together) === mine
+          );
+        };
+        for (const name of Object.keys({ ...first.fileSnapshot, ...was.fileSnapshot }))
+          if (!hasOthers(name)) names.push(name);
+        // Where they do not go together, each parent brings its own difference.
+        const at = (/** @type {any} */ { fileSnapshot: files }, /** @type {string} */ name) =>
+          JSON.stringify(Object.entries(filesAt(files, name)).sort());
+        const differs = names.filter((name) => at(content, name) !== at(was, name));
+        const only = (/** @type {any} */ from, /** @type {boolean} */ inConflict) => {
+          const isOne = (/** @type {string} */ file) =>
+            differs.some((name) => isAt(file, name)) === inConflict;
+          return {
+            ...from,
+            fileSnapshot: Object.fromEntries(
+              Object.entries(from.fileSnapshot).filter(([file]) => isOne(file))
+            ),
+            executables: from.executables.filter(isOne),
+          };
+        };
+        steps.push({ parentId: parents[0], onto, was: only(was, false), now: only(now, false) });
+        for (const parentId of differs.length > 0 ? parents : []) {
+          steps.push({
+            parentId,
+            onto: goesOnto(parentId),
+            was: only(await before(parentId), true),
+            now: only(await mergeParents(goesOnto(parentId), { id: changeId }), true),
+          });
+        }
+      } else if (parents.length === 1) {
+        const onto = goesOnto(parents[0]);
+        const now = await mergeParents(onto, { id: changeId });
+        steps.push({ parentId: parents[0], onto, was: await before(parents[0]), now });
+      }
+      for (const { parentId, onto, was, now } of steps) {
         const own = { fileSnapshot, executables };
         const replayed = replayFiles(own, was, now);
         ({ fileSnapshot, executables } = replayed);
@@ -1625,7 +1680,7 @@ export async function createJJ(options) {
           const entry = entryOf(now.fileSnapshot, name);
           return entry !== entryOf(was.fileSnapshot, name) && entry === entryOf(fileSnapshot, name);
         };
-        found.push(...(await storeConflicts(now.conflicts.filter(gets))));
+        found.push(...(await storeConflicts((now.conflicts || []).filter(gets))));
         found.push(
           ...(await addReplayConflicts(
             replayed.both,
@@ -1640,6 +1695,7 @@ export async function createJJ(options) {
       change.fileSnapshot = fileSnapshot;
       change.executables = executables;
       await graph.updateChange(change);
+      await dropConflicts(ownConflicts.filter((conflict) => !conflict.files));
     }
     return found;
   };
@@ -1746,45 +1802,61 @@ export async function createJJ(options) {
   };
 
   /**
-   * For each of these changes, everything below it with the parents of each. Only the newest
-   * commit of an imported branch is a change; the ones below that are here by commit ID, and
-   * only when the changes are on different ones.
+   * For each of these changes, what is below it with the parents of each, down to where all
+   * of them have the same. Only the newest commit of an imported branch is a change; the ones
+   * below that are here by commit ID.
    *
    * @param {string[]} ids - Of changes or commits
+   * @param {Record<string, any>} [past] - Changes as they were, to take instead
    * @returns {Promise<Array<Map<string, string[]>>>} Nearest first
    */
-  const linesOf = async (ids) => {
+  const linesOf = async (ids, past = {}) => {
     const changeOf = new Map();
     for (const [id, change] of baseGraph.nodes) {
       if (id === change.changeId) changeOf.set(change.commitId, id);
     }
-    const walk = async (/** @type {string} */ from, /** @type {boolean} */ intoGit) => {
-      /** @type {Map<string, string[]>} */
-      const line = new Map([[from, []]]);
-      /** @type {string[]} */
-      const roots = [];
-      for (const id of line.keys()) {
-        const change = baseGraph.nodes.get(id);
-        let parents = change?.parents || [];
-        if (parents.length === 0) {
-          const commits = change ? change.importedParents : null;
-          if (!change || commits?.length > 0) roots.push(id);
-          if (intoGit) {
-            parents = (commits || (await gitBackend.commitParents?.(id)) || []).map(
-              (/** @type {string} */ commitId) => changeOf.get(commitId) || commitId
-            );
-          }
-        }
-        line.set(id, parents);
-        for (const parent of parents) if (!line.has(parent)) line.set(parent, []);
+    /** @type {Map<string, { on: Set<number>, parents: string[], time: number }>} */
+    const seen = new Map();
+    const waiting = new Set();
+    const reach = async (/** @type {string} */ id, /** @type {Iterable<number>} */ lines) => {
+      let node = seen.get(id);
+      if (!node) {
+        const change = past[id] || baseGraph.nodes.get(id);
+        const commit = change ? null : await gitBackend?.readHistory?.(id);
+        const commits = change ? change.importedParents : commit?.parents;
+        const parents =
+          change?.parents?.length > 0
+            ? change.parents
+            : (commits || []).map(
+                (/** @type {string} */ commitId) => changeOf.get(commitId) || commitId
+              );
+        // Changes first: nothing has to be read for them. Then the newest commit, as Git does.
+        node = { on: new Set(), parents, time: commit ? commit.time : Infinity };
+        seen.set(id, node);
       }
-      return { line, roots: roots.sort().join() };
+      const before = node.on.size;
+      for (const line of lines) node.on.add(line);
+      if (node.on.size > before) waiting.add(id);
     };
-    const lines = await Promise.all(ids.map((id) => walk(id, false)));
-    if (new Set(lines.map(({ roots }) => roots)).size < 2) return lines.map(({ line }) => line);
-    const deep = [];
-    for (const id of ids) deep.push((await walk(id, true)).line);
-    return deep;
+    for (const [index, id] of ids.entries()) await reach(id, [index]);
+    const all = new Set(ids).size === 1 ? 0 : ids.length;
+    const timeOf = (/** @type {string} */ id) => /** @type {any} */ (seen.get(id)).time;
+    // What is below something that all of them have, all of them have too.
+    while ([...waiting].some((id) => /** @type {any} */ (seen.get(id)).on.size < all)) {
+      let next;
+      for (const id of waiting) {
+        if (!next || timeOf(id) > timeOf(next)) next = id;
+      }
+      waiting.delete(next);
+      const { parents, on } = /** @type {any} */ (seen.get(next));
+      for (const id of parents) await reach(id, on);
+    }
+    return ids.map(
+      (_, index) =>
+        new Map(
+          [...seen].filter(([, { on }]) => on.has(index)).map(([id, node]) => [id, node.parents])
+        )
+    );
   };
 
   /**
@@ -1792,15 +1864,15 @@ export async function createJJ(options) {
    * merged one after the other, as in jj.
    *
    * @param {string[]} parents - Changes, or commits below imported ones
-   * @param {{ id?: string, complete?: boolean }} [options] - `id`: the change that gets the
+   * @param {{ id?: string, complete?: boolean, past?: Record<string, any> }} [options] - `id`: the change that gets the
    *   files, for its conflicts. `complete`: also what sparse patterns left out of the
-   *   parents, and their submodules
+   *   parents, and their submodules. `past`: changes as they were, to take instead
    * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[], submodules: Record<string, any>, conflicts: any[] }>}
    *   The conflicts are not stored
    */
-  const mergeParents = async (parents, { id = parents[0], complete = false } = {}) => {
+  const mergeParents = async (parents, { id = parents[0], complete = false, past } = {}) => {
     const read = async (/** @type {string} */ from) => {
-      const change = await graph.getChange(from).catch(() => null);
+      const change = past?.[from] || (await graph.getChange(from).catch(() => null));
       if (!change) {
         const isThere = gitBackend?.readCommitFiles && (await commitFiles.isThere(from));
         if (isThere) return { ...(await commitFiles.read(from)), commitId: from };
@@ -1826,7 +1898,7 @@ export async function createJJ(options) {
     const submodules = { ...(await submodulesOf(first)) };
     /** @type {any[]} */
     const found = [];
-    const lines = parents.length > 1 ? await linesOf(parents) : [];
+    const lines = parents.length > 1 ? await linesOf(parents, past) : [];
     const below = new Set(lines[0]?.keys());
     for (const [index, parentId] of parents.entries()) {
       if (index === 0) continue;
@@ -1840,7 +1912,7 @@ export async function createJJ(options) {
       const left = { fileSnapshot, executables };
       const right = await read(parentId);
       const base =
-        bases.length === 1 ? await read(bases[0]) : await mergeParents(bases, { complete });
+        bases.length === 1 ? await read(bases[0]) : await mergeParents(bases, { complete, past });
       const merged = await mergeFiles(
         { id: bases[0], files: base.fileSnapshot },
         { id, files: fileSnapshot, executables },

@@ -24,7 +24,7 @@
   branch that is checked out follows the working copy and its bookmark does not, so
   `git.export()` took the newer commits off it. The result names such branches in `left`,
   and there is a warning when the branch has commits that are not on top of the bookmark.
-  A bookmark that you moved is exported as before, and `git.export({ force: ['main'] })`
+  A bookmark that you moved is exported as before, and `git.export({ force: 'main' })`
   exports one that you did not. In a repository of an earlier version this starts after
   the first `git.import()` or `git.export()`
   ([#104](https://github.com/johnhenry/isomorphic-jj/issues/104)).
@@ -38,6 +38,10 @@
   and `abandon()` takes the conflicts of the change off the list
   ([#117](https://github.com/johnhenry/isomorphic-jj/issues/117),
   [#130](https://github.com/johnhenry/isomorphic-jj/issues/130)).
+- When a parent of a merge changes, by `edit()`, `squash()`, `abandon()` or another command,
+  the merge gets the difference between what its parents are together before and after, as
+  in `jj`. A conflict between the parents goes when they agree again, and comes when they do
+  not any more.
 - `revert()` and `backout()` take back what one change did and keep the work of later
   ones. The new change had the files from before the reverted one, so everything after it
   was gone in its commit too, and all files when that one was an imported commit. Where a

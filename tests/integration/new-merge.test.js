@@ -203,9 +203,11 @@ describe('what a change did, when it has two parents,', () => {
     await jj.edit({ changeId: b });
     await change('B', { a: 'other\n' });
     const above = await change('T', { t: 't\n' }, [m]);
-    const { conflicts } = await jj.squash({ source: m, dest: a });
+    expect(await list()).toMatchObject([
+      { path: 'a', changes: expect.arrayContaining([m, above]) },
+    ]);
+    await jj.squash({ source: m, dest: a });
     expect(Object.keys(await filesOf(above)).sort()).toEqual(['a', 'b', 'c', 'm', 'r', 't']);
-    expect(conflicts.map((conflict) => conflict.path)).toEqual(['a']);
     expect(await list()).toMatchObject([{ path: 'a', changes: [above] }]);
   });
 
@@ -330,6 +332,33 @@ describe('three branches that Git made, of which one brings back what an earlier
       expect(await filesOf()).toEqual({ a: 'a\n', b: 'b\n', d: 'd\n' });
     }
   });
+});
+
+test('long history below two branches from Git is not read', async () => {
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  fs.rmSync(dir, { recursive: true, force: true });
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-'));
+  let input = '';
+  const commit = (ref, mark, from, name) => {
+    input += `commit ${ref}\nmark :${mark}\ncommitter G <g@example.com> ${1.7e9 + mark} +0000\n`;
+    input += `data 1\nx\n${from ? `from :${from}\n` : ''}M 100644 inline ${name}\ndata 1\nx\n`;
+  };
+  for (let i = 1; i <= 200; i++) commit('refs/heads/main', i, i - 1, `f${i % 3}`);
+  for (let i = 201; i <= 230; i++) commit('refs/heads/main', i, i - 1, 'long');
+  commit('refs/heads/b', 231, 200, 'b');
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir, env });
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: dir, env, input });
+  execFileSync('git', ['reset', '-q', '--hard'], { cwd: dir, env });
+  jj = await createJJ({ fs, dir, git, http });
+  await jj.git.init({ userName: 'T', userEmail: 't@example.com' });
+  await jj.git.import();
+  const bookmarks = await jj.bookmark.list();
+  const parents = ['main', 'b'].map((n) => bookmarks.find(({ name }) => name === n).changeId);
+  const read = jest.spyOn(jj.backend, 'readHistory');
+  await jj.new({ parents });
+  expect(Object.keys(await filesOf()).sort()).toEqual(['b', 'f0', 'f1', 'f2', 'long']);
+  expect(read.mock.calls.length).toBeGreaterThan(0);
+  expect(read.mock.calls.length).toBeLessThan(40);
 });
 
 describe('what is in the commits only', () => {
