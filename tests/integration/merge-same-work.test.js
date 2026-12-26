@@ -70,6 +70,54 @@ const edits = {
   },
 };
 
+describe('a merge that does not have the work of its second parent', () => {
+  test('gets it when the first parent does the same', async () => {
+    await change('N', {}, ['S', 'Q']);
+    // As new() leaves it: with the files of the first parent.
+    expect(await filesOf('N')).toEqual({ f: text(1, 5), gone: 'gone\n', s: 's\n' });
+    await jj.edit({ changeId: id.S });
+    await change('S', { f: text('both', 'Q'), q: 'q\n', gone: null });
+    await jj.edit({ changeId: id.N });
+    const all = { f: text('both', 'Q'), q: 'q\n', s: 's\n' };
+    expect(await filesOf('N')).toEqual(all);
+    expect(onDisk()).toEqual(all);
+  });
+
+  test('gets a file that replaces a directory', async () => {
+    await change('B', { c: '2\n' }, ['R']);
+    await change('A', { 'c/in': 'in\n' }, ['R']);
+    await change('N', {}, ['A', 'B']);
+    await jj.edit({ changeId: id.A });
+    fs.rmSync(path.join(dir, 'c'), { recursive: true });
+    await change('A', { c: '2\n' });
+    await jj.edit({ changeId: id.N });
+    expect(await filesOf('N')).toEqual({ f: text(1, 5), gone: 'gone\n', c: '2\n' });
+    expect(onDisk()).toEqual({ f: text(1, 5), gone: 'gone\n', c: '2\n' });
+  });
+});
+
+test('a directory in the place of a file that both parents had', async () => {
+  await jj.edit({ changeId: id.P });
+  await change('P', { same: null, 'same/in': 'in\n' });
+  await jj.edit({ changeId: id.M });
+  const { same: _, ...rest } = both;
+  expect(await filesOf('M')).toEqual({ ...rest, p: 'p\n', 'same/in': 'in\n' });
+  expect(fs.readFileSync(path.join(dir, 'same/in'), 'utf8')).toBe('in\n');
+});
+
+test.each([
+  ['another line', 'both\n2\nM\n4\nQ\n'],
+  ['the line of the other parent', 'both\n2\n3\n4\nM\n'],
+])('the merge changed %s of the file', async (_, data) => {
+  await jj.edit({ changeId: id.M });
+  await change('M', { f: data });
+  await jj.edit({ changeId: id.P });
+  await change('P', { f: text(1, 5) });
+  await jj.edit({ changeId: id.M });
+  expect((await filesOf('M')).f).toBe(data);
+  expect(onDisk().f).toBe(data);
+});
+
 describe('two branches that Git made', () => {
   const run = (...args) => execFileSync('git', args, { cwd: dir, env }).toString().trim();
   const commit = (message, files) => {

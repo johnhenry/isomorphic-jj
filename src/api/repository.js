@@ -1599,30 +1599,55 @@ export async function createJJ(options) {
 
   /**
    * What a parent of a merge did is not gone when another parent did the same. So put what
-   * the other one did into the files of the parent, as they were and as they are now. Where
-   * the two do not go together, both stay as they are.
+   * the other one did into the files of the parent, as they were and as they are now. Both
+   * stay as they are where the two do not go together, and where the merge does not have
+   * the work of the other parent: new() starts a merge with the files of the first one.
    *
    * @param {any[]} bases - The files that both parents are on
    * @param {any} was
    * @param {any} now
    * @param {any} other
+   * @param {any} merge
    * @returns {any[]} `was` and `now`
    */
-  const withOtherParent = (bases, was, now, other) => {
+  const withOtherParent = (bases, was, now, other, merge) => {
+    const hasMode = (/** @type {string} */ name) =>
+      other.executables.includes(name) === merge.executables.includes(name);
     const sides = [was, now].map((side) => ({
       fileSnapshot: { ...side.fileSnapshot },
-      executables: bases.length === 1 ? replayExecutables(side, bases[0], other) : side.executables,
+      executables: side.executables,
     }));
+    if (bases.length === 1)
+      for (const side of sides) {
+        const together = replayExecutables(side, bases[0], other);
+        side.executables = [...new Set([...side.executables, ...together])].filter((name) =>
+          (hasMode(name) ? together : side.executables).includes(name)
+        );
+      }
     for (const name of Object.keys({ ...was.fileSnapshot, ...now.fileSnapshot })) {
       const [old, ...olds] = bases.map((base) => entryOf(base.fileSnapshot, name));
       if (olds.some((entry) => entry !== old)) continue;
       const theirs = entryOf(other.fileSnapshot, name);
+      const mine = entryOf(merge.fileSnapshot, name);
+      if (theirs !== old && theirs !== mine) {
+        // It can have more than the work of the other parent. Its own lines win.
+        if (old === undefined || theirs === undefined || mine === undefined) continue;
+        if (![old, theirs, mine].every((entry) => isInlineText(entry) && !isMarked(entry)))
+          continue;
+        if (mergeLines(old, mine, theirs) !== mine) continue;
+      }
       const both = [was, now].map(({ fileSnapshot }) => {
         const entry = entryOf(fileSnapshot, name);
         if (entry === old || entry === theirs) return theirs;
         return theirs === old ? entry : mergeCleanly(old, entry, theirs);
       });
       if (both.includes(null)) continue;
+      // The parent has a directory here now, or a file in the place of the directory.
+      if (both[1] !== undefined && entryOf(now.fileSnapshot, name) === undefined) {
+        const inTheWay = (/** @type {string} */ file) =>
+          file.startsWith(`${name}/`) || name.startsWith(`${file}/`);
+        if (Object.keys(now.fileSnapshot).some(inTheWay)) continue;
+      }
       for (const [index, { fileSnapshot }] of sides.entries()) {
         if (both[index] === undefined) delete fileSnapshot[name];
         else fileSnapshot[name] = both[index];
@@ -1680,7 +1705,7 @@ export async function createJJ(options) {
             for (const commitId of commits) bases.push(await commitFiles.read(commitId));
             if (bases.length === 0) bases.push({ fileSnapshot: {}, executables: [] });
           }
-          [was, now] = withOtherParent(bases, was, now, other);
+          [was, now] = withOtherParent(bases, was, now, other, { fileSnapshot, executables });
         }
         const own = { fileSnapshot, executables };
         const replayed = replayFiles(own, was, now);
