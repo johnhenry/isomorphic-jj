@@ -123,7 +123,10 @@ test('a commit that Git put on another branch stays on it', async () => {
   expect(on('b')).toEqual(['by-git', 'new', 'one']);
   expect(warnings.join()).toMatch(/\bb\..*git\.import.*force/s);
 
-  const { exported, left } = await jj.git.export({ force: ['b'] });
+  for (const force of ['my-b-too', '', ['my-b-too']]) {
+    expect((await jj.git.export({ force })).left).toMatchObject([{ ref: 'refs/heads/b' }]);
+  }
+  const { exported, left } = await jj.git.export({ force: 'b' });
   expect(exported).toContain('refs/heads/b');
   expect(left).toBeUndefined();
   expect(on('b')).toEqual(['new', 'one']);

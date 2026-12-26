@@ -8586,10 +8586,11 @@ export async function createJJ(options) {
        * Export JJ bookmarks to Git refs. As in jj, a branch that has other commits by now
        * stays where it is when its bookmark was not moved.
        *
-       * @param {{ force?: string[] }} [args] - `force`: bookmarks whose branches go there anyway
+       * @param {{ force?: string | string[] }} [args] - `force`: bookmarks whose branches go there anyway
        * @returns {Promise<Object>} Export result
        */
       async export({ force = [] } = {}) {
+        const forced = [force].flat();
         if (!gitBackend) {
           throw new JJError('BACKEND_NOT_AVAILABLE', 'Git backend not configured', {
             suggestion: 'Provide git instance: createJJ({ fs, dir, git, http })',
@@ -8633,7 +8634,7 @@ export async function createJJ(options) {
 
           const refName = `refs/heads/${name}`;
           const last = synced[name];
-          if (last?.changeId === changeId && !force.includes(name)) {
+          if (last?.changeId === changeId && !forced.includes(name)) {
             // The branch that is checked out follows the working copy, the bookmark does not.
             const commitId = await gitBackend.readRef?.(refName);
             const isOwn =

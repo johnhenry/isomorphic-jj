@@ -756,7 +756,7 @@ export interface RemotePushArgs {
 export interface GitExportArgs {
   bookmark?: string;
   /** Bookmarks whose branches go there, also when that takes other commits off them. */
-  force?: string[];
+  force?: string | string[];
 }
 
 /**
