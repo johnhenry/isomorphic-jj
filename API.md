@@ -1863,6 +1863,8 @@ await jj.git.export();
 
 `git.export()` records the working copy first, as `describe()` does, so the branches get what `merge()`, `restore()` and `write()` did. **So a bookmark on the working-copy change also gets every new file in the directory that is not ignored, such as a scratch file or an `.env` that no `.gitignore` names, and the removal of files you deleted.** With `autoSnapshot: false`, files that nothing tracks are left out. It does not record anything, and prints a warning, after a commit made with Git that the working copy is not on, or in a sparse checkout made with Git. `git.push()` sends the branches as they are: call `git.export()` before it.
 
+The branch that is checked out follows the working copy. A bookmark stays where it is until you move it. When the two have come apart and the bookmark was not moved since the last import or export, `git.export()` leaves the branch alone, prints a warning and returns `left: [{ ref, commitId, bookmarkCommitId }]`. `bookmark.move()` or `git.import()` brings the bookmark to the branch.
+
 **Commits made with Git**: after `git commit`, `git commit --amend`, `git merge`, `git rebase`, `git pull`, or a switch to a branch with commits of its own, `HEAD` is at a commit that the working copy is not on top of. The next commit would take that one off the branch, so `describe()`, `commit()`, `new()` and the other methods that make commits throw `GIT_HEAD_MOVED` and change nothing. `status()` and `diff()` work, but do not record files then. Go on from the commit like this:
 
 ```javascript

@@ -1413,7 +1413,12 @@ export interface JJ extends EventTarget {
     push(args?: RemotePushArgs): Promise<{ mismatched?: CommitMismatch[]; [key: string]: any }>;
     /** Also needed to go on after `GIT_HEAD_MOVED`: a commit was made with Git. */
     import(): Promise<{ imported: string[] }>;
-    export(args?: GitExportArgs): Promise<{ exported: string[]; mismatched?: CommitMismatch[] }>;
+    export(args?: GitExportArgs): Promise<{
+      exported: string[];
+      /** Branches with other commits than their bookmark, which was not moved: not changed */
+      left?: Array<{ ref: string; commitId: string; bookmarkCommitId: string }>;
+      mismatched?: CommitMismatch[];
+    }>;
     clone(args: GitCloneArgs): Promise<{ url: string; directory: string; ref: string }>;
     root(): Promise<{ root: string; gitDir: string }>;
     remote: {

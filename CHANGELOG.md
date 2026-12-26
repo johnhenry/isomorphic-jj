@@ -10,6 +10,12 @@
   of the changes above it, and `new({ insertBefore })` made one too and took all files out
   of the working copy. The commits below it become changes when they are needed
   ([#125](https://github.com/johnhenry/isomorphic-jj/issues/125)).
+- `git.export()` leaves a branch where it is when the branch got other commits and its
+  bookmark was not moved since the last `git.import()` or `git.export()`, as `jj` does. The
+  branch that is checked out follows the working copy and its bookmark does not, so
+  `git.export()` took the newer commits off it. The result names such branches in `left`,
+  and there is a warning. A bookmark that you moved is exported as before
+  ([#104](https://github.com/johnhenry/isomorphic-jj/issues/104)).
 
 ## 2.0.0 — 2026-12-26 — Undo keeps every file, Git commits match their changes, and links stay links
 

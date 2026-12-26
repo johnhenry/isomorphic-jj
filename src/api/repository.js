@@ -49,6 +49,8 @@ const LEFT_OUT_PATH = 'repo/store/left-out.json';
 const TAGS_PATH = 'store/tags.json';
 /** The commit that this library put HEAD on last. */
 const GIT_HEAD_PATH = 'repo/git_head.json';
+/** Per bookmark, the change and commit it had when the Git branch was last at the same place. */
+const GIT_REFS_PATH = 'repo/git_refs.json';
 // Not a file under .jj/: the remotes in Git's own configuration.
 const REMOTES_KEY = 'git/remotes';
 // Option of new() for abandon(): what else its operation does.
@@ -8237,6 +8239,7 @@ export async function createJJ(options) {
         // Get all Git refs
         const refs = await gitBackend.listRefs('refs/heads');
         const importedBookmarks = [];
+        const synced = (await storage.read(GIT_REFS_PATH)) || {};
         // A detached HEAD can be at a commit that no branch has.
         const head = gitBackend.readCommitFiles && (await gitBackend.readRef('HEAD'));
         if (
@@ -8282,9 +8285,11 @@ export async function createJJ(options) {
             await bookmarks.set(bookmarkName, change.changeId);
           }
           importedBookmarks.push(bookmarkName);
+          synced[bookmarkName] = { changeId: change.changeId, commitId: ref.oid };
         }
 
         await bookmarks.save();
+        await storage.write(GIT_REFS_PATH, synced);
         // Note: graph.save() not needed - addChange() saves automatically
 
         // The commit that GIT_HEAD_MOVED names has to be in log(), also when abandon() or
@@ -8318,7 +8323,8 @@ export async function createJJ(options) {
       },
 
       /**
-       * Export JJ bookmarks to Git refs
+       * Export JJ bookmarks to Git refs. As in jj, a branch that has other commits by now
+       * stays where it is when its bookmark was not moved.
        *
        * @returns {Promise<Object>} Export result
        */
@@ -8353,16 +8359,39 @@ export async function createJJ(options) {
         for (const { changeId } of allBookmarks) await ensureCommit(changeId);
         const report = await reportMismatched(allBookmarks.map((b) => b.changeId));
 
+        const synced = (await storage.read(GIT_REFS_PATH)) || {};
+        const left = [];
         for (const bookmark of allBookmarks) {
-          const change = await graph.getChange(bookmark.changeId);
+          const { name, changeId } = bookmark;
+          const change = await graph.getChange(changeId);
           if (!change || !change.commitId) {
             continue;
           }
 
+          const refName = `refs/heads/${name}`;
+          const last = synced[name];
+          if (last?.changeId === changeId) {
+            // The branch that is checked out follows the working copy, the bookmark does not.
+            const commitId = await gitBackend.readRef?.(refName);
+            if (commitId && commitId !== last.commitId && commitId !== change.commitId) {
+              left.push({ ref: refName, commitId, bookmarkCommitId: change.commitId });
+              continue;
+            }
+          }
+
           // Update Git ref
-          const refName = `refs/heads/${bookmark.name}`;
           await gitBackend.updateRef(refName, change.commitId);
+          synced[name] = { changeId, commitId: change.commitId };
           exportedRefs.push(refName);
+        }
+        await storage.write(GIT_REFS_PATH, synced);
+        if (left.length > 0) {
+          console.warn(
+            'git.export() left branches alone that have other commits than their bookmark, ' +
+              `which was not moved: ${left.map(({ ref }) => ref.slice('refs/heads/'.length)).join(', ')}. ` +
+              'To take the bookmark there, call git.import(). To take the branch somewhere ' +
+              'else, call bookmark.move() first'
+          );
         }
 
         // Record operation
@@ -8380,7 +8409,7 @@ export async function createJJ(options) {
           },
         });
 
-        return { exported: exportedRefs, ...report };
+        return { exported: exportedRefs, ...(left.length > 0 && { left }), ...report };
       },
 
       /**
