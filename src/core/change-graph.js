@@ -53,6 +53,8 @@ export class ChangeGraph {
     this.commitIndex = new Map(); // commitId → changeId
     /** Whether snapshots may refer to stored files, see FileContents. */
     this.hasReferences = () => false;
+    /** Whether changes may still have ignored files, as 1.15.0 and earlier recorded them. */
+    this.isUpgraded = false;
   }
 
   /**
@@ -114,6 +116,7 @@ export class ChangeGraph {
 
     this.nodes.clear();
     this.commitIndex.clear();
+    this.isUpgraded = data.snapshotFormat !== SNAPSHOT_FORMAT || data.hasIgnored === true;
 
     for (const [changeId, change] of Object.entries(upgradeGraphData(data).changes)) {
       this.nodes.set(changeId, change);
@@ -134,6 +137,7 @@ export class ChangeGraph {
     await this.storage.write('repo/store/graph.json', {
       version: this.versionFor(await this.storage.read('repo/store/graph.json')),
       snapshotFormat: SNAPSHOT_FORMAT,
+      ...(this.isUpgraded && { hasIgnored: true }),
       changes,
     });
   }

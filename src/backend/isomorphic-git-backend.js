@@ -16,6 +16,16 @@ import { randomHex } from '../utils/id-generation.js';
 import { assertOwnMetadata } from '../utils/metadata-fs.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
+const DOTS_MARK = '\u0001';
+
+/**
+ * isIgnored() throws for a name such as `...`, which is an ordinary one. With a mark at its
+ * end, in the rules too, it gets an answer.
+ *
+ * @param {string} text - A path, or the text of a file with rules
+ */
+const markDots = (text) => text.replace(/(^|[/!])(\.{3,})(?=\/|[ \t\r]*$)/gm, `$1$2${DOTS_MARK}`);
+
 /**
  * Backend adapter for isomorphic-git
  *
@@ -44,6 +54,10 @@ export class IsomorphicGitBackend {
       });
     }
 
+    /** Of globalExcludes(), to warn once. @type {Set<string>} */
+    this.unreadable = new Set();
+    /** Of ignoredFiles(). @type {Map<string, { by: string, is: boolean }>} */
+    this.ignoredBy = new Map();
     this.fs = fs;
     this.http = http;
     this.dir = dir;
@@ -539,8 +553,83 @@ export class IsomorphicGitBackend {
   }
 
   /**
-   * Which of these files Git ignores, by the `.gitignore` files given and
-   * `.git/info/exclude`.
+   * The rules for all repositories of the user: `core.excludesFile`, or `git/ignore` in his
+   * configuration directory. Only where there are an environment and its files, so not in a
+   * browser. `includeIf` is not followed.
+   *
+   * @returns {Promise<string>}
+   */
+  async globalExcludes() {
+    const env = typeof process === 'undefined' ? undefined : process.env;
+    const home = env?.HOME || env?.USERPROFILE;
+    if (!env) return '';
+    const configHome = env.XDG_CONFIG_HOME || (home && `${home}/.config`);
+    /** @param {string} file @returns {Promise<string|null>} */
+    const read = async (file) => {
+      try {
+        return await this.fs.promises.readFile(file, 'utf8');
+      } catch (error) {
+        if (!['ENOENT', 'ENOTDIR'].includes(error.code) && !this.unreadable.has(file)) {
+          this.unreadable.add(file);
+          console.warn(
+            `Cannot read ${file} (${error.code || error.message}), so files that only it ignores are not ignored`
+          );
+        }
+        return null;
+      }
+    };
+    const expand = (/** @type {string} */ file, /** @type {string} */ from) => {
+      if (file.startsWith('~/')) return `${home}${file.slice(1)}`;
+      return /^([\\/]|[A-Za-z]:)/.test(file) ? file : `${from}/${file}`;
+    };
+    /** @param {string|undefined} file @param {number} [depth] @returns {Promise<string|null>} */
+    const settingIn = async (file, depth = 0) => {
+      const text = file && depth < 10 ? await read(file) : null;
+      if (text === null || !file) return null;
+      const readFile = async () => text;
+      const missing = async () => {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      };
+      const others = { writeFile: missing, mkdir: missing, rmdir: missing, unlink: missing };
+      const more = { readdir: missing, readlink: missing, symlink: missing, stat: missing };
+      const view = { promises: { ...others, ...more, lstat: missing, readFile } };
+      const from = file.replace(/[\\/][^\\/]*$/, '');
+      const all = async (/** @type {string} */ path) =>
+        (await git.getConfigAll({ fs: view, gitdir: '/', path }).catch(() => [])) || [];
+      const own = (await all('core.excludesFile')).pop();
+      if (own !== undefined) return own === '' ? '' : expand(String(own), this.dir);
+      for (const included of (await all('include.path')).reverse()) {
+        const found = await settingIn(expand(String(included), from), depth + 1);
+        if (found !== null) return found;
+      }
+      return null;
+    };
+    const programs = env.ProgramFiles || env.PROGRAMFILES;
+    const system =
+      env.GIT_CONFIG_SYSTEM !== undefined
+        ? [env.GIT_CONFIG_SYSTEM]
+        : [
+            '/etc/gitconfig',
+            '/usr/local/etc/gitconfig',
+            '/opt/homebrew/etc/gitconfig',
+            programs && `${programs}/Git/etc/gitconfig`,
+          ];
+    const user =
+      env.GIT_CONFIG_GLOBAL !== undefined
+        ? [env.GIT_CONFIG_GLOBAL]
+        : [home && `${home}/.gitconfig`, configHome && `${configHome}/git/config`];
+    const hasSystem = !/^(1|true|yes|on)$/i.test(env.GIT_CONFIG_NOSYSTEM || '');
+    // The first that has the setting wins.
+    for (const file of [`${this.dir}/.git/config`, ...user, ...(hasSystem ? system : [])]) {
+      const found = await settingIn(file || undefined);
+      if (found !== null) return found === '' ? '' : ((await read(found)) ?? '');
+    }
+    return configHome ? ((await read(`${configHome}/git/ignore`)) ?? '') : '';
+  }
+
+  /**
+   * Which of these files Git ignores, by the `.gitignore` files given, `.git/info/exclude`
+   * and the rules for all repositories of the user.
    *
    * @param {Iterable<string>} files - Paths relative to the repository
    * @param {(path: string) => Promise<string|null>} readIgnoreFile - Text of a
@@ -551,14 +640,22 @@ export class IsomorphicGitBackend {
     const missing = async () => {
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     };
+    const gitdir = `${this.dir}/.git`;
     /** @type {Map<string, Promise<string|null>>} */
     const texts = new Map();
-    const readFile = async (/** @type {string} */ fullPath) => {
+    // Before those of the repository, as a later rule wins.
+    const excludes = (async () => {
+      const own = await this.fs.promises.readFile(`${gitdir}/info/exclude`, 'utf8').catch(() => '');
+      return markDots(`${await this.globalExcludes()}\n${own}`);
+    })();
+    texts.set(`${gitdir}/info/exclude`, excludes);
+    const readFile = async (/** @type {string} */ marked) => {
+      const fullPath = marked.split(DOTS_MARK).join('');
       if (!texts.has(fullPath)) {
         texts.set(
           fullPath,
           fullPath.endsWith('/.gitignore')
-            ? readIgnoreFile(fullPath.slice(1))
+            ? readIgnoreFile(fullPath.slice(1)).then((text) => text && markDots(text))
             : this.fs.promises.readFile(fullPath, 'utf8').catch(() => null)
         );
       }
@@ -576,10 +673,49 @@ export class IsomorphicGitBackend {
         ...{ readFile, stat, lstat: stat },
       },
     };
-    const gitdir = `${this.dir}/.git`;
+    const directoryOf = (/** @type {string} */ file) =>
+      file.slice(0, Math.max(file.lastIndexOf('/'), 0));
+    // Every command asks again for all ignored files on disk, which can be many.
+    /** @type {Map<string, Promise<string>>} */
+    const rules = new Map();
+    const rulesIn = async (/** @type {string} */ directory) => {
+      const above = directory ? await rulesFor(directoryOf(directory)) : await excludes;
+      const text = await readFile(`/${directory && `${directory}/`}.gitignore`).catch(() => '');
+      return text ? `${above}\0${directory}\0${text}` : above;
+    };
+    const rulesFor = (/** @type {string} */ directory) => {
+      if (!rules.has(directory)) rules.set(directory, rulesIn(directory));
+      return /** @type {Promise<string>} */ (rules.get(directory));
+    };
+    const isIgnored = async (/** @type {string} */ filepath) => {
+      const by = await rulesFor(directoryOf(filepath));
+      const known = this.ignoredBy.get(filepath);
+      if (known?.by === by) return known.is;
+      const is = await git.isIgnored({ fs: view, dir: '/', gitdir, filepath: markDots(filepath) });
+      if (this.ignoredBy.size >= 100000) this.ignoredBy.clear();
+      this.ignoredBy.set(filepath, { by, is });
+      return is;
+    };
+    // Everything in an ignored directory is ignored.
+    /** @type {Map<string, Promise<boolean>>} */
+    const directories = new Map([['', Promise.resolve(false)]]);
+    /** @type {(directory: string) => Promise<boolean>} */
+    const isDirectoryIgnored = (directory) => {
+      const known = directories.get(directory);
+      if (known) return known;
+      const found = isDirectoryIgnored(directoryOf(directory)).then(
+        (/** @type {boolean} */ above) => above || isIgnored(directory)
+      );
+      directories.set(directory, found);
+      return found;
+    };
     const ignored = new Set();
     for (const filepath of files) {
-      if (await git.isIgnored({ fs: view, dir: '/', gitdir, filepath })) ignored.add(filepath);
+      // Not a path in the repository. No rule is about it, and nothing writes it.
+      if (filepath.split('/').some((part) => ['', '.', '..'].includes(part))) continue;
+      if ((await isDirectoryIgnored(directoryOf(filepath))) || (await isIgnored(filepath))) {
+        ignored.add(filepath);
+      }
     }
     return ignored;
   }

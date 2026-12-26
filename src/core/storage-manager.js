@@ -21,6 +21,8 @@ export class Storage {
     this.repoDir = `${dir}/.jj/repo`; // Core repo data
     this.workingCopyDir = `${dir}/.jj/working_copy`; // Default workspace working copy
     this.cache = new Map();
+    /** Of the files in `cache`, see versionOf(). @type {Map<string, string|null>} */
+    this.versions = new Map();
 
     // Serializes write()/appendLine() critical sections per path so that
     // concurrent same-process callers (e.g. a user command racing
@@ -116,8 +118,9 @@ export class Storage {
   async read(path) {
     const fullPath = `${this.jjDir}/${path}`;
 
-    // Check cache
-    if (this.cache.has(path)) {
+    const version = await this.versionOf(path);
+    // Another process, or another instance, may have written it.
+    if (this.cache.has(path) && [null, version].includes(this.versions.get(path) ?? null)) {
       return this.cache.get(path);
     }
 
@@ -125,6 +128,7 @@ export class Storage {
       const content = await this.fs.promises.readFile(fullPath, 'utf8');
       const data = JSON.parse(content);
       this.cache.set(path, data);
+      this.versions.set(path, version);
       return data;
     } catch (error) {
       if (error.code === 'ENOENT') {
@@ -135,6 +139,19 @@ export class Storage {
         path: fullPath,
         originalError: error,
       });
+    }
+  }
+
+  /**
+   * @param {string} path - Relative path from .jj directory
+   * @returns {Promise<string|null>} Different after every write, null when that is not known
+   */
+  async versionOf(path) {
+    try {
+      const { ino, size, mtimeMs } = await this.fs.promises.stat(`${this.jjDir}/${path}`);
+      return mtimeMs === undefined ? null : `${ino} ${size} ${mtimeMs}`;
+    } catch {
+      return null;
     }
   }
 
@@ -184,6 +201,7 @@ export class Storage {
       // Update cache
       if (typeof data !== 'string') {
         this.cache.set(path, data);
+        this.versions.set(path, await this.versionOf(path));
       }
     } catch (error) {
       // Clean up temp file

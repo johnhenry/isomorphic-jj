@@ -146,7 +146,7 @@ describe('files that no change has', () => {
     const left = current();
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     await run();
-    expect(warn.mock.calls.join()).toMatch(/Left as they are.*\.env, new/);
+    expect(warn.mock.calls.join()).toMatch(/and stay: \.env, new\. /);
     warn.mockRestore();
     expect([read('.env'), read('new'), read('side')]).toEqual(['SECRET\n', 'new\n', 's\n']);
     expect(await filesOf(left)).not.toHaveProperty(['.env']);

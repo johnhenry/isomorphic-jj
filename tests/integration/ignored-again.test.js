@@ -120,11 +120,12 @@ describe('a new parent that tracks an ignored file', () => {
     fs.writeFileSync(at('k'), 'private');
     await jj.status();
     await jj.rebase({ changeId: B, newParent: P });
-    expect(warn.mock.calls.join()).toMatch(/Not in the Git commit of change .*: .*k/);
+    expect(warn.mock.calls.join()).toMatch(/nothing tracks .* stay: .*k/);
     await jj.git.export();
     await jj.describe({ message: 'later' });
     await jj.git.export();
-    expect((await inBranch('k')) || '').not.toMatch('private');
+    expect(await inBranch('k')).toBe('of P');
+    expect(fs.readFileSync(at('k'), 'utf8')).toBe('private');
     expect((await inBranch('cfg')) || '').not.toMatch('private');
   });
 });
@@ -153,13 +154,12 @@ describe('with an ignored file in its place', () => {
     return found;
   };
 
-  test('new() with a second parent that has the file warns, and leaves it out', async () => {
+  test('new() with a second parent that has the file leaves it out', async () => {
     fs.writeFileSync(at('cfg'), PRIVATE);
     await jj.status();
     await jj.new({ parents: [B, A] });
     await jj.describe({ message: 'M' });
     expect(await having()).toEqual([]);
-    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/ignored and not the file.*cfg/));
   });
 
   test('absorb() leaves it out, with a warning', async () => {
@@ -183,13 +183,23 @@ test('restore() of the file brings it back into the commit, also after an edit',
   expect(await inBranch('cfg')).toBe('edited');
 });
 
-test('write() of the file brings it back into the commit, with undo and redo', async () => {
+test('write() of the file leaves it out, unless told to track it', async () => {
   await jj.write({ path: 'cfg', data: 'mine' });
-  expect(await inCommit('cfg')).toBe('mine');
-  while (fs.existsSync(at('cfg'))) await jj.undo();
+  await jj.write({ path: 'cfg', data: 'mine too' });
+  await jj.git.export();
+  expect(await inCommit('cfg')).toBe(null);
+  await jj.write({ path: 'cfg', data: 'ours', track: true });
+  await jj.describe({ message: 'next' });
+  expect(await inCommit('cfg')).toBe('ours');
+  await jj.write({ path: 'cfg', data: 'edited' });
+  await jj.describe({ message: 'next' });
+  expect(await inCommit('cfg')).toBe('edited');
+  while (fs.readFileSync(at('cfg'), 'utf8') !== 'mine too') await jj.undo();
+  await jj.describe({ message: 'next' });
   expect(await inCommit('cfg')).toBe(null);
   await jj.redo();
-  expect(await inCommit('cfg')).toBe('mine');
+  await jj.describe({ message: 'next' });
+  expect(await inCommit('cfg')).toBe('ours');
 });
 
 test.each([
@@ -204,7 +214,12 @@ test.each([
   fs.writeFileSync(at('k'), 'mine');
   await jj.describe({ message: 'later' });
   expect(await inCommit('k')).toBe(null);
-  while (!fs.existsSync(at('k')) || fs.readFileSync(at('k'), 'utf8') !== 'of P') await jj.undo();
+  warn.mockClear();
+  await jj.undo();
+  await jj.undo();
+  expect(fs.readFileSync(at('k'), 'utf8')).toBe('mine');
+  expect(warn.mock.calls.join()).toMatch(/nothing tracks .* stay: k\./);
+  await jj.describe({ message: 'again' });
   expect(await inCommit('k')).toBe('of P');
 });
 

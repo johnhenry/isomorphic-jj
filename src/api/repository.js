@@ -44,6 +44,8 @@ const GRAPH_PATH = 'repo/store/graph.json';
 const BOOKMARKS_PATH = 'repo/store/bookmarks.json';
 const WORKSPACES_PATH = 'repo/store/workspaces.json';
 const WORKING_COPY_PATH = 'working_copy/default/state.json';
+/** Files that 1.15.0 recorded in changes, although they are ignored. Nothing else reads it. */
+const LEFT_OUT_PATH = 'repo/store/left-out.json';
 const TAGS_PATH = 'store/tags.json';
 /** The commit that this library put HEAD on last. */
 const GIT_HEAD_PATH = 'repo/git_head.json';
@@ -217,6 +219,9 @@ export async function createJJ(options) {
    */
   const untrackedIn = new WeakMap();
 
+  /** WorkingCopy.own at a snapshot from disk. @type {WeakMap<object, Record<string, any>>} */
+  const ownAt = new WeakMap();
+
   /**
    * What decided whether files were recorded in a snapshot decides whether they may go.
    * @type {WeakMap<Record<string, string>, ReturnType<typeof wayFinder>>}
@@ -282,6 +287,143 @@ export async function createJJ(options) {
     return added.length > 0;
   };
 
+  /**
+   * 1.15.0 and earlier recorded ignored files in a change too, and left them out of its commit
+   * only. They do not belong to it.
+   *
+   * @param {any} change - They are taken out of it
+   * @returns {Promise<{ files: Record<string, string>, unclear: string[] }>} `unclear` are
+   *   those that may have been tracked: the commit is gone, or a parent has the file
+   */
+  const takeOutIgnored = async (change) => {
+    const names = Object.keys(change.fileSnapshot || {});
+    const ignored = [...(await ignoredIn(names, change.fileSnapshot))];
+    if (ignored.length === 0) return { files: {}, unclear: [] };
+    const commit = await commitFiles.commitOf(change);
+    const parents = await commitFiles.parentCommits(change);
+    const out = ignored.filter((name) => !commit?.files.has(name));
+    if (out.length === 0) return { files: {}, unclear: [] };
+    const pick = (/** @type {(name: string) => boolean} */ isIt) =>
+      Object.fromEntries(Object.entries(change.fileSnapshot).filter(([name]) => isIt(name)));
+    const files = pick((name) => out.includes(name));
+    change.fileSnapshot = pick((name) => !out.includes(name));
+    if (change.executables) {
+      change.executables = change.executables.filter(
+        (/** @type {string} */ name) => !out.includes(name)
+      );
+    }
+    const isUnclear = (/** @type {string} */ name) =>
+      !commit || parents.some((parent) => parent.files.has(name));
+    return { files, unclear: out.filter(isUnclear) };
+  };
+
+  /** Of graph.json when upgradeOnce() has looked at it. @type {string|undefined} */
+  let upgradedVersion;
+  /**
+   * When a repository of 1.15.0 or earlier is opened. An ignored file is on disk for the
+   * change that is checked out. For the others its content is in the repository only, so it is
+   * kept, and put back when the change is checked out.
+   */
+  const upgradeOnce = async () => {
+    if (!baseGraph.isUpgraded) return;
+    // Its commits say which files are tracked. A later instance reads them then.
+    if (!gitBackend && (await fs.promises.stat(`${dir}/.git`).catch(() => null))) return;
+    baseGraph.isUpgraded = false;
+    const version = (await storage.versionOf(GRAPH_PATH)) ?? '';
+    if (version === upgradedVersion) return;
+    upgradedVersion = version;
+    const state = await storage.read(WORKING_COPY_PATH.replace('default', workingCopy.workspaceId));
+    /** @type {Record<string, Record<string, string>>} */
+    const changes = {};
+    const unclear = new Set();
+    let isChanged = false;
+    for (const change of baseGraph.nodes.values()) {
+      const found = await takeOutIgnored(change);
+      if (Object.keys(found.files).length === 0) continue;
+      found.unclear.forEach((name) => unclear.add(name));
+      if (change.changeId !== state?.changeId) changes[change.changeId] = found.files;
+      isChanged = true;
+    }
+    if (!isChanged) return;
+    if (unclear.size > 0) {
+      console.warn(
+        `Ignored files that an older version recorded, and that may have been tracked: ${listNames([...unclear])}. ` +
+          'They are not in the changes any more, and stay on disk. To put one in, call ' +
+          'write({ path, data, track: true })'
+      );
+    }
+    // First, as nothing else has the content once the graph is saved.
+    const kept = (await storage.read(LEFT_OUT_PATH))?.changes || {};
+    for (const [changeId, files] of Object.entries(changes)) {
+      changes[changeId] = { ...kept[changeId], ...files };
+    }
+    await storage.write(LEFT_OUT_PATH, { version: 1, changes: { ...kept, ...changes } });
+    await baseGraph.save();
+  };
+
+  /**
+   * Put the ignored files back that upgradeOnce() kept for the change that is checked out now.
+   *
+   * @returns {Promise<string[]>} Those that were written
+   */
+  const putBackLeftOut = async () => {
+    const changeId = workingCopy.getCurrentChangeId();
+    const kept = await storage.read(LEFT_OUT_PATH);
+    if (!kept?.changes?.[changeId]) return [];
+    /** @type {Record<string, string>} */
+    const left = {};
+    const written = [];
+    const { files } = checkPaths(kept.changes[changeId]);
+    for (const [name, entry] of Object.entries(files)) {
+      const fullPath = path.join(dir, name);
+      const there = await contents.capture(name, { like: entry }).catch(() => null);
+      if (there?.entry === entry) continue;
+      const isFree = !there && (await contents.inTheWay(name)).length === 0;
+      if (isFree && !(await contents.linkAbove(name)) && (await contents.isHeld(entry))) {
+        await contents.write(fullPath, entry, workingCopy.modeOf(name));
+        written.push(name);
+      } else left[name] = entry; // another file has the place, so this is the only copy
+    }
+    const { [changeId]: _done, ...changes } = kept.changes;
+    if (Object.keys(left).length > 0) changes[changeId] = left;
+    await storage.write(LEFT_OUT_PATH, { version: 1, changes });
+    return written;
+  };
+
+  /**
+   * An operation of 1.15.0 or earlier also has the ignored files that were on disk. Those that
+   * are there now stay as they are, and the others come back without being tracked.
+   *
+   * @param {Record<string, string>} fileSnapshot - From the operation
+   * @param {any} change - That is checked out then
+   * @returns {Promise<{ fileSnapshot: Record<string, string>, untracked: string[] }>}
+   */
+  const withoutIgnored = async (fileSnapshot, change) => {
+    const record = structuredClone(change || {});
+    if (record.legacySnapshot) await takeOutIgnored(record);
+    const files = { ...fileSnapshot };
+    /** @type {string[]} */
+    const untracked = [];
+    for (const name of await ignoredIn(Object.keys(files), files)) {
+      if (entryOf(record.fileSnapshot, name) !== undefined) continue;
+      if (await contents.lstat(path.join(dir, name)).catch(() => null)) delete files[name];
+      else untracked.push(name);
+    }
+    return { fileSnapshot: files, untracked };
+  };
+
+  /**
+   * @param {ReturnType<typeof computeGraphReversal>} reversal
+   * @param {string|undefined} changeId - That is checked out then
+   */
+  const settleLegacyFiles = async (reversal, changeId) => {
+    if (!reversal.legacyFiles || !reversal.fileSnapshot) return;
+    const id = changeId || workingCopy.getCurrentChangeId();
+    const change = reversal.changeSnapshotToApply[id] || baseGraph.nodes.get(id);
+    const { fileSnapshot, untracked } = await withoutIgnored(reversal.fileSnapshot, change);
+    Object.assign(reversal, { fileSnapshot, untracked: [...reversal.untracked, ...untracked] });
+  };
+
   let isRepaired = false;
   /** Look for such changes when the repository is opened. */
   const repairOnce = async () => {
@@ -312,6 +454,9 @@ export async function createJJ(options) {
       changeSnapshot: { ...operation.changeSnapshot, ...changeSnapshot },
       ...(untrackedIn.has(operation.view?.fileSnapshot) && {
         untracked: untrackedIn.get(operation.view.fileSnapshot),
+      }),
+      ...(ownAt.has(operation.view?.fileSnapshot) && {
+        own: ownAt.get(operation.view.fileSnapshot),
       }),
       ...(createdChanges.length > 0 && { createdChanges }),
       stateBefore,
@@ -462,10 +607,13 @@ export async function createJJ(options) {
     /** @type {string[]} */
     let trackedFiles;
     try {
+      await dropIgnored();
       trackedFiles = await workingCopy.listFiles();
     } catch (error) {
+      if (error.code !== 'STORAGE_CORRUPT') throw error;
       return fileSnapshot; // no working copy yet
     }
+    if (Object.keys(workingCopy.own).length > 0) ownAt.set(fileSnapshot, workingCopy.own);
 
     // Entries the working-copy change or its parent already has are used again
     // for the same content, so that unchanged files compare equal.
@@ -479,6 +627,8 @@ export async function createJJ(options) {
     const executables = new Map();
     /** @type {Map<string, any>} */
     const inodes = new Map();
+    /** @type {string[]} */
+    const gone = [];
     let inlineSize = 0;
     const linkAbove = contents.linkFinder();
     /** @type {string[]} */
@@ -510,7 +660,10 @@ export async function createJJ(options) {
       if ((!captured || captured.error) && entryOf(alsoFiles, filePath) === undefined) {
         onUnreadable?.(filePath, captured?.error || new Error(`ENOENT: ${filePath} is gone`));
       }
-      if (!captured) continue;
+      if (!captured) {
+        gone.push(filePath);
+        continue;
+      }
       const { entry, stats } = captured;
       // Another name of a tracked file, on a filesystem that ignores case.
       const name = fold(filePath);
@@ -524,6 +677,13 @@ export async function createJJ(options) {
       executables.set(filePath, (stats.mode & 0o111) !== 0 && !linkTarget(entry));
       if (linkTarget(entry) === null) modes.set(filePath, stats.mode);
     }
+    // Another process may have untracked a file meanwhile, and put another one there.
+    const elsewhere = await workingCopy.untrackedElsewhere();
+    const taken = await ignoredOnDisk(elsewhere);
+    for (const name of taken) delete fileSnapshot[name];
+    // An ignored file that is put there after this command is another one. Without a scan of
+    // the disk, one that is not ignored would not be found again.
+    await workingCopy.untrackFiles([...(await ignoredOnDisk(gone)), ...taken]);
     await workingCopy.expectFiles(links);
     await workingCopy.rememberExecutables(executables);
     await workingCopy.rememberModes(modes);
@@ -534,25 +694,208 @@ export async function createJJ(options) {
   };
 
   /**
+   * @param {string[]} names
+   * @returns {Promise<Set<string>>} Those that Git ignores, by the `.gitignore` files on disk.
+   *   A tracked file can be one of them, and stays tracked, as in Git
+   */
+  const ignoredOnDisk = async (names) => {
+    if (names.length === 0) return new Set();
+    // Not one that is a link: Git reads none, and it can lead to anything.
+    const read = async (/** @type {string} */ name) =>
+      (await contents.lstat(path.join(dir, name)).catch(() => null))?.isFile()
+        ? fs.promises.readFile(path.join(dir, name), 'utf8').catch(() => null)
+        : null;
+    return ignoreRules.ignoredFiles(names, read);
+  };
+
+  /**
+   * @param {string[]} names
+   * @param {Record<string, string>|undefined} files - With the `.gitignore` files
+   * @returns {Promise<Set<string>>} Those that Git ignores there
+   */
+  const ignoredIn = async (names, files) => {
+    if (names.length === 0) return new Set();
+    return ignoreRules.ignoredFiles(names, async (/** @type {string} */ name) => {
+      const entry = entryOf(files, name);
+      if (entry === undefined || linkTarget(entry) !== null) return null;
+      return contents.text(entry).catch(() => null);
+    });
+  };
+
+  /**
+   * Which files belong to the change that is checked out is decided here and in dropIgnored(),
+   * at the moment that they are found on disk, and nowhere else: everything that is tracked
+   * gets into the snapshot of the change, and a snapshot is what its commit has. An ignored
+   * file is not tracked, unless it was before, or a command put it there for the change.
+   *
+   * @param {string[]} fresh - Files on disk that are not tracked yet
+   * @returns {Promise<Set<string>>} Those that stay so
+   */
+  workingCopy.leaveOut = async (fresh) => {
+    const leftOut = new Set(Object.keys(workingCopy.own));
+    const others = fresh.filter((name) => !leftOut.has(name));
+    for (const name of await ignoredOnDisk(others)) leftOut.add(name);
+    const change = baseGraph.nodes.get(workingCopy.getCurrentChangeId());
+    const added = others.filter((name) => !leftOut.has(name));
+    const before = added.length > 0 ? await ignoredIn(added, await recordedFiles(change)) : [];
+    if (new Set(before).size > 0) {
+      console.warn(
+        `Not ignored any more, and now in the change: ${listNames([...before])}. To keep them ` +
+          'out, call undo(), and put the rule back into .gitignore'
+      );
+    }
+    return leftOut;
+  };
+
+  /** As filesOf(), also when they are gone. @param {any} change */
+  const recordedFiles = async (change) => (change ? await filesOf(change).catch(() => ({})) : {});
+
+  /**
+   * Untrack what is ignored and in no change yet: written before `.gitignore` got the rule, or
+   * tracked by 1.15.0, which did so with every file.
+   */
+  const dropIgnored = async () => {
+    await workingCopy.listFiles();
+    const names = workingCopy.unsettled();
+    if (names.length === 0) return;
+    const change = baseGraph.nodes.get(workingCopy.getCurrentChangeId());
+    const recorded = await recordedFiles(change);
+    const isRecorded = (/** @type {string} */ name) =>
+      entryOf(recorded, name) !== undefined || entryOf(change?.outsideSparse, name) !== undefined;
+    const ignored = await ignoredOnDisk(names.filter((name) => !isRecorded(name)));
+    await workingCopy.untrackFiles([...ignored]);
+  };
+
+  /**
+   * To call before a command writes or deletes files. When it takes away the rule in a
+   * `.gitignore` that kept a file of the user out, the file stays out: nobody asked for it.
+   *
+   * @param {string[]} names - What the command writes or deletes
+   * @returns {Promise<(own?: Record<string, string|null>, more?: string[]) => Promise<void>>}
+   *   To call afterwards, with the candidates for findOwn()
+   */
+  const watchIgnored = async (names) => {
+    const before = workingCopy.own;
+    if (!names.some((name) => name.split('/').at(-1) === '.gitignore')) {
+      return (own = before, more = []) => findOwn(own, more);
+    }
+    const tracked = new Set(await workingCopy.listFiles());
+    const others = (await workingCopy.walk()).filter((name) => !tracked.has(name));
+    const ignored = [...(await ignoredOnDisk(others))];
+    // All of them until then, as the command can stop halfway.
+    const all = Object.fromEntries(ignored.map((name) => [name, null]));
+    await workingCopy.setOwn({ ...all, ...before });
+    return (own = before, more = []) => findOwn(own, [...ignored, ...more]);
+  };
+
+  /**
+   * Note which files on disk are the user's own, although the change that is checked out has a
+   * file of that name or does not ignore them. The change keeps its version of the first.
+   *
+   * @param {Record<string, string|null>} candidates - With what the change has there
+   * @param {string[]} [found] - Also candidates, which were ignored before
+   */
+  const findOwn = async (candidates, found = []) => {
+    const names = [...new Set([...Object.keys(candidates), ...found])];
+    const tracked = new Set(await workingCopy.listFiles());
+    const ignored = await ignoredOnDisk(names);
+    /** @type {Record<string, string|null>} */
+    const own = {};
+    for (const name of names) {
+      const entry = entryOf(candidates, name) ?? null;
+      if (tracked.has(name) || (entry === null && ignored.has(name))) continue;
+      const isThere = await contents.lstat(path.join(dir, name)).catch(() => null);
+      if (entry !== null || (isThere && !isThere.isDirectory())) own[name] = entry;
+    }
+    await workingCopy.setOwn(own);
+    // Not what is under a name that was in the way: that is reported already.
+    const isNews = (/** @type {string} */ name) =>
+      entryOf(own, name) === null &&
+      !Object.keys(candidates).some((other) => `${name}/`.startsWith(`${other}/`));
+    const news = found.filter(isNews);
+    if (news.length > 0) {
+      console.warn(
+        `No .gitignore names these files any more: ${listNames(news)}. They stay out of the ` +
+          'change. write({ path, data, track: true }) puts one in'
+      );
+    }
+  };
+
+  /**
+   * What the change that is checked out has with the files on disk: those, and its own version
+   * of the names in WorkingCopy.own.
+   *
+   * @param {any} change
+   * @param {Record<string, string>} disk - From snapshotFilesystem()
+   * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[] }>}
+   */
+  const contentWith = async (change, disk) => {
+    const executables = Object.keys(disk).filter((name) => workingCopy.wasExecutable(name));
+    const own = Object.entries(workingCopy.own);
+    const ignored = await ignoredOnDisk(untrackedIn.get(disk) || []);
+    if (own.length === 0 && ignored.size === 0) return { fileSnapshot: disk, executables };
+    const isOut = (/** @type {string} */ name) => ignored.has(name) || workingCopy.isOwn(name);
+    const fileSnapshot = Object.fromEntries(Object.entries(disk).filter(([name]) => !isOut(name)));
+    const names = Object.keys(fileSnapshot);
+    for (const [name, entry] of own) {
+      const isTaken = names.some(
+        (other) => other.startsWith(`${name}/`) || name.startsWith(`${other}/`)
+      );
+      if (entry !== null && !isTaken) fileSnapshot[name] = entry;
+    }
+    const before = own.length > 0 ? (await modesOf(change)).executables : [];
+    return {
+      fileSnapshot,
+      executables: [
+        ...executables.filter((name) => !isOut(name)),
+        ...before.filter(
+          (name) => workingCopy.isOwn(name) && entryOf(fileSnapshot, name) !== undefined
+        ),
+      ],
+    };
+  };
+
+  /**
+   * @param {string[]} names - That a command writes, as the user told it to
+   * @param {boolean} [track] - Whether he wants them in the change
+   * @returns {Promise<string[]>} Those that stay untracked
+   */
+  const staysOut = async (names, track) => {
+    if (track) return [];
+    const tracked = new Set(await workingCopy.listFiles());
+    const others = names.filter((name) => !tracked.has(name));
+    const ignored = await ignoredOnDisk(others);
+    return others.filter((name) => ignored.has(name) || workingCopy.isOwn(name));
+  };
+
+  /**
    * Record an operation for a file that is about to be written, with what is on disk now.
    * The content that is replaced may be nowhere else.
    *
-   * @param {string} filePath - From the caller of an API method. Its directory is made
-   * @returns {Promise<void>}
+   * @param {{ path: string, track?: boolean }} args - From the caller of an API method. The
+   *   directory is made
+   * @returns {Promise<() => Promise<void>>} To call afterwards: tracks the file
    */
-  const recordBeforeWriting = async (filePath) => {
+  const recordBeforeWriting = async ({ path: filePath, track }) => {
     const isInRepository = isWorkingCopyPath(withoutLeadingSlash(filePath));
     const written = isInRepository ? await resolveInRepository(filePath, true) : [filePath];
     const fileSnapshot = await snapshotFilesystem({ replaces: written });
+    const out = await staysOut(written, track);
     const directory = filePath.split('/').slice(0, -1).join('/');
     if (directory) await mkdirp(fs, `${dir}/${directory}`);
-    if ((await contents.lstat(`${dir}/${written.at(-1)}`))?.isDirectory()) return;
-    await workingCopy.expectFiles(written);
+    const finish = async () => {
+      if (out.includes(written[0])) return;
+      const { mtime, size, mode } = await contents.lstat(`${dir}/${filePath}`);
+      await workingCopy.trackFile(filePath, { mtime, size, mode }, { settled: track === true });
+    };
+    if ((await contents.lstat(`${dir}/${written.at(-1)}`))?.isDirectory()) return finish;
+    await workingCopy.expectFiles(written.filter((name) => !out.includes(name)));
     await oplog.recordOperation({
       timestamp: new Date().toISOString(),
       user: await getUserOplogInfo(),
       description: `write ${filePath}`,
       parents: [],
+      created: out.filter((name) => entryOf(fileSnapshot, name) === undefined),
       view: {
         bookmarks: {},
         remoteBookmarks: {},
@@ -561,19 +904,17 @@ export async function createJJ(options) {
         fileSnapshot,
       },
     });
+    return finish;
   };
 
   /**
    * Make a snapshot just taken from disk the content of the working-copy change.
    *
    * @param {any} change
-   * @param {Record<string, string>} fileSnapshot
+   * @param {Record<string, string>} disk
    */
-  const recordFiles = (change, fileSnapshot) => {
-    change.fileSnapshot = fileSnapshot;
-    change.executables = Object.keys(fileSnapshot).filter((name) =>
-      workingCopy.wasExecutable(name)
-    );
+  const recordFiles = async (change, disk) => {
+    Object.assign(change, await contentWith(change, disk));
     delete change.legacySnapshot;
     // With sparse patterns, the snapshot lacks the files outside them.
     if (workingCopy.getSparsePatterns().length === 0) delete change.outsideSparse;
@@ -657,9 +998,9 @@ export async function createJJ(options) {
         !isWorkingCopyPath(name) ||
         workingCopy.submodules.some((submodule) => name.startsWith(`${submodule}/`)) ||
         (!tracked.has(fold(name)) && (!autoSnapshot || name.split('/').includes('node_modules')));
-      const foreign = names.find(isForeign);
+      const foreign = names.find((name) => isForeign(name) || workingCopy.isOwn(name));
       if (foreign !== undefined) return foreign;
-      const ignored = await findIgnored(names);
+      const [ignored] = await ignoredOnDisk(names.filter((name) => !tracked.has(fold(name))));
       if (ignored !== undefined) return ignored;
       for (const name of names) if (!(await contents.canCapture(name))) return name;
       return undefined;
@@ -692,25 +1033,6 @@ export async function createJJ(options) {
       const because = stays.get(place);
       return { names, canGo: because === undefined, because: because || '' };
     };
-  };
-
-  /**
-   * @param {string[]} names - Files on disk
-   * @returns {Promise<string|undefined>} One that Git ignores, by the `.gitignore` files on
-   *   disk. As in Git, a file that the checked-out change has in its commit is not ignored
-   */
-  const findIgnored = async (names) => {
-    if (!gitBackend?.ignoredFiles) return undefined;
-    const change = baseGraph.nodes.get(workingCopy.getCurrentChangeId());
-    const commit =
-      isCommitId(change?.commitId) && (await gitBackend.readCommitFiles(change.commitId));
-    // Not one that is a link: Git reads none, and it can lead to anything.
-    const readIgnoreFile = async (/** @type {string} */ name) =>
-      (await contents.lstat(path.join(dir, name)).catch(() => null))?.isFile()
-        ? fs.promises.readFile(path.join(dir, name), 'utf8').catch(() => null)
-        : null;
-    const candidates = names.filter((name) => !commit || !commit.files.has(name));
-    return [...(await gitBackend.ignoredFiles(candidates, readIgnoreFile))][0];
   };
 
   /**
@@ -832,7 +1154,8 @@ export async function createJJ(options) {
       if (names.length > 0) {
         const isRecorded = (/** @type {string} */ name) =>
           entryOf(recorded, name) !== undefined && !tracked.has(name);
-        const all = canGo && names.every((name) => toDelete.has(name) || isRecorded(name));
+        const mayAll = canGo || names.every((name) => remove.includes(name));
+        const all = mayAll && names.every((name) => toDelete.has(name) || isRecorded(name));
         if (all && !isUnreadable(entry) && (await contents.isHeld(entry))) {
           for (const name of names) {
             if (toDelete.has(name)) continue;
@@ -909,9 +1232,11 @@ export async function createJJ(options) {
    * @param {Record<string, string>} [recorded] - See planSync()
    * @param {string[]} [executables] - Which files of the target are executable.
    *   Without it, a file that comes back gets the mode it had last
-   * @param {{ untracked?: string[], remove?: string[], wayBack?: string }} [options] - Files
-   *   of the target that nothing tracked, and are not tracked now either; others that nothing
-   *   tracks, and have to go; and what brings replaced files back
+   * @param {{ untracked?: string[], remove?: string[], own?: Record<string, any>,
+   *   wayBack?: string }}
+   *   [options] - Files of the target that nothing tracked, and are not tracked now either;
+   *   others that nothing tracks, and have to go; WorkingCopy.own at the target; and what
+   *   brings replaced files back
    * @returns {Promise<string[]>} Files that do not match the target now
    */
   const syncWorkingCopyFiles = async (
@@ -919,7 +1244,7 @@ export async function createJJ(options) {
     legacy = false,
     recorded = {},
     executables = undefined,
-    { untracked = [], remove = [], wayBack = 'undo()' } = {}
+    { untracked = [], remove = [], own, wayBack = 'undo()' } = {}
   ) => {
     const { files: snapshot, invalid } = checkPaths(targetSnapshot);
     const plan = await planSync(snapshot, legacy, recorded, remove);
@@ -927,6 +1252,23 @@ export async function createJJ(options) {
     await warnReplaced(plan.replaced, wayBack);
     for (const filePath of invalid) kept.push({ path: filePath, reason: 'invalid' });
     await workingCopy.expectFiles(writes);
+    const isOwn = (/** @type {{ reason: string }} */ { reason }) =>
+      ['outside', 'untracked'].includes(reason);
+    // Now, as writing the files can stop halfway.
+    /** @type {Record<string, string|null>} */
+    const ownNow = {
+      // Of another change, so what that had there does not matter.
+      ...(own || Object.fromEntries(Object.keys(workingCopy.own).map((name) => [name, null]))),
+    };
+    const noteOwn = () => {
+      for (const { path: filePath } of kept.filter(isOwn)) {
+        if (untracked.includes(filePath)) ownNow[filePath] ??= null;
+        else ownNow[filePath] = snapshot[filePath];
+      }
+    };
+    noteOwn();
+    const settleOwn = await watchIgnored([...writes, ...deletes]);
+    await workingCopy.setOwn({ ...workingCopy.own, ...ownNow });
 
     const write = async (/** @type {string} */ filePath) => {
       // Again, because a link may have been written just before.
@@ -1013,9 +1355,7 @@ export async function createJJ(options) {
         if (!left.has(filePath)) await setExecutable(filePath, wanted.has(filePath));
       }
     }
-    const notOurs = new Set(
-      kept.filter(({ reason }) => ['outside', 'untracked'].includes(reason)).map((f) => f.path)
-    );
+    const notOurs = new Set(kept.filter(isOwn).map((file) => file.path));
     for (const filePath of Object.keys(snapshot)) {
       if (notOurs.has(filePath)) continue;
       if (untracked.includes(filePath)) {
@@ -1032,6 +1372,8 @@ export async function createJJ(options) {
         mode: stats.mode,
       });
     }
+    noteOwn();
+    await settleOwn(ownNow, await putBackLeftOut());
     return kept.map((file) => file.path);
   };
 
@@ -1101,14 +1443,39 @@ export async function createJJ(options) {
    */
   const reportKept = (files) => (files.length > 0 ? { notRestored: files } : {});
 
-  /** For the methods that return a change. @param {string[]} files */
-  const warnKept = (files) => {
-    if (files.length > 0) {
+  /** @param {string[]} files - Result of syncWorkingCopyFiles() */
+  const warnKept = async (files) => {
+    if (files.length === 0) return;
+    const tracked = new Set(await workingCopy.listFiles());
+    const own = files.filter((name) => workingCopy.isOwn(name));
+    const others = files.filter((name) => !own.includes(name));
+    /** @type {string[]} */
+    const untracked = [];
+    for (const name of others) {
+      const isThere = await contents.lstat(path.join(dir, name)).catch(() => null);
+      if (isThere && !tracked.has(name)) untracked.push(name);
+    }
+    if (own.length > 0) {
       console.warn(
-        `Left as they are, their content is not in the change: ${listNames(files)}. The next ` +
-          'command records what is on disk under these names, even if it is ignored, or the ' +
-          'change without them, and git.export() puts that on the branch. To keep it out, call ' +
-          'undo() now, move it somewhere else and try again'
+        'Files that nothing tracks are in the place of files of the change, and stay: ' +
+          `${listNames(own)}. The change ` +
+          'keeps its version of them. To get that, move yours somewhere else and call ' +
+          'restore({ from, paths }) with the ID of the change. To put yours in the change, ' +
+          'call write({ path, data, track: true })'
+      );
+    }
+    if (untracked.length > 0) {
+      console.warn(
+        `Files that nothing tracks are in the place of others, and stay: ${listNames(untracked)}. ` +
+          'They are not in the change'
+      );
+    }
+    const unclear = others.filter((name) => !untracked.includes(name));
+    if (unclear.length > 0) {
+      console.warn(
+        `Left as they are, their content is not in the change: ${listNames(unclear)}. The next ` +
+          'command records what is on disk under these names, or the change without them. To ' +
+          'keep it out, call undo() now, move it somewhere else and try again'
       );
     }
   };
@@ -1312,17 +1679,6 @@ export async function createJJ(options) {
   };
 
   /**
-   * @param {any} conflict - Gets `tracked`, the files of its right side that are in the commit
-   *   there. When they are chosen, they belong in the commit here, also when they are ignored
-   * @param {Set<string>} theirs
-   */
-  const noteTracked = (conflict, theirs) => {
-    const names = conflict.files ? Object.keys(conflict.files.right) : [conflict.path];
-    const tracked = names.filter((name) => theirs.has(name));
-    if (tracked.length > 0) conflict.tracked = tracked;
-  };
-
-  /**
    * Three-way merge of the files of two changes. Edits to different lines of a text are
    * put together. Otherwise there is a conflict: it is recorded, and a text gets markers.
    *
@@ -1367,9 +1723,7 @@ export async function createJJ(options) {
       leftChange: left.id,
       rightChange: right.id,
     });
-    const theirs = await commitFiles.trackedIn(await graph.getChange(right.id));
     for (const conflict of found) {
-      noteTracked(conflict, theirs);
       await conflicts.addConflict(conflict);
       // Markers only make sense in text. Anything else keeps its version.
       if (!(await isTextConflict(conflict))) continue;
@@ -1377,7 +1731,6 @@ export async function createJJ(options) {
     }
     for (const name of both) {
       const conflict = conflicts.createPathConflict(name, base, left, right);
-      noteTracked(conflict, theirs);
       await conflicts.addConflict(conflict);
       found.push(conflict);
     }
@@ -1597,22 +1950,27 @@ export async function createJJ(options) {
     // merge() leaves the conflict on disk only. And somebody can be at work on the markers.
     const isBeingEdited = typeof onDisk === 'string' && /^<<<<<<< /m.test(onDisk);
     if (ids.size === 0 || isBeingEdited) ids.add(wcId);
-    const entry = ids.has(wcId)
+    // The user's own file of that name stays, and the change gets the resolution.
+    const isOnDisk = ids.has(wcId) && !workingCopy.isOwn(conflict.path);
+    const settleOwn = await watchIgnored(isOnDisk ? [conflict.path] : []);
+    const entry = isOnDisk
       ? await writeResolution(conflict.path, content)
       : await contents.encode(content);
-    if (ids.has(wcId)) {
+    if (isOnDisk) {
       // Keep the tracker in line with this write (issue #48), or the next automatic
       // snapshot reports the file as modified and records another operation.
       const { mtime, size, mode } = await lstat(fs, path.join(dir, conflict.path));
       await workingCopy.trackFile(conflict.path, { mtime, size, mode });
+      await settleOwn();
+    } else if (ids.has(wcId)) {
+      await workingCopy.setOwn({ ...workingCopy.own, [conflict.path]: entry });
     }
     for (const changeId of ids) {
       const change = await graph.getChange(changeId);
       if (!change) continue;
       changeSnapshot[changeId] ??= structuredClone(change);
       change.fileSnapshot = { ...(await filesOf(change)), [conflict.path]: entry };
-      const brought = entry === conflict.sides.right ? conflict.tracked || [] : [];
-      await commitFiles.bringing(changeId, brought, () => graph.updateChange(change));
+      await graph.updateChange(change);
     }
   };
 
@@ -1674,8 +2032,7 @@ export async function createJJ(options) {
     const before = await contentOf(change);
     change.fileSnapshot = withFilesAt(before.fileSnapshot, name, allowed);
     change.executables = executablesWith(before.executables, name, executables);
-    const brought = files === conflict.files.right ? conflict.tracked || [] : [];
-    await commitFiles.bringing(change.changeId, brought, () => graph.updateChange(change));
+    await graph.updateChange(change);
     await rebaseChangesAbove(changeSnapshot, [change.changeId]);
   };
 
@@ -1695,7 +2052,7 @@ export async function createJJ(options) {
     const checkedOutId = workingCopy.getCurrentChangeId();
     if (!(checkedOutId in changeSnapshot)) return;
     const { fileSnapshot, legacySnapshot, executables } = await graph.getChange(checkedOutId);
-    warnKept(await syncWorkingCopyFiles(fileSnapshot || {}, legacySnapshot, {}, executables));
+    await warnKept(await syncWorkingCopyFiles(fileSnapshot || {}, legacySnapshot, {}, executables));
   };
 
   /** Conflict state in the form operations record it. */
@@ -1760,7 +2117,8 @@ export async function createJJ(options) {
    * @returns {{
    *   changeSnapshotToApply: Record<string, any>,
    *   fileSnapshot: Record<string, string>|undefined,
-   *   untracked: string[]|undefined,
+   *   untracked: string[], own: Record<string, any>,
+   *   touched: string[],
    *   legacyFiles: boolean,
    *   conflictsSnapshot: any,
    *   stateBefore: Record<string, any>,
@@ -1774,8 +2132,14 @@ export async function createJJ(options) {
     const changeSnapshotToApply = {};
     /** @type {Record<string, string>|undefined} */
     let fileSnapshot;
-    /** @type {string[]|undefined} */
-    let untracked;
+    /** @type {string[]} */
+    let untracked = [];
+    /** @type {Record<string, any>} */
+    let own = {};
+    /** Files that were created, or replaced, without being tracked. @type {Set<string>} */
+    const touched = new Set();
+    /** What was in them. @type {Record<string, string>} */
+    const contentBefore = {};
     let legacyFiles = false;
     /** @type {any} */
     let conflictsSnapshot;
@@ -1808,12 +2172,31 @@ export async function createJJ(options) {
       // rather than "finding" a null snapshot.
       if (fileSnapshot === undefined && op.view && op.view.fileSnapshot != null) {
         fileSnapshot = op.view.fileSnapshot;
-        untracked = op.untracked;
+        untracked = op.untracked || [];
+        own = op.own || {};
         legacyFiles = op.snapshotFormat !== SNAPSHOT_FORMAT;
+      }
+
+      for (const name of [...(op.untracked || []), ...(op.created || [])]) {
+        if (touched.has(name)) continue;
+        touched.add(name);
+        const entry = entryOf(op.view?.fileSnapshot, name);
+        if (entry !== undefined) contentBefore[name] = entry;
       }
 
       if (conflictsSnapshot === undefined && op.conflictsSnapshot != null) {
         conflictsSnapshot = op.conflictsSnapshot;
+      }
+    }
+
+    // Not in the first snapshot, as nothing tracked them.
+    if (fileSnapshot) {
+      const more = Object.entries(contentBefore).filter(
+        ([name]) => entryOf(fileSnapshot, name) === undefined
+      );
+      if (more.length > 0) {
+        fileSnapshot = { ...fileSnapshot, ...Object.fromEntries(more) };
+        untracked = [...untracked, ...more.map(([name]) => name)];
       }
     }
 
@@ -1835,6 +2218,8 @@ export async function createJJ(options) {
       changeSnapshotToApply,
       fileSnapshot,
       untracked,
+      own,
+      touched: [...touched],
       legacyFiles,
       conflictsSnapshot,
       stateBefore,
@@ -1866,6 +2251,7 @@ export async function createJJ(options) {
       if (gitBackend && before !== record.commitId) replaced.set(before, record.changeId);
       restored.add(record.changeId);
       const change = structuredClone(record);
+      if (change.legacySnapshot) await takeOutIgnored(change);
       separateFiles(change);
       baseGraph.nodes.set(key, change);
     }
@@ -2190,7 +2576,7 @@ export async function createJJ(options) {
           /** @type {Record<string, any>} */
           const changeSnapshot = { [wcId]: structuredClone(change) };
           const newFileSnapshot = await snapshotFilesystem();
-          recordFiles(change, newFileSnapshot);
+          await recordFiles(change, newFileSnapshot);
           await graph.updateChange(change);
 
           // Issue #45: if the working-copy change isn't a leaf (e.g. we
@@ -2258,12 +2644,13 @@ export async function createJJ(options) {
     const change = await graph.getChange(changeId);
     if (!change) return files;
     const recorded = await filesOf(change);
-    const names = Object.keys({ ...files, ...recorded });
-    if (names.every((name) => entryOf(files, name) === entryOf(recorded, name))) return files;
+    const { fileSnapshot: now } = await contentWith(change, files);
+    const names = Object.keys({ ...now, ...recorded });
+    if (names.every((name) => entryOf(now, name) === entryOf(recorded, name))) return files;
 
     const changeSnapshot = within || {};
     changeSnapshot[changeId] = structuredClone(change);
-    recordFiles(change, files);
+    await recordFiles(change, files);
     await graph.updateChange(change);
     await rebaseChangesAbove(changeSnapshot, [changeId]);
     if (within) return files;
@@ -2282,123 +2669,6 @@ export async function createJJ(options) {
       },
     });
     return files;
-  };
-
-  /**
-   * @param {string[]} names
-   * @param {Array<Record<string, string>|undefined>} snapshots
-   * @returns {Promise<string[]>} Those that the `.gitignore` files of a snapshot name
-   */
-  const ignoredIn = async (names, snapshots) => {
-    const found = new Set();
-    if (!gitBackend?.ignoredFiles || names.length === 0) return [];
-    for (const files of snapshots) {
-      const read = async (/** @type {string} */ name) => {
-        const entry = entryOf(files, name);
-        if (entry === undefined || linkTarget(entry) !== null) return null;
-        return contents.text(entry).catch(() => null);
-      };
-      const ignored = await gitBackend.ignoredFiles(names, read);
-      for (const name of ignored) found.add(name);
-    }
-    return [...found];
-  };
-
-  /**
-   * merge(), restore() and write() leave it to the next command to record what they wrote.
-   * That would leave out a file that is tracked elsewhere and that `.gitignore` names. Nothing
-   * on disk says where it is from, so when there is one, they record their result themselves.
-   * Not before everything is written: a file that is put there after a failure is another one.
-   *
-   * @param {string[]} names - Of files that are tracked there
-   * @param {Array<Record<string, string>|undefined>} snapshots - With the `.gitignore` files
-   * @param {(name: string, entry: string|undefined) => boolean} isIt - Whether what is on
-   *   disk at the end is that file
-   * @returns {Promise<{ changeSnapshot: Record<string, any>, finish: () => Promise<void> }>}
-   *   `changeSnapshot` belongs in the operation
-   */
-  const bringingIn = async (names, snapshots, isIt) => {
-    const changeId = workingCopy.getCurrentChangeId();
-    const change = await graph.getChange(changeId);
-    /** @type {Record<string, any>} */
-    const changeSnapshot = {};
-    const own = await commitFiles.trackedIn(change);
-    const ignored = await ignoredIn(
-      names.filter((name) => !own.has(name)),
-      snapshots
-    );
-    if (!change || ignored.length === 0 || (await findForeignHead())) {
-      return { changeSnapshot, finish: async () => {} };
-    }
-
-    for (const id of [
-      changeId,
-      ...(await jj._findDescendants(changeId, /** @type {any} */ (null))),
-    ])
-      changeSnapshot[id] = structuredClone(await graph.getChange(id));
-    const finish = async () => {
-      const files = await snapshotFilesystem();
-      const brought = ignored.filter((name) => isIt(name, entryOf(files, name)));
-      await commitFiles.bringing(changeId, brought, async () => {
-        await recordWorkingCopy(changeSnapshot);
-        // The change can have had the same files, without their being in its commit.
-        const now = await graph.getChange(changeId);
-        const tracked = await commitFiles.trackedIn(now);
-        if (brought.some((name) => entryOf(files, name) !== undefined && !tracked.has(name))) {
-          await graph.updateChange(now);
-        }
-      });
-      // All this is part of the operation, which is recorded already.
-      storage.takeBeforeImages();
-      conflictsBefore = null;
-    };
-    return { changeSnapshot, finish };
-  };
-
-  /**
-   * @param {any} source
-   * @param {string[]} names - What the operation takes from it
-   * @param {Record<string, string>} before - The files that are on disk before
-   */
-  const bringingFrom = async (source, names, before) => {
-    const theirs = await commitFiles.trackedIn(source);
-    return bringingIn(
-      names.filter((name) => theirs.has(name)),
-      [before, source.fileSnapshot],
-      (name, entry) =>
-        entryOf(before, name) === undefined || entry === entryOf(source.fileSnapshot, name)
-    );
-  };
-
-  /**
-   * remove() and moveFile() leave it to the next command to record that the file is gone. An
-   * ignored one that is put there before that would be taken for the same file.
-   *
-   * @param {string} name
-   * @param {Record<string, string>} before - The files on disk
-   * @returns {Promise<boolean>} Whether it has to be recorded at once
-   */
-  const isTrackedAndIgnored = async (name, before) => {
-    await graph.load();
-    const change = await graph.getChange(workingCopy.getCurrentChangeId());
-    if (!(await commitFiles.trackedIn(change)).has(name)) return false;
-    if ((await ignoredIn([name], [before, change.fileSnapshot])).length === 0) return false;
-    return !(await findForeignHead());
-  };
-
-  /**
-   * @param {string} name - A file that is gone now
-   * @returns {Promise<Record<string, any>>} The changes as they were, for the operation
-   */
-  const recordGone = async (name) => {
-    const changeId = workingCopy.getCurrentChangeId();
-    const change = await graph.getChange(changeId);
-    const changeSnapshot = { [changeId]: structuredClone(change) };
-    const { [name]: _gone, ...others } = await filesOf(change);
-    change.fileSnapshot = others;
-    await graph.updateChange(change);
-    await carryUp(changeId, changeSnapshot);
-    return changeSnapshot;
   };
 
   /**
@@ -2939,6 +3209,7 @@ export async function createJJ(options) {
       // Delegate all read operations directly to base graph
       async load() {
         await baseGraph.load();
+        await upgradeOnce();
         await repairOnce();
       },
       getChange: (/** @type {any} */ changeId) => baseGraph.getChange(changeId),
@@ -3018,6 +3289,10 @@ export async function createJJ(options) {
     // Custom backend instance provided
     gitBackend = backend;
   }
+  // They apply without Git too, as in jj.
+  const ignoreRules = gitBackend?.ignoredFiles
+    ? gitBackend
+    : new IsomorphicGitBackend({ fs, dir, http });
   const commitFiles = new CommitFiles({
     backend: gitBackend,
     contents,
@@ -3386,17 +3661,12 @@ export async function createJJ(options) {
       await workingCopy.load();
 
       const fullPath = `${dir}/${args.path}`;
-      await recordBeforeWriting(args.path);
+      const finish = await recordBeforeWriting(/** @type {any} */ (args));
       await fs.promises.writeFile(fullPath, args.data, 'utf8');
 
       // Track the file in working copy
       const stats = await fs.promises.stat(fullPath);
-      const tracked = await contents.lstat(fullPath);
-      await workingCopy.trackFile(args.path, {
-        mtime: tracked.mtime,
-        size: tracked.size,
-        mode: tracked.mode,
-      });
+      await finish();
 
       // Return useful information about the written file
       return {
@@ -3658,7 +3928,7 @@ export async function createJJ(options) {
 
       const fullPath = path.join(dir, args.path);
       await workingCopy.load();
-      await recordBeforeWriting(args.path);
+      const track = await recordBeforeWriting(/** @type {any} */ (args));
 
       // Create writable stream
       const stream = fs.createWriteStream(
@@ -3670,12 +3940,7 @@ export async function createJJ(options) {
       stream.on('finish', async () => {
         try {
           await workingCopy.load();
-          const stats = await contents.lstat(fullPath);
-          await workingCopy.trackFile(args.path, {
-            mtime: stats.mtime,
-            size: stats.size,
-            mode: stats.mode,
-          });
+          await track();
         } catch (error) {
           // Silently ignore - stream already finished, file tracking is best-effort
           // (Common in tests where temp directories are cleaned up quickly)
@@ -3791,24 +4056,33 @@ export async function createJJ(options) {
         replaces: [args.from, args.to],
       });
 
-      await workingCopy.expectFiles([args.to]);
-      const atOnce = await isTrackedAndIgnored(args.from, fileSnapshotBefore);
-      const record = async (/** @type {Record<string, any>} */ changeSnapshot) =>
-        oplog.recordOperation({
-          timestamp: new Date().toISOString(),
-          user: await getUserOplogInfo(),
-          description: `move file ${args.from} to ${args.to}`,
-          parents: [],
-          changeSnapshot,
-          view: {
-            bookmarks: {},
-            remoteBookmarks: {},
-            heads: await computeCurrentHeads(),
-            workingCopy: workingCopy.getCurrentChangeId(),
-            fileSnapshot: fileSnapshotBefore,
-          },
-        });
-      if (!atOnce) await record({});
+      const isDirectory = (await contents.lstat(fromPath))?.isDirectory();
+      const from = withoutLeadingSlash(args.from);
+      const to = withoutLeadingSlash(args.to);
+      // A directory moves with the files in it. Those that nothing tracks stay so, until the
+      // next command finds them there.
+      const moved = isDirectory
+        ? (await workingCopy.listFiles()).filter((name) => name.startsWith(`${from}/`))
+        : [from];
+      const targets = moved.map((name) => to + name.slice(from.length));
+      const out = await staysOut(targets, args.track);
+      const wasTracked = new Set(await workingCopy.listFiles());
+      const lost = targets.filter((name, i) => out.includes(name) && wasTracked.has(moved[i]));
+      await workingCopy.expectFiles(targets.filter((name) => !out.includes(name)));
+      await oplog.recordOperation({
+        timestamp: new Date().toISOString(),
+        user: await getUserOplogInfo(),
+        description: `move file ${args.from} to ${args.to}`,
+        parents: [],
+        created: out.filter((name) => entryOf(fileSnapshotBefore, name) === undefined),
+        view: {
+          bookmarks: {},
+          remoteBookmarks: {},
+          heads: await computeCurrentHeads(),
+          workingCopy: workingCopy.getCurrentChangeId(),
+          fileSnapshot: fileSnapshotBefore,
+        },
+      });
 
       // Move the file
       try {
@@ -3823,14 +4097,21 @@ export async function createJJ(options) {
 
       // Update working copy tracking
       await workingCopy.load();
-      await workingCopy.untrackFile(args.from);
+      // At once: what is put there before the next command is another file.
+      await workingCopy.untrackFiles(moved);
       const stats = await contents.lstat(toPath); // it can be a link to itself now
-      await workingCopy.trackFile(args.to, {
-        mtime: stats.mtime,
-        size: stats.size,
-        mode: stats.mode,
-      });
-      if (atOnce) await record(await recordGone(args.from));
+      for (const name of targets) {
+        const now = !out.includes(name) && (await contents.lstat(path.join(dir, name)));
+        if (!now) continue;
+        const { mtime, size, mode } = now;
+        await workingCopy.trackFile(name, { mtime, size, mode }, { settled: args.track === true });
+      }
+      if (lost.length > 0) {
+        console.warn(
+          `Not in the change any more, as .gitignore names them: ${listNames(lost)}. undo() ` +
+            'takes the move back, and move({ from, to, track: true }) keeps them in the change'
+        );
+      }
 
       return {
         from: args.from,
@@ -4101,16 +4382,13 @@ export async function createJJ(options) {
         replaces: [args.path],
       });
 
-      const name = withoutLeadingSlash(args.path);
-      const isDirectory = (await contents.lstat(fullPath))?.isDirectory();
-      const atOnce = !isDirectory && (await isTrackedAndIgnored(name, fileSnapshotBefore));
-      const record = async (/** @type {Record<string, any>} */ changeSnapshot) =>
-        oplog.recordOperation({
+      // Not for a directory, which unlink() below refuses.
+      if (!(await contents.lstat(fullPath))?.isDirectory()) {
+        await oplog.recordOperation({
           timestamp: new Date().toISOString(),
           user: await getUserOplogInfo(),
           description: `remove ${args.path}`,
           parents: [],
-          changeSnapshot,
           view: {
             bookmarks: {},
             remoteBookmarks: {},
@@ -4119,8 +4397,7 @@ export async function createJJ(options) {
             fileSnapshot: fileSnapshotBefore,
           },
         });
-      // Not for a directory, which unlink() below refuses.
-      if (!isDirectory && !atOnce) await record({});
+      }
 
       // Remove the file
       await fs.promises.unlink(fullPath);
@@ -4128,7 +4405,6 @@ export async function createJJ(options) {
       // Untrack from working copy
       await workingCopy.load();
       await workingCopy.untrackFile(args.path);
-      if (atOnce) await record(await recordGone(name));
 
       // Return information about the removed file
       return {
@@ -4199,7 +4475,7 @@ export async function createJJ(options) {
             throw snapshotFailed(filePath, error);
           },
         });
-        recordFiles(change, fileSnapshot);
+        await recordFiles(change, fileSnapshot);
       }
 
       // Update description
@@ -4431,7 +4707,7 @@ export async function createJJ(options) {
           // in-place update too, not just the pointer/new-change creation
           // below — see issue #29.
           changeSnapshot[currentChangeId] = structuredClone(currentChange);
-          recordFiles(currentChange, fileSnapshot);
+          await recordFiles(currentChange, fileSnapshot);
           await graph.updateChange(currentChange);
           // The edit goes with the change that abandon() abandons.
           if (!(/** @type {any} */ (args)[JOINED])) {
@@ -4536,7 +4812,7 @@ export async function createJJ(options) {
       // targeting anything other than the current head silently left the
       // OLD working copy's files in place instead of checking out the new
       // parent's).
-      warnKept(
+      await warnKept(
         await syncWorkingCopyFiles(
           initialSnapshot,
           /** @type {any} */ (newChange).legacySnapshot,
@@ -4572,6 +4848,7 @@ export async function createJJ(options) {
 
       // Dirty tracked files (computed before reconciling so modifications to
       // already-tracked files are still reported).
+      await dropIgnored();
       const modified = await workingCopy.getModifiedFiles();
 
       // v1.6: snapshot the working directory so files added/removed on disk
@@ -4585,7 +4862,8 @@ export async function createJJ(options) {
       const changed = new Set(modified);
       const added = new Set(snap ? snap.added : []);
       const recorded = (change && change.fileSnapshot) || {};
-      for (const [filePath, content] of Object.entries(await snapshotFilesystem())) {
+      const { fileSnapshot: now } = await contentWith(change, await snapshotFilesystem());
+      for (const [filePath, content] of Object.entries(now)) {
         if (entryOf(recorded, filePath) === undefined) added.add(filePath);
         else if (recorded[filePath] !== content) changed.add(filePath);
       }
@@ -4597,7 +4875,7 @@ export async function createJJ(options) {
         modified: [...changed].filter((filePath) => !added.has(filePath)),
         added: [...added],
         removed: snap ? snap.deleted : [],
-        notRecorded: [...workingCopy.refused],
+        notRecorded: [...workingCopy.refused, ...Object.keys(workingCopy.own)],
         conflicts: activeConflicts,
       };
     },
@@ -4641,7 +4919,7 @@ export async function createJJ(options) {
           // if a restore()/undo() landed between an out-of-band edit and
           // the next real command.
           changeSnapshot[wcId] = structuredClone(change);
-          recordFiles(change, currentDiskSnapshot);
+          await recordFiles(change, currentDiskSnapshot);
           await graph.updateChange(change);
 
           // Issue #45: if the working-copy change isn't a leaf (e.g. we
@@ -4983,7 +5261,7 @@ export async function createJJ(options) {
       // Already checked out: record what is on disk, as `jj edit @` does. Writing
       // the recorded files back would delete what no command has recorded yet.
       if (previousChangeId === args.changeId) {
-        const files = await snapshotFilesystem();
+        const { fileSnapshot: files } = await contentWith(change, await snapshotFilesystem());
         const recorded = change.fileSnapshot || {};
         const names = Object.keys({ ...recorded, ...files });
         if (names.some((name) => entryOf(files, name) !== entryOf(recorded, name))) {
@@ -5011,10 +5289,10 @@ export async function createJJ(options) {
       // here, by the next command.
       const previousChange = await graph.getChange(previousChangeId);
       if (previousChange) {
-        const currentSnapshot = { ...fileSnapshotBeforeSwitch };
-        if (currentSnapshot && Object.keys(currentSnapshot).length > 0) {
+        const isEmpty = Object.keys(fileSnapshotBeforeSwitch).length === 0;
+        if (!isEmpty || Object.keys(workingCopy.own).length > 0) {
           changeSnapshot[previousChangeId] = structuredClone(previousChange);
-          recordFiles(previousChange, currentSnapshot);
+          await recordFiles(previousChange, fileSnapshotBeforeSwitch);
           await graph.updateChange(previousChange);
 
           // Issue #45: this is the OTHER place a checked-out change's
@@ -5111,7 +5389,7 @@ export async function createJJ(options) {
         { cancelable: false }
       );
 
-      warnKept(kept);
+      await warnKept(kept);
       return { ...describeEdited(change), ...reportKept(kept) };
     },
 
@@ -5153,10 +5431,15 @@ export async function createJJ(options) {
         // This goes back to where the redo started, so with what was edited there and no
         // other operation has.
         reversal.fileSnapshot = head.view.fileSnapshot;
+        reversal.untracked = head.untracked || [];
+        reversal.own = head.own || {};
+        reversal.touched = [...(head.untracked || []), ...(head.created || [])];
         reversal.legacyFiles = head.snapshotFormat !== SNAPSHOT_FORMAT;
       }
-      await assertFilesRestorable(reversal.fileSnapshot, reversal.legacyFiles);
       const landingView = landingOp.view || {};
+      await graph.load();
+      await settleLegacyFiles(reversal, landingView.workingCopy);
+      await assertFilesRestorable(reversal.fileSnapshot, reversal.legacyFiles);
 
       // Capture EXACTLY what's about to be overwritten, from ground truth,
       // before applying the reversal — this is what redo() re-applies
@@ -5182,6 +5465,7 @@ export async function createJJ(options) {
       // right before this undo executed.
       const diskSnapshotBeforeThisOp = await snapshotFilesystem({
         also: reversal.fileSnapshot,
+        replaces: reversal.touched,
       });
       const redoFileSnapshot =
         reversal.fileSnapshot !== undefined ? diskSnapshotBeforeThisOp : undefined;
@@ -5246,8 +5530,14 @@ export async function createJJ(options) {
               reversal.legacyFiles,
               diskSnapshotBeforeThisOp,
               undefined,
-              { untracked: reversal.untracked, wayBack: 'redo()' }
+              {
+                untracked: reversal.untracked,
+                remove: reversal.touched,
+                own: reversal.own,
+                wayBack: 'redo()',
+              }
             );
+      await warnKept(kept);
 
       const restoredFileCount =
         reversal.fileSnapshot !== undefined ? Object.keys(reversal.fileSnapshot).length : 0;
@@ -5307,6 +5597,13 @@ export async function createJJ(options) {
       const targetOp = targetOpId && ops.find((op) => op.id === targetOpId);
       const redoneView = (targetOp && targetOp.view) || {};
       const legacyFiles = undoOp.snapshotFormat !== SNAPSHOT_FORMAT;
+      if (legacyFiles && undoOp.redoFileSnapshot) {
+        await graph.load();
+        const id = redoneView.workingCopy || workingCopy.getCurrentChangeId();
+        const change = undoOp.redoChangeSnapshot?.[id] || baseGraph.nodes.get(id);
+        const { fileSnapshot, untracked } = await withoutIgnored(undoOp.redoFileSnapshot, change);
+        undoOp = { ...undoOp, redoFileSnapshot: fileSnapshot, untracked };
+      }
       await assertFilesRestorable(undoOp.redoFileSnapshot, legacyFiles);
 
       // Capture disk state right before THIS redo() mutates it — see issue
@@ -5317,7 +5614,13 @@ export async function createJJ(options) {
       // restore()/undo() scanning forward past this redo would pick up a
       // stale, wrong snapshot.
       // Files that nothing tracked, and that the operation replaces or takes away again.
-      const replaces = (undoOp.redoFileSnapshot && targetOp?.untracked) || [];
+      const replaces = undoOp.redoFileSnapshot
+        ? [
+            ...(targetOp?.untracked || []),
+            ...(targetOp?.created || []),
+            ...(undoOp.untracked || []),
+          ]
+        : [];
       const diskSnapshotBeforeThisOp = await snapshotFilesystem({
         also: undoOp.redoFileSnapshot,
         replaces,
@@ -5396,8 +5699,9 @@ export async function createJJ(options) {
               legacyFiles,
               diskSnapshotBeforeThisOp,
               undefined,
-              { untracked: undoOp.untracked, remove: replaces }
+              { untracked: undoOp.untracked, remove: replaces, own: undoOp.own || {} }
             );
+      await warnKept(kept);
 
       const restoredFileCount =
         undoOp.redoFileSnapshot !== undefined ? Object.keys(undoOp.redoFileSnapshot).length : 0;
@@ -5677,6 +5981,8 @@ export async function createJJ(options) {
 
         // Checked before anything below changes.
         const reversal = computeGraphReversal(ops, targetOp);
+        await graph.load();
+        await settleLegacyFiles(reversal, targetOp.view?.workingCopy);
         await assertFilesRestorable(reversal.fileSnapshot, reversal.legacyFiles);
 
         // Capture disk state right before THIS restore() mutates it — see
@@ -5690,6 +5996,7 @@ export async function createJJ(options) {
         // 'edit tip' lost style.css" repro.
         const diskSnapshotBeforeThisOp = await snapshotFilesystem({
           also: reversal.fileSnapshot,
+          replaces: reversal.touched,
         });
 
         // Operations written by 1.15.0 or earlier say nothing about earlier
@@ -5757,8 +6064,13 @@ export async function createJJ(options) {
                 reversal.legacyFiles,
                 diskSnapshotBeforeThisOp,
                 undefined,
-                { untracked: reversal.untracked }
+                {
+                  untracked: reversal.untracked,
+                  remove: reversal.touched,
+                  own: reversal.own,
+                }
               );
+        await warnKept(kept);
 
         return {
           restoredTo: args.operation,
@@ -5886,10 +6198,19 @@ export async function createJJ(options) {
         }
 
         // Revert working copy change if it changed
-        if (previousOp.view?.workingCopy !== targetOp.view?.workingCopy) {
-          await workingCopy.load();
-          await workingCopy.setCurrentChange(previousOp.view.workingCopy);
+        const isMoved = previousOp.view?.workingCopy !== targetOp.view?.workingCopy;
+        await graph.load();
+        await workingCopy.load();
+        const landing = isMoved && (await graph.getChange(previousOp.view?.workingCopy));
+        /** @type {Record<string, any>} */
+        const changeSnapshot = {};
+        /** @type {Record<string, string>} */
+        let onDisk = {};
+        if (landing) {
+          await recordWorkingCopy(changeSnapshot);
+          onDisk = await snapshotFilesystem({ also: await filesOf(landing) });
         }
+        if (isMoved) await workingCopy.setCurrentChange(previousOp.view.workingCopy);
 
         // Record the revert as a new operation
         await oplog.recordOperation({
@@ -5897,7 +6218,9 @@ export async function createJJ(options) {
           user: await getUserOplogInfo(),
           description: `revert operation ${args.operation}`,
           parents: [],
+          changeSnapshot,
           view: {
+            ...(landing && { fileSnapshot: onDisk }),
             bookmarks: prevBookmarks,
             tags: prevTags,
             remoteBookmarks: previousOp.view?.remoteBookmarks || {},
@@ -5905,6 +6228,14 @@ export async function createJJ(options) {
             workingCopy: previousOp.view?.workingCopy,
           },
         });
+        if (landing) {
+          const { fileSnapshot, executables } = await contentOf(
+            await graph.getChange(landing.changeId)
+          );
+          await warnKept(
+            await syncWorkingCopyFiles(fileSnapshot, landing.legacySnapshot, onDisk, executables)
+          );
+        }
 
         return {
           reverted: args.operation,
@@ -6081,8 +6412,6 @@ export async function createJJ(options) {
       const conflictsSnapshot = snapshotConflicts();
       /** @type {any[]} */
       let detectedConflicts = [];
-      /** @type {string[]} */
-      let brought = [];
       if (!graph.getAncestors(destChangeId).includes(source)) {
         const from = await modesOf(sourceChange);
         const into = await modesOf(destChange);
@@ -6092,13 +6421,6 @@ export async function createJJ(options) {
           { id: destChangeId, files: into.fileSnapshot, executables: into.executables },
           { id: source, files: from.fileSnapshot, executables: from.executables }
         );
-        const theirs = await commitFiles.trackedIn(sourceChange);
-        brought = Object.keys(merged.files).filter(
-          (name) =>
-            theirs.has(name) &&
-            (entryOf(into.fileSnapshot, name) === undefined ||
-              merged.files[name] === entryOf(from.fileSnapshot, name))
-        );
         destChange.fileSnapshot = merged.files;
         destChange.executables = merged.conflicts.reduce(keptExecutables, destChange.executables);
         detectedConflicts = merged.conflicts;
@@ -6106,7 +6428,7 @@ export async function createJJ(options) {
 
       // Update description of dest to indicate squash (middleware will sync to Git)
       destChange.description += `\n\n(squashed from ${source.slice(0, 8)})`;
-      await commitFiles.bringing(destChangeId, brought, () => graph.updateChange(destChange));
+      await graph.updateChange(destChange);
       // The source is gone: the changes above it go onto its parents, as in abandon().
       const destBefore = changeSnapshot[destChangeId];
       await reparentChildrenOnto(source, sourceChange.parents || [], changeSnapshot);
@@ -6205,7 +6527,7 @@ export async function createJJ(options) {
       // when dest is checked out: the next snapshot would drop what it got.
       if (newChangeToCheckOut) {
         const { fileSnapshot, legacySnapshot, executables } = newChangeToCheckOut;
-        warnKept(await syncWorkingCopyFiles(fileSnapshot, legacySnapshot, {}, executables));
+        await warnKept(await syncWorkingCopyFiles(fileSnapshot, legacySnapshot, {}, executables));
       }
 
       // Dispatch change:squashed event (informational)
@@ -6586,14 +6908,7 @@ export async function createJJ(options) {
         },
         divergent: false,
       };
-      const brought = await commitFiles.trackedIn(primary);
-      for (const other of others) {
-        for (const name of await commitFiles.trackedIn(other)) {
-          const isIts = entryOf(mergedSnapshot, name) === entryOf(other.fileSnapshot, name);
-          if (isIts || entryOf(primary.fileSnapshot, name) === undefined) brought.add(name);
-        }
-      }
-      await commitFiles.bringing(changeId, brought, () => graph.updateChange(convergedChange));
+      await graph.updateChange(convergedChange);
       for (const other of others) {
         await graph.deleteDivergentCopy(changeId, other.commitId);
       }
@@ -6696,8 +7011,7 @@ export async function createJJ(options) {
         timestamp: new Date().toISOString(),
       };
 
-      const brought = await commitFiles.trackedIn(backoutBase);
-      await commitFiles.bringing(backoutChangeId, brought, () => graph.addChange(backoutChange));
+      await graph.addChange(backoutChange);
 
       // Record operation
       await oplog.recordOperation({
@@ -6859,10 +7173,8 @@ export async function createJJ(options) {
         };
       }
 
-      // Snapshot current filesystem state to get the actual current changes
-      const currentSnapshot = await snapshotFilesystem();
-
-      if (!currentSnapshot || Object.keys(currentSnapshot).length === 0) {
+      const isEmpty = Object.keys(await snapshotFilesystem()).length === 0;
+      if (isEmpty && Object.keys(workingCopy.own).length === 0) {
         // Empty working copy, nothing to absorb
         return {
           absorbed: args.dryRun ? undefined : false,
@@ -6875,6 +7187,7 @@ export async function createJJ(options) {
       // just syncing the graph with reality.
       await recordWorkingCopy();
       workingChange = await graph.getChange(workingChangeId);
+      const currentSnapshot = { ...(await filesOf(workingChange)) };
 
       // Get parent snapshot to determine what's modified
       /** @type {Record<string, any>} */
@@ -6889,22 +7202,20 @@ export async function createJJ(options) {
       // Find modified files (existed in parent AND content is different)
       /** @type {Record<string, any>} */
       const modifiedFiles = {};
-      // The change took them away, and what is there now is ignored: not for another change.
-      const recorded = await commitFiles.trackedIn(workingChange);
-      const leftOut = Object.keys(currentSnapshot).filter(
-        (name) =>
-          gitBackend?.readCommitFiles &&
-          entryOf(parentSnapshot, name) !== undefined &&
-          parentSnapshot[name] !== currentSnapshot[name] &&
-          !recorded.has(name)
-      );
+      /** @type {string[]} */
+      const leftOut = [];
+      for (const name of Object.keys(parentSnapshot)) {
+        if (entryOf(currentSnapshot, name) !== undefined) continue;
+        if (!(await contents.lstat(path.join(dir, name)).catch(() => null))) continue;
+        leftOut.push(name);
+        currentSnapshot[name] = parentSnapshot[name];
+      }
       if (leftOut.length > 0) {
         console.warn(
-          `Not absorbed, as they are ignored and not tracked in the change: ${listNames(leftOut)}`
+          `Not absorbed, as they are on disk and not tracked in the change: ${listNames(leftOut)}`
         );
       }
       for (const [filePath, content] of Object.entries(currentSnapshot)) {
-        if (leftOut.includes(filePath)) continue;
         // Only count as modified if file existed in parent (not a new file)
         if (parentSnapshot[filePath] !== undefined && parentSnapshot[filePath] !== content) {
           modifiedFiles[filePath] = content;
@@ -7636,11 +7947,15 @@ export async function createJJ(options) {
           // Not through `graph`: that makes a commit and moves the branch to it. The
           // next command that records the change does.
           await baseGraph.addChange(head);
+          // Git tracks these, also when they are ignored.
+          const { files } = checkPaths(head.fileSnapshot || {});
+          Object.assign(rootChange, { fileSnapshot: files, executables: head.executables });
           await baseGraph.addChange(rootChange);
           await workingCopy.init(rootChangeId);
           await findSubmodules();
+          await workingCopy.expectFiles(Object.keys(files));
           await workingCopy.snapshot();
-          recordFiles(rootChange, await snapshotFilesystem());
+          await recordFiles(rootChange, await snapshotFilesystem());
           await baseGraph.updateChange(rootChange);
         } else {
           await graph.addChange(rootChange);
@@ -8360,18 +8675,32 @@ export async function createJJ(options) {
           );
         },
       });
-      for (const [file, entry] of Object.entries(fileSnapshotBefore)) leftFiles.set(file, entry);
+      const left = await contentWith(await graph.getChange(currentChangeId), fileSnapshotBefore);
+      for (const [file, entry] of Object.entries(left.fileSnapshot)) leftFiles.set(file, entry);
       const tracked = new Set(await workingCopy.listFiles());
-      const added = Object.keys(sourceChange.fileSnapshot || {}).filter(
-        (name) => isWorkingCopyPath(name) && !leftFiles.has(name)
-      );
-      await recordedInTheWay(added, fileSnapshotBefore);
 
       // Load source (right) files from snapshot
       if (sourceChange && sourceChange.fileSnapshot) {
         for (const [filePath, content] of Object.entries(sourceChange.fileSnapshot)) {
           rightFiles.set(filePath, content);
         }
+      }
+
+      // The user has files of his own under these names. The merge can leave them alone when
+      // it does not change the file in the change.
+      const own = Object.keys(workingCopy.own).filter((name) => leftFiles.has(name));
+      const isKept = (/** @type {string} */ name) =>
+        baseFiles.get(name) === rightFiles.get(name) ||
+        leftFiles.get(name) === rightFiles.get(name);
+      const added = [...rightFiles.keys()].filter(
+        (name) => isWorkingCopyPath(name) && !leftFiles.has(name)
+      );
+      await recordedInTheWay(
+        [...added, ...own.filter((name) => !isKept(name))],
+        fileSnapshotBefore
+      );
+      for (const name of own) {
+        for (const side of [baseFiles, leftFiles, rightFiles]) side.delete(name);
       }
 
       // Detect conflicts (v0.5: pass custom drivers and working copy dir). The
@@ -8406,10 +8735,8 @@ export async function createJJ(options) {
             { files: baseChange?.fileSnapshot || {} },
             {
               id: currentChangeId,
-              files: fileSnapshotBefore,
-              executables: Object.keys(fileSnapshotBefore).filter((file) =>
-                workingCopy.wasExecutable(file)
-              ),
+              files: left.fileSnapshot,
+              executables: left.executables,
             },
             {
               id: sourceId,
@@ -8433,9 +8760,7 @@ export async function createJJ(options) {
       }
 
       // Store detected conflicts
-      const theirs = await commitFiles.trackedIn(sourceChange);
       for (const conflict of detectedConflicts) {
-        noteTracked(conflict, theirs);
         await conflicts.addConflict(conflict);
       }
 
@@ -8447,8 +8772,7 @@ export async function createJJ(options) {
         fileConflicts: Object.fromEntries(conflicts.fileConflicts),
       };
 
-      const names = [...rightFiles.keys()].filter((name) => isWorkingCopyPath(name));
-      const brought = await bringingFrom(sourceChange, names, fileSnapshotBefore);
+      const settleOwn = await watchIgnored([...baseFiles.keys(), ...rightFiles.keys()]);
 
       // Record operation with conflicts snapshot
       await oplog.recordOperation({
@@ -8456,7 +8780,6 @@ export async function createJJ(options) {
         user: await getUserOplogInfo(),
         description: `merge ${args.source}`,
         parents: [],
-        changeSnapshot: brought.changeSnapshot,
         view: {
           bookmarks: {},
           remoteBookmarks: {},
@@ -8478,7 +8801,7 @@ export async function createJJ(options) {
         const stats = await contents.lstat(path.join(dir, filePath));
         if (stats) await workingCopy.trackFile(filePath, { size: NOT_RECORDED, mode: stats.mode });
       }
-      await brought.finish();
+      await settleOwn();
 
       return {
         merged: true,
@@ -11025,9 +11348,7 @@ export async function createJJ(options) {
           newChange.executables = await commitFiles.executables(originalChange);
         }
 
-        // What the original tracks is tracked in the copy, also when it is ignored.
-        const brought = await commitFiles.trackedIn(originalChange);
-        await commitFiles.bringing(newChangeId, brought, () => graph.addChange(newChange));
+        await graph.addChange(newChange);
         duplicatedChanges.push({
           original: changeId,
           duplicate: newChangeId,
@@ -11103,13 +11424,12 @@ export async function createJJ(options) {
       });
       const names = restoredPaths.map(withoutLeadingSlash);
       const inTheWay = await recordedInTheWay(names, fileSnapshot);
-      const brought = await bringingFrom(fromChange, names, fileSnapshot);
+      const settleOwn = await watchIgnored([...names, ...inTheWay]);
       await oplog.recordOperation({
         timestamp: new Date().toISOString(),
         user: await getUserOplogInfo(),
         description: `restore ${restoredPaths.length} path(s) from ${fromChangeId}`,
         parents: [],
-        changeSnapshot: brought.changeSnapshot,
         view: {
           bookmarks: {},
           remoteBookmarks: {},
@@ -11135,7 +11455,7 @@ export async function createJJ(options) {
         const { mtime, size, mode } = await contents.lstat(fullPath);
         await workingCopy.trackFile(withoutLeadingSlash(filePath), { mtime, size, mode });
       }
-      await brought.finish();
+      await settleOwn();
 
       return {
         from: fromChangeId,

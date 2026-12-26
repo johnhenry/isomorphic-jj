@@ -33,8 +33,8 @@ const OPERATIONS = {
       stream.on('close', resolve);
       stream.end('new');
     });
-    // It is tracked in a listener, which nothing waits for.
-    while (!(await jj.workingCopy.listFiles()).includes(name)) {
+    // It is tracked in a listener, which nothing waits for. An ignored file is not.
+    while (name === 'other.txt' && !(await jj.workingCopy.listFiles()).includes(name)) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
   },

@@ -64,12 +64,19 @@ export class WorkingCopy {
     this.state = null;
     /** @type {string[]} Files that the last snapshot() found and cannot record */
     this.refused = [];
+    /** @type {Set<string>} */
+    this.trackedAtLoad = new Set();
     /**
      * Paths of the submodules of the change that is checked out. Nothing in them is a
      * file of the change.
      * @type {string[]}
      */
     this.submodules = [];
+    /**
+     * Which of the files that are not tracked yet stay that way, such as ignored ones.
+     * @type {(names: string[]) => Promise<Set<string>>}
+     */
+    this.leaveOut = async () => new Set();
   }
 
   /**
@@ -123,6 +130,7 @@ export class WorkingCopy {
     }
 
     this.state = data;
+    this.trackedAtLoad = new Set(Object.keys(data.fileStates || {}));
   }
 
   /**
@@ -132,7 +140,22 @@ export class WorkingCopy {
    */
   async save() {
     const workspacePath = `working_copy/${this.workspaceId}/state.json`;
+    for (const name of await this.untrackedElsewhere()) delete this.state.fileStates[name];
     await this.storage.write(workspacePath, this.state);
+  }
+
+  /**
+   * @returns {Promise<string[]>} Files that are tracked here, and that another process or
+   *   instance has untracked since load()
+   */
+  async untrackedElsewhere() {
+    const now = await this.storage
+      .read(`working_copy/${this.workspaceId}/state.json`)
+      .catch(() => null);
+    if (!now?.fileStates || now === this.state) return [];
+    return [...this.trackedAtLoad].filter(
+      (name) => name in this.state.fileStates && !(name in now.fileStates)
+    );
   }
 
   /**
@@ -182,16 +205,60 @@ export class WorkingCopy {
    *
    * @param {string} path - File path relative to repo root
    * @param {Object} fileState - File state (mtime, size, mode, hash)
+   * @param {{ settled?: boolean }} [options] - `settled: false` for a file that is only
+   *   tracked as long as nothing ignores it, until a change has it. See dropIgnored() in
+   *   repository.js
    */
-  async trackFile(path, fileState) {
+  async trackFile(path, fileState, { settled = true } = {}) {
     path = validatePath(path); // Normalize path
 
     if (!this.state) {
       await this.load();
     }
 
-    this.state.fileStates[path] = fileState;
+    this.state.fileStates[path] = { ...fileState, ...(settled && { settled }) };
+    this.disown(path);
     await this.save();
+  }
+
+  /**
+   * The user's own files that nothing records, although the change that is checked out has
+   * a file of that name, or its `.gitignore` files do not name them. See findOwn() in
+   * repository.js.
+   *
+   * @returns {Record<string, string|null>} What the change has there
+   */
+  get own() {
+    return this.state?.own || {};
+  }
+
+  /** @param {Record<string, string|null>} own */
+  async setOwn(own) {
+    if (JSON.stringify(own) === JSON.stringify(this.own)) return;
+    if (Object.keys(own).length > 0) this.state.own = own;
+    else delete this.state.own;
+    await this.save();
+  }
+
+  /** @param {string} path @returns {boolean} */
+  isOwn(path) {
+    return Object.prototype.hasOwnProperty.call(this.own, path);
+  }
+
+  /** @param {string} path */
+  disown(path) {
+    if (!this.isOwn(path)) return;
+    const { [path]: _entry, ...others } = this.own;
+    this.state.own = others;
+    if (Object.keys(others).length === 0) delete this.state.own;
+  }
+
+  /**
+   * @returns {string[]} Tracked files that may have to be left out, see trackFile()
+   */
+  unsettled() {
+    const states = this.state?.fileStates || {};
+    return Object.keys(states).filter((path) => !states[path].settled);
   }
 
   /**
@@ -213,13 +280,20 @@ export class WorkingCopy {
    * @param {string} path - File path to untrack
    */
   async untrackFile(path) {
-    path = validatePath(path); // Normalize path
+    await this.untrackFiles([path]);
+  }
 
+  /** @param {string[]} paths */
+  async untrackFiles(paths) {
+    if (paths.length === 0) return;
     if (!this.state) {
       await this.load();
     }
 
-    delete this.state.fileStates[path];
+    for (const path of paths.map(validatePath)) {
+      delete this.state.fileStates[path];
+      this.disown(path);
+    }
     await this.save();
   }
 
@@ -414,8 +488,13 @@ export class WorkingCopy {
 
     /** @type {string[]} */
     const refused = [];
+    const fresh = onDisk.filter(
+      (rel) => !trackedBefore.has(rel) && this.matchesSparsePatterns(rel) && isWorkingCopyPath(rel)
+    );
+    const leftOut = fresh.length > 0 ? await this.leaveOut(fresh) : new Set();
 
     for (const rel of onDisk) {
+      if (leftOut.has(rel)) continue;
       // Respect sparse checkout: don't snapshot files outside the sparse set.
       if (!this.matchesSparsePatterns(rel)) continue;
       if (!isWorkingCopyPath(rel)) {
@@ -439,7 +518,12 @@ export class WorkingCopy {
       // some fs implementations (e.g. the in-memory mock used in tests)
       // return mtime as a plain epoch-ms number already, not a Date (see
       // mtimeMs above and issue #41).
-      const next = { mtime: mtimeMs(stats.mtime), size: stats.size, mode: stats.mode };
+      const next = {
+        mtime: mtimeMs(stats.mtime),
+        size: stats.size,
+        mode: stats.mode,
+        ...(prev?.settled && { settled: true }),
+      };
 
       if (!prev || prev.size === NOT_RECORDED) {
         this.state.fileStates[rel] = next;

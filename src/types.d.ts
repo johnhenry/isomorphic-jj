@@ -248,6 +248,7 @@ export interface Status {
   /**
    * Files in the repository directory whose name cannot be recorded, because
    * Windows or macOS would take it for something else (`git~1`, `.git.`).
+   * Also files of the user that nothing tracks, where the change has one of that name.
    */
   notRecorded: string[];
   conflicts: string[];
@@ -371,6 +372,11 @@ export interface InitOptions {
 export interface WriteArgs {
   path: string;
   data: Uint8Array | string;
+  /**
+   * Put the file in the change although `.gitignore` or another exclude file names it
+   * (matches `jj file track --include-ignored`). Without it such a file is only written to disk.
+   */
+  track?: boolean;
 }
 
 /**
@@ -388,6 +394,11 @@ export interface ReadArgs {
 export interface MoveFileArgs {
   from: string;
   to: string;
+  /**
+   * Put the file in the change although `.gitignore` or another exclude file names it
+   * (matches `jj file track --include-ignored`). Without it such a file is only written to disk.
+   */
+  track?: boolean;
 }
 
 /**
@@ -438,6 +449,11 @@ export interface ReadStreamArgs {
 export interface WriteStreamArgs {
   path: string;
   encoding?: string;
+  /**
+   * Put the file in the change although `.gitignore` or another exclude file names it
+   * (matches `jj file track --include-ignored`). Without it such a file is only written to disk.
+   */
+  track?: boolean;
 }
 
 /**
@@ -1393,9 +1409,7 @@ export interface JJ extends EventTarget {
     push(args?: RemotePushArgs): Promise<{ mismatched?: CommitMismatch[]; [key: string]: any }>;
     /** Also needed to go on after `GIT_HEAD_MOVED`: a commit was made with Git. */
     import(): Promise<{ imported: string[] }>;
-    export(
-      args?: GitExportArgs
-    ): Promise<{ exported: string[]; mismatched?: CommitMismatch[] }>;
+    export(args?: GitExportArgs): Promise<{ exported: string[]; mismatched?: CommitMismatch[] }>;
     clone(args: GitCloneArgs): Promise<{ url: string; directory: string; ref: string }>;
     root(): Promise<{ root: string; gitDir: string }>;
     remote: {

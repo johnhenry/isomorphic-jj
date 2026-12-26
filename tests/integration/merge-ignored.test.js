@@ -124,11 +124,8 @@ test('an ignored file with that name stays, and stays out', async () => {
   await start();
   fs.writeFileSync(at('k'), 'mine');
   await jj.describe({ message: 'own' });
-  const { conflicts } = await jj.merge({ source: P });
-  expect(conflicts).toMatchObject([{ path: 'k' }]);
-  await jj.describe({ message: 'with a conflict' });
-  expect(await inCommit('k')).toBe(null);
-  await jj.conflicts.resolve({ conflictId: conflicts[0].conflictId, strategy: 'ours' });
+  // As `git merge` does.
+  await expect(jj.merge({ source: P })).rejects.toMatchObject({ code: 'FILE_RESTORE_FAILED' });
   await jj.describe({ message: 'mine' });
   expect(await inCommit('k')).toBe(null);
   expect(fs.readFileSync(at('k'), 'utf8')).toBe('mine');
@@ -136,7 +133,7 @@ test('an ignored file with that name stays, and stays out', async () => {
 
 test('the file of the other side is in when it is chosen in a conflict', async () => {
   await start({ autoSnapshot: false });
-  await jj.write({ path: 'k', data: 'mine' });
+  await jj.write({ path: 'k', data: 'mine', track: true });
   const { conflicts } = await jj.merge({ source: P });
   await jj.conflicts.resolve({ conflictId: conflicts[0].conflictId, resolution: 'of P' });
   await jj.describe({ message: 'of P' });

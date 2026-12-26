@@ -717,15 +717,28 @@ They are recorded in the change that you leave and then replaced, and a warning 
 `undo()` brings them back. Nothing is touched, and `notRestored` and a warning name the
 files of the change that are not on disk, when something there
 
-- is ignored,
+- is ignored, and the change that you leave does not track it,
 - belongs to a nested repository, or is in `node_modules`,
 - cannot be read, is over 2 GiB, or is a pipe or a socket,
 - or is not tracked, with `autoSnapshot: false`.
 
-The next command records what is on disk under the names in `notRestored` in the change
-instead, or the change without them. That is so for ignored files too: the change tracks the
-name, and `git.export()` puts what it records on the branch. To keep them out, call `undo()`
-before any other command, move them somewhere else, and try again. `new()`, `abandon()`,
+For an ignored file, and with `autoSnapshot: false` for one that is not tracked, that is safe:
+your file stays on disk, no command puts it in a change, `status()` has it in `notRecorded`, and
+the change keeps its own version of the file. To get that version, move your file somewhere else and call
+`restore({ from: changeId, paths })` with the ID of the change; to put yours in the change, call
+`write({ path, data, track: true })`. For the others, the next command records what is on disk
+under the names in the change instead, or the change without them. To keep that out, call
+`undo()` before any other command, move them somewhere else, and try again. The warning says
+which of the two it is.
+
+**Ignored files belong to the working copy and not to a change**, as in `jj`. An ignored file
+that nothing tracks stays on disk as it is when you check out another change, and no change
+has it. Ignored are the names in `.gitignore`, `.git/info/exclude` and Git's own global file
+(`core.excludesFile`, or `~/.config/git/ignore`). A file that a change tracks stays tracked when
+a rule names it later. When a command takes a rule away, the files it named stay out, with a
+warning; when you take it away yourself, they are recorded like any new file.
+
+`new()`, `abandon()`,
 `undo()`, `redo()` and `operations.restore()` do the same; `merge()` and `restore()` throw
 `FILE_RESTORE_FAILED` instead and change nothing.
 
@@ -1199,10 +1212,14 @@ Write file to working copy.
   path: string;          // File path
   data: string | Uint8Array;  // File content
   encoding?: string;     // Text encoding (default: 'utf-8')
+  track?: boolean;       // Put an ignored file in the change too (default: false)
 }
 ```
 
 **Returns**: `Promise<void>`
+
+A file that `.gitignore` names, and that the change does not track, is written to disk only. With
+`track: true` it is in the change, as with `jj file track --include-ignored`.
 
 **Example**:
 ```javascript
@@ -1287,10 +1304,14 @@ Move or rename a file.
 {
   from: string;          // Source path
   to: string;            // Destination path
+  track?: boolean;       // Keep tracking it under an ignored name (default: false)
 }
 ```
 
 **Returns**: `Promise<void>`
+
+Under a name that `.gitignore` has, the file is not in the change any more, and a warning says
+so. With `track: true` it stays in the change.
 
 **Example**:
 ```javascript
@@ -1851,7 +1872,7 @@ await jj.new({ parents: [change.changeId] });
 
 What you changed since the last `describe()` is in the change that was checked out before, also when the Git commit has it too. A switch to an older branch, a new branch and `git reset` to an earlier commit need none of this.
 
-A Git commit is made from the files recorded in its change, with `.gitignore` applied to files that Git does not track yet. A file that the change took away is not tracked in it, also when a parent has it, so an ignored one that you put there again stays out. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`. They also print a warning for every change whose files have the markers of an unresolved conflict, because its commit has them too.
+A Git commit has exactly the files that its change tracks. An ignored file is tracked only when Git tracked it before `git.init()` or in an imported commit, or when you asked for it with `track: true`, so any other one stays out, also when a parent has a file with that name. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`. They also print a warning for every change whose files have the markers of an unresolved conflict, because its commit has them too.
 
 ---
 
@@ -2024,14 +2045,11 @@ const markers = await jj.conflicts.markers({
   style: 'diff3'
 });
 console.log(markers);
-// <<<<<<< ours
-// our content
+// // our content
 // ||||||| base
 // base content
-// =======
-// their content
-// >>>>>>> theirs
-```
+// // their content
+// ```
 
 ---
 
@@ -2581,6 +2599,7 @@ Like `write()`, it records an operation first, with the content that the file ha
 {
   path: string;
   encoding?: string;
+  track?: boolean;       // As for write()
 }
 ```
 

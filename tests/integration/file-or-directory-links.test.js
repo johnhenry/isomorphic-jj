@@ -97,7 +97,7 @@ test.each([
   await run(link);
   expect(fs.readFileSync(at('d/private/.env'), 'utf8')).toBe('SECRET');
   expect(await shapeOf(mine)).toEqual([]);
-  expect(warn.mock.calls.join()).toMatch(/Left as they are.*: d\./);
+  expect(warn.mock.calls.join()).toMatch(/are in the place of .*, and stay: d\./);
   await jj.edit({ changeId: mine });
   await jj.git.export();
   expect(await shapeOf(mine)).toEqual([]);
@@ -239,7 +239,8 @@ describe.each([['../outside'], ['nowhere'], ['other'], ['work.txt']])(
       replace();
       const { notRestored } = await jj.edit({ changeId: source });
       expect(notRestored).toBeUndefined();
-      expect(await shapeOf(mine)).toEqual(['link']);
+      // An ignored link is not in the change, but undo() brings it back too.
+      expect(await shapeOf(mine)).toEqual(ignored ? [] : ['link']);
       expect(fs.readFileSync(at('d/g'), 'utf8')).toBe('more');
       await jj.describe({ message: 'source again' });
       expect(await shapeOf(source)).toEqual(['d/f: 2', 'd/g: more']);

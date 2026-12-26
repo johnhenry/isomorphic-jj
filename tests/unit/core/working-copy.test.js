@@ -107,7 +107,7 @@ describe('WorkingCopy', () => {
       await workingCopy.trackFile('src/test.js', fileState);
 
       const state = await workingCopy.getState();
-      expect(state.fileStates['src/test.js']).toEqual(fileState);
+      expect(state.fileStates['src/test.js']).toMatchObject(fileState);
     });
 
     it('should update existing file state', async () => {
@@ -127,7 +127,7 @@ describe('WorkingCopy', () => {
       await workingCopy.trackFile('src/test.js', updatedState);
 
       const state = await workingCopy.getState();
-      expect(state.fileStates['src/test.js']).toEqual(updatedState);
+      expect(state.fileStates['src/test.js']).toMatchObject(updatedState);
     });
   });
 

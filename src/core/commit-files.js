@@ -6,10 +6,10 @@
  * index: those belong to whatever is checked out now, and to the user
  * (issue #82).
  *
+ * A file is in the snapshot because it is tracked: what `.gitignore` names was left out
+ * before (see leaveOut() in repository.js), and is no question here.
+ *
  * A commit differs from the snapshot in these cases only:
- *   - a file that `.gitignore` names is left out, unless the change's previous
- *     commit has it, as in Git, or it is the one that a parent got since then, or it was
- *     brought in from a change that has it (see bringing());
  *   - files outside the sparse patterns, which a snapshot leaves out, are taken
  *     from the previous commit;
  *   - submodules, which a snapshot does not know, are taken from it too.
@@ -75,8 +75,6 @@ export class CommitFiles {
     this.workingCopy = workingCopy;
     /** Commits read last, by ID. @type {Map<string, GitCommit>} */
     this.commits = new Map();
-    /** @type {Map<string, Set<string>>} By change ID, see bringing() */
-    this.brought = new Map();
     /** Blobs written last, by path. @type {Map<string, { entry: string, oid: string }>} */
     this.blobs = new Map();
   }
@@ -225,57 +223,6 @@ export class CommitFiles {
   }
 
   /**
-   * @param {any} change
-   * @returns {Promise<Set<string>>} The files that its commit has. An ignored file that is
-   *   in the snapshot only is not one of them
-   */
-  async trackedIn(change) {
-    if (!change || !this.backend?.readCommitFiles) return new Set();
-    const files = (await this.commitOf(change))?.files || new Map();
-    return new Set([...files.keys()].filter((name) => files.get(name).mode !== SUBMODULE));
-  }
-
-  /**
-   * Make commits of a change that gets files from another one, which is not its parent. They
-   * are tracked there, so they belong in its commit, whatever its `.gitignore` says. This is
-   * stored nowhere: from then on they are tracked because the commit of the change has them,
-   * and when the operation fails, nothing stays behind that would let in a later file.
-   *
-   * @template T
-   * @param {string} changeId
-   * @param {Iterable<string>} names
-   * @param {() => Promise<T>} run
-   * @returns {Promise<T>}
-   */
-  async bringing(changeId, names, run) {
-    this.brought.set(changeId, new Set(names));
-    try {
-      return await run();
-    } finally {
-      this.brought.delete(changeId);
-    }
-  }
-
-  /**
-   * @param {string} entry
-   * @param {GitFile[]} files
-   * @returns {Promise<boolean>} Whether one of the files has the content of the entry
-   */
-  async isOneOf(entry, files) {
-    if (isUnreadable(entry)) return false;
-    const bytes = await this.contents.bytes(entry).catch(() => null);
-    for (const { oid, mode } of files) {
-      if (!bytes || mode === SUBMODULE) continue;
-      const { data } = await this.backend.getObject(oid).catch(() => ({ data: null }));
-      if (!data) continue;
-      for (const own of [bytes, withoutCarriageReturns(bytes)]) {
-        if (data.length === own.length && own.every((byte, i) => byte === data[i])) return true;
-      }
-    }
-    return false;
-  }
-
-  /**
    * Older versions recorded names that Git does not check out, such as `git~1`,
    * and names with a leading slash.
    *
@@ -341,50 +288,11 @@ export class CommitFiles {
       if (!isInTheWay) files.set(filePath, file);
     }
 
-    const brought = this.brought.get(change.changeId);
-    // A file that the change took away is not tracked in it, also when a parent has it. One
-    // that a parent got since then, as after rebase() or merge(), is, when it is the parent's.
-    // An ignored file of the user's own with that name stays out.
-    const before = own ? await this.commitsWithIds(own.parents) : [];
-    const untracked = [];
-    const differing = [];
-    for (const name of names) {
-      if (own?.files.has(name) || brought?.has(name)) continue;
-      const theirs = parents.flatMap((commit) => commit.files.get(name) || []);
-      if (theirs.length > 0 && !own && theirs.length === parents.length) continue;
-      const isNew = theirs.length > 0 && !before.some((commit) => commit.files.has(name));
-      if (isNew && (await this.isOneOf(snapshot[name], theirs))) continue;
-      untracked.push(name);
-      if (isNew) differing.push(name);
-    }
-    const ignored = await this.backend.ignoredFiles(
-      untracked,
-      async (/** @type {string} */ name) => {
-        const entry = entryOf(snapshot, name);
-        // Git reads no `.gitignore` that is a link.
-        if (entry !== undefined) {
-          return linkTarget(entry) === null ? this.contents.text(entry).catch(() => null) : null;
-        }
-        const outside = files.get(name);
-        return outside && outside.mode !== '120000'
-          ? utf8Decode((await this.backend.getObject(outside.oid)).data)
-          : null;
-      }
-    );
-
-    const leftOut = differing.filter((name) => ignored.has(name));
-    if (leftOut.length > 0) {
-      console.warn(
-        `Not in the Git commit of change ${change.changeId.slice(0, 8)}, as it is ignored and not the file that a parent has: ${leftOut.join(', ')}`
-      );
-    }
-
     const autocrlf = await this.backend.convertsLineEndings?.();
     const executables = change.executables && new Set(change.executables);
     /** @type {string[]} */
     const uncertain = [];
     for (const [filePath, entry] of Object.entries(snapshot)) {
-      if (ignored.has(filePath)) continue;
       const last = own?.files.get(filePath) || parents[0]?.files.get(filePath);
       const executable = executables
         ? executables.has(filePath)

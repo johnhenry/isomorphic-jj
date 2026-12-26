@@ -158,7 +158,11 @@ describe.each(kinds)('%s', (kind, name, make) => {
     await run(target);
     expect(see()).toEqual(before);
     expect(fs.readFileSync(at('other'), 'utf8')).toBe('other\n');
-    expect(warnings()).toMatch(`Left as they are, their content is not in the change: ${name}. `);
+    expect(warnings()).toMatch(
+      new RegExp(
+        `(Left as they are, their content is not in the change|and stay): ${name.replace('.', '\\.')}\\. `
+      )
+    );
     for (const file of await namesInGit(mine)) expect(file.startsWith(place)).toBe(false);
     const files = Object.keys((await jj.graph.getChange(mine)).fileSnapshot);
     expect(files.filter((file) => file.startsWith(`${place}/`) || file === place)).toEqual([]);
@@ -244,7 +248,7 @@ test.each([true, false])('undo() twice and redo() twice keep it, autoSnapshot %s
 test.each([
   ['cfg', 'cfg'],
   ['conf', 'conf/key'],
-])('says that an ignored file in the place of %s gets recorded: %s', async (name, own) => {
+])('an ignored file in the place of %s stays, and stays out: %s', async (name, own) => {
   await jj.write({ path: name, data: 'old\n' });
   await jj.describe({ message: 'tracks it' });
   const target = checkedOut();
@@ -261,17 +265,22 @@ test.each([
     warn.mockClear();
     await run();
     expect(look()[own]).toBe('private\n');
-    expect(warnings()).toMatch(
-      new RegExp(`: ${name}\\. The next command records what is on disk.*even if it is ignored`)
-    );
+    expect(warnings()).toMatch(`and stay: ${name}. The change keeps its version of them.`);
+    await jj.describe({ message: 'later' });
+    const { fileSnapshot } = await jj.graph.getChange(checkedOut());
+    expect([fileSnapshot[name], fileSnapshot[own]]).toEqual([
+      'old\n',
+      name === own ? 'old\n' : undefined,
+    ]);
+    await jj.undo();
     await jj.undo();
   }
-  // The way to keep it out that the warning names.
+  // The way to get the other version that the warning names.
   await jj.edit({ changeId: target });
-  await jj.undo();
   fs.renameSync(at(own), `${dir}-kept`);
   if (own !== name) fs.rmdirSync(at(name));
-  await jj.edit({ changeId: target });
+  await jj.restore({ from: target, paths: [name] });
+  expect(look()[name]).toBe('old\n');
   await jj.status();
   fs.rmSync(`${dir}-kept`);
   expect((await jj.graph.getChange(target)).fileSnapshot[name]).toBe('old\n');

@@ -208,29 +208,41 @@
 - A change keeps its Git commit when nothing in it is different. `edit()` of a change
   made from a commit of your own made that commit again
   ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
-- An ignored file could get into a commit: when a change took a file away and `.gitignore`
-  names it, and you put one with that name there again, for example a private `cfg`, the
-  next `describe()`, `status()`, `commit()` or `snapshot()` recorded it in the Git commit,
-  because the commit of the parent has a file with that name. All earlier versions do it.
-  It stays out now, and `absorb()` leaves it out too, with a warning. `write()` of such a
-  file puts it in the commit, as you ask for it. Known exceptions, which still commit what
-  is on disk under that name:
-  - `duplicate()` of such a change, and `squash()` of it into the change that has the file;
-  - any command after the change that has the file, or a new one on top of it, was checked
-    out: with `edit()`, `prev()`, `new({ parents })`, or `abandon()` of the change that took
-    the file away. A warning names the file then
-    ([#135](https://github.com/johnhenry/isomorphic-jj/issues/135));
-  - when the rule in `.gitignore` is gone, also without your editing it: `rebase()` of a
-    change above onto one without the rule (the text can be between conflict markers then),
-    `operations.restore()` to a state before the rule, and `restore({ from })` of all files,
-    which also brings back the `.gitignore` from there;
-  - when you deleted a tracked file without `remove()`, and put another one there before any
-    command recorded that. That counts as an edit of the file.
-
-  Move the private file away before those. From a change that has it already it goes away
-  when you delete the file, call `describe()`, and put the file there again. To see
-  whether it happened to you, look at `git log --all --stat -- <file>`; a secret that was
-  pushed has to be changed.
+- An ignored file could get into a Git commit, and on a branch with the next export. All
+  earlier versions do it. A change recorded every file on disk, also the ignored ones, and
+  what was left out of its commit was worked out again for each commit. When a change took a
+  file away, `.gitignore` names it, and you put one with that name there again, for example a
+  private `cfg`, the next command committed it. So could `squash()`, `merge()`, `rebase()`,
+  `duplicate()` and `restore()` of a change that was made while an ignored file was on disk. A
+  change now has only the files that it tracks. One thing is as before, as in Git: a file that
+  the change tracks stays tracked, so when you delete it without `remove()`, and put a private
+  one there before a command such as `describe()` or `status()` recorded that, it counts as an
+  edit. To see whether it happened to you, look at `git log --all --stat -- <file>`; a secret
+  that was pushed has to be changed.
+- A file that only Git's global exclude file names (`core.excludesFile`, or
+  `~/.config/git/ignore`) was committed. It stays out now, as for Git. An exclude file that
+  cannot be read gives a warning. All these rules also hold when `createJJ()` is called
+  without `git`.
+- An instance that stays open reads the changes and the working-copy state again when another
+  instance or process wrote them. It went on with what it had read first, and wrote that back.
+  Two processes that write at the same time are still not kept apart; see the README.
+- **Changed**: ignored files belong to the working copy and not to a change, as in `jj`.
+  - `edit()`, `new()` and `prev()` leave them on disk as they are. Before, each change had its
+    own copy, and going back to a change brought back the content from then. `undo()` still
+    does.
+  - `write()` and `writeStream()` of an ignored name that the change does not track write to
+    disk only, and `moveFile()` to such a name takes the file out of the change, with a
+    warning. `track: true` puts it in the change, as `jj file track --include-ignored` does.
+  - When a change has a file under the name of your ignored one, yours stays, a warning names
+    it, `status()` has it in `notRecorded`, and the change keeps its own version
+    ([#135](https://github.com/johnhenry/isomorphic-jj/issues/135)).
+  - A command that takes a rule out of `.gitignore`, such as `rebase()` or `restore()`, does not
+    put the files it named in the change. A warning names them.
+  - A repository of 1.15.0 or earlier is changed once, when it is opened: ignored files that
+    are not in the commit of their change are taken out of the change. A warning names those
+    that may have been tracked. The content from then is kept apart, in `.jj` only, and is put
+    on disk when you check out the change the next time and nothing has the name. This does not
+    change the storage version.
 
 - `merge()`, `squash()`, `restore()`, `converge()` and `backout()` keep a file that the
   other change tracks when the `.gitignore` of the change it comes to names it, as
@@ -238,9 +250,6 @@
   ([#136](https://github.com/johnhenry/isomorphic-jj/issues/136)).
   The copy that `duplicate()` makes has the ignored files that the original tracks
   ([#137](https://github.com/johnhenry/isomorphic-jj/issues/137)).
-  One case is left: when the program is killed after `merge()` or `restore()` wrote such a
-  file and before it was recorded, the file is on disk but not in the commit, and nothing
-  warns. Call `describe()` then, and do the `merge()` or `restore()` again.
 - `write()`, `writeStream()`, `moveFile()` and `remove()` record the content that they
   replace, also of an ignored file and, with `autoSnapshot: false`, of a file that nothing
   tracks. `undo()` brings it back, and the file is not tracked then. `writeStream()` recorded
@@ -329,9 +338,10 @@
 - What is on disk stays when a command would have to put a file or a directory in its
   place and it is ignored, in a nested repository, a pipe or a socket, over 2 GiB or not
   readable. With `autoSnapshot: false`, so does everything that nothing tracks. `edit()`
-  and `new()` print a warning then. The next command records what is on disk under the names
-  in it, even if it is ignored, or the change without them; to keep it out, call `undo()`
-  first. `merge()` and `restore()` throw
+  and `new()` print a warning then. An ignored file, and with `autoSnapshot: false` one that
+  nothing tracks, stays out of the change; for the others the next command records what is on
+  disk under the names in the warning, or the change without them, so call `undo()` first to
+  keep that out. `merge()` and `restore()` throw
   `FILE_RESTORE_FAILED` and change nothing. An ignored file that nothing tracked was
   replaced, and recorded in the change that was left
   ([#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).
