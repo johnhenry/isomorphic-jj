@@ -1877,6 +1877,7 @@ export async function createJJ(options) {
    * @returns {Promise<Array<Map<string, string[]>>>} Nearest first
    */
   const linesOf = async (ids, past = {}) => {
+    const cache = {};
     const changeOf = new Map();
     for (const [id, change] of baseGraph.nodes) {
       if (id === change.changeId) changeOf.set(change.commitId, id);
@@ -1888,7 +1889,7 @@ export async function createJJ(options) {
       let node = seen.get(id);
       if (!node) {
         const change = past[id] || baseGraph.nodes.get(id);
-        const commit = change ? null : await gitBackend?.readHistory?.(id);
+        const commit = change ? null : await gitBackend?.readHistory?.(id, cache);
         const commits = change ? change.importedParents : commit?.parents;
         const parents =
           change?.parents?.length > 0

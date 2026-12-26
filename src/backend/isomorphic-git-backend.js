@@ -472,14 +472,16 @@ export class IsomorphicGitBackend {
 
   /**
    * @param {string} commitId
+   * @param {object} [cache] - The same one for all commits of a walk. Without it, the index
+   *   of a pack is read again for each
    * @returns {Promise<{ parents: string[], time: number }|null>} null for a commit that a
    *   shallow clone does not have
    */
-  async readHistory(commitId) {
+  async readHistory(commitId, cache = {}) {
     const { fs, dir } = this;
     let found = this.history.get(commitId);
     if (!found) {
-      const read = await git.readCommit({ fs, dir, oid: commitId }).catch(() => null);
+      const read = await git.readCommit({ fs, dir, cache, oid: commitId }).catch(() => null);
       if (!read) return null;
       found = { parents: read.commit.parent, time: read.commit.committer.timestamp };
       this.history.set(commitId, found);
