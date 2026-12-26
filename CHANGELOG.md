@@ -212,9 +212,17 @@
   names it, and you put one with that name there again, for example a private `cfg`, the
   next `describe()`, `status()`, `commit()` or `snapshot()` recorded it in the Git commit,
   because the commit of the parent has a file with that name. All earlier versions do it.
-  It stays out now. From a change that has it already it goes away when you delete the file,
+  It stays out now, with three exceptions: `duplicate()` of such a change, `squash()` of it
+  into the change that has the file, and `edit()` of the change that has the file while the
+  private one is on disk, followed by any command, still put it in a commit. Only `edit()`
+  warns ([#135](https://github.com/johnhenry/isomorphic-jj/issues/135)). Move the private file
+  away before those. From a change that has it already it goes away when you delete the file,
   call `describe()`, and put the file there again. To see whether it happened to you, look at
   `git log --all --stat -- <file>`; a secret that was pushed has to be changed.
+- `merge()`, `squash()`, `restore()`, `converge()` and `backout()` keep a file that the
+  other change tracks when the `.gitignore` of the change it comes to names it, as
+  `git merge` does. An ignored file that nothing tracks still stays out
+  ([#136](https://github.com/johnhenry/isomorphic-jj/issues/136)).
 - `git.export()` records the working copy first. After `merge()`, `restore()` or
   `write()` without another command, the branch had a commit without their result
   ([#134](https://github.com/johnhenry/isomorphic-jj/issues/134)).

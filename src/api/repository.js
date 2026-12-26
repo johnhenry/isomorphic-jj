@@ -528,6 +528,16 @@ export async function createJJ(options) {
   };
 
   /**
+   * @param {any} change - See CommitFiles.bringIn()
+   * @param {(name: string) => boolean} isDone - Whether to forget it
+   */
+  const forgetBroughtIn = (change, isDone) => {
+    const left = Object.entries(change.broughtIn || {}).filter(([name]) => !isDone(name));
+    if (left.length > 0) change.broughtIn = Object.fromEntries(left);
+    else delete change.broughtIn;
+  };
+
+  /**
    * Make a snapshot just taken from disk the content of the working-copy change.
    *
    * @param {any} change
@@ -539,6 +549,7 @@ export async function createJJ(options) {
       workingCopy.wasExecutable(name)
     );
     delete change.legacySnapshot;
+    forgetBroughtIn(change, (name) => entryOf(fileSnapshot, name) === undefined);
     // With sparse patterns, the snapshot lacks the files outside them.
     if (workingCopy.getSparsePatterns().length === 0) delete change.outsideSparse;
   };
@@ -2333,6 +2344,7 @@ export async function createJJ(options) {
     if (!tree && gitBackend.writeTree) {
       const plan = await commitFiles.plan(change);
       uncertain = plan.uncertain;
+      forgetBroughtIn(change, (name) => plan.files.has(name));
       tree = await gitBackend.writeTree(plan.files);
     } else if (!tree) {
       // A custom backend that can only commit what is on disk.
@@ -5942,6 +5954,12 @@ export async function createJJ(options) {
           { id: destChangeId, files: into.fileSnapshot, executables: into.executables },
           { id: source, files: from.fileSnapshot, executables: from.executables }
         );
+        await commitFiles.bringIn(
+          destChange,
+          sourceChange,
+          Object.keys(merged.files),
+          into.fileSnapshot
+        );
         destChange.fileSnapshot = merged.files;
         destChange.executables = merged.conflicts.reduce(keptExecutables, destChange.executables);
         detectedConflicts = merged.conflicts;
@@ -6429,6 +6447,11 @@ export async function createJJ(options) {
         },
         divergent: false,
       };
+      const names = Object.keys(mergedSnapshot);
+      await commitFiles.bringIn(convergedChange, primary, names, {});
+      for (const other of others) {
+        await commitFiles.bringIn(convergedChange, other, names, primary.fileSnapshot || {});
+      }
       await graph.updateChange(convergedChange);
       for (const other of others) {
         await graph.deleteDivergentCopy(changeId, other.commitId);
@@ -6532,6 +6555,7 @@ export async function createJJ(options) {
         timestamp: new Date().toISOString(),
       };
 
+      await commitFiles.bringIn(backoutChange, backoutBase, Object.keys(backoutSnapshot), {});
       await graph.addChange(backoutChange);
 
       // Record operation
@@ -8264,6 +8288,14 @@ export async function createJJ(options) {
         conflicts: Object.fromEntries(conflicts.conflicts),
         fileConflicts: Object.fromEntries(conflicts.fileConflicts),
       };
+
+      // The next command records the files, and makes the commit.
+      const currentChange = await graph.getChange(currentChangeId);
+      const names = [...rightFiles.keys()].filter((name) => isWorkingCopyPath(name));
+      const inPlace = { ...baseChange?.fileSnapshot, ...fileSnapshotBefore };
+      if (await commitFiles.bringIn(currentChange, sourceChange, names, inPlace)) {
+        await baseGraph.updateChange(currentChange);
+      }
 
       // Record operation with conflicts snapshot
       await oplog.recordOperation({
@@ -10914,6 +10946,10 @@ export async function createJJ(options) {
       });
       const names = restoredPaths.map(withoutLeadingSlash);
       const inTheWay = await recordedInTheWay(names, fileSnapshot);
+      const current = await graph.getChange(workingCopy.getCurrentChangeId());
+      if (await commitFiles.bringIn(current, fromChange, names, fileSnapshot)) {
+        await baseGraph.updateChange(current);
+      }
       await oplog.recordOperation({
         timestamp: new Date().toISOString(),
         user: await getUserOplogInfo(),

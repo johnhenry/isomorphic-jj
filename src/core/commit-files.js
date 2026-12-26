@@ -8,7 +8,8 @@
  *
  * A commit differs from the snapshot in these cases only:
  *   - a file that `.gitignore` names is left out, unless the change's previous
- *     commit has it, as in Git, or it is the one that a parent got since then;
+ *     commit has it, as in Git, or it is the one that a parent got since then, or it was
+ *     brought in from a change that has it (see bringIn());
  *   - files outside the sparse patterns, which a snapshot leaves out, are taken
  *     from the previous commit;
  *   - submodules, which a snapshot does not know, are taken from it too.
@@ -222,6 +223,36 @@ export class CommitFiles {
   }
 
   /**
+   * Note which files a change gets from another one that is not its parent. They are
+   * tracked there, so they belong in the commit of the change, whatever its `.gitignore`
+   * says. Once a commit has them, the note is not needed any more.
+   *
+   * @param {any} change - Gets `broughtIn`: null by name, or the file that it has to be,
+   *   where another one may be in the place
+   * @param {any} source
+   * @param {string[]} names - The files it gets, if the source tracks them
+   * @param {Record<string, string>} inPlace - What may be there instead
+   * @returns {Promise<boolean>} Whether there are any
+   */
+  async bringIn(change, source, names, inPlace) {
+    if (!change || !this.backend?.readCommitFiles) return false;
+    const own = (await this.commitOf(change))?.files;
+    const tracked = (await this.commitOf(source))?.files;
+    /** @type {Record<string, GitFile|null>} */
+    const found = {};
+    for (const name of names) {
+      const file = tracked?.get(name);
+      if (!file || file.mode === SUBMODULE || own?.has(name)) continue;
+      if (change.broughtIn?.[name] === null) continue;
+      const isAlone = entryOf(inPlace, name) === undefined;
+      found[name] = isAlone ? null : { oid: file.oid, mode: file.mode };
+    }
+    if (Object.keys(found).length === 0) return false;
+    change.broughtIn = { ...change.broughtIn, ...found };
+    return true;
+  }
+
+  /**
    * @param {string} entry
    * @param {GitFile[]} files
    * @returns {Promise<boolean>} Whether one of the files has the content of the entry
@@ -305,6 +336,11 @@ export class CommitFiles {
       if (!isInTheWay) files.set(filePath, file);
     }
 
+    const brought = new Set();
+    for (const [name, file] of Object.entries(change.broughtIn || {})) {
+      const entry = entryOf(snapshot, name);
+      if (!file || (entry !== undefined && (await this.isOneOf(entry, [file])))) brought.add(name);
+    }
     // A file that the change took away is not tracked in it, also when a parent has it. One
     // that a parent got since then, as after rebase() or merge(), is, when it is the parent's.
     // An ignored file of the user's own with that name stays out.
@@ -312,7 +348,7 @@ export class CommitFiles {
     const untracked = [];
     const differing = [];
     for (const name of names) {
-      if (own?.files.has(name)) continue;
+      if (own?.files.has(name) || brought.has(name)) continue;
       const theirs = parents.flatMap((commit) => commit.files.get(name) || []);
       if (theirs.length > 0 && !own) continue;
       const isNew = theirs.length > 0 && !before.some((commit) => commit.files.has(name));
