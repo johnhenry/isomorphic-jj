@@ -12132,6 +12132,7 @@ export async function createJJ(options) {
   for (const name of [
     'absorb',
     'abandon',
+    'backout', // and revert(), which calls it
     'converge',
     'describe',
     'metaedit',

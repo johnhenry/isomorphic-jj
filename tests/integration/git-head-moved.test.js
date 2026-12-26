@@ -123,6 +123,8 @@ describe.each(cases)('%s with Git, %s', (name, when) => {
       snapshot: () => jj.snapshot(),
       split: () => jj.split({ changeId }),
       abandon: () => jj.abandon({ changeId }),
+      backout: () => jj.backout({ revision: changeId }),
+      revert: () => jj.revert({ revision: changeId }),
       metaedit: () => jj.metaedit({ changeId, message: 'x' }),
     };
     for (const attempt of Object.values(attempts)) {
