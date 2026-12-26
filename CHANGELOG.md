@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+Before you upgrade:
+
+- `abandon()` takes the work of the change out of the changes above it, and off the disk when
+  the checked-out change is above it. `abandon({ changeId, restoreDescendants: true })` does
+  what it did before.
+- `new()` with several parents has the files of all of them, and conflicts where they
+  differ. It had those of the first one only.
+- `git.export()` can leave a branch where it is. Look at `left` in the result, and give
+  `force: 'main'` to export that one anyway.
+- A string, an array, a number or `null` in the place of the arguments object throws
+  `INVALID_ARGUMENT`. `abandon('id')` abandoned the working copy; write
+  `abandon({ changeId: 'id' })`.
+
 ### Changed
 
 - `abandon()` takes what the change did out of the changes above it too, as `jj` does. They
