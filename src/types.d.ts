@@ -1563,6 +1563,8 @@ export interface JJ extends EventTarget {
     from: ChangeID;
     to: ChangeID;
     restoredPaths: string[];
+    /** When the files come from several parents that differ. */
+    conflicts?: Conflict[];
   }>;
   parallelize(args: ParallelizeArgs): Promise<{
     parallelized: Array<{

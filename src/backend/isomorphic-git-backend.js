@@ -61,6 +61,8 @@ export class IsomorphicGitBackend {
     this.fs = fs;
     this.http = http;
     this.dir = dir;
+    /** Parents of commits, by commit ID. @type {Map<string, string[]>} */
+    this.parents = new Map();
   }
 
   /**
@@ -470,18 +472,18 @@ export class IsomorphicGitBackend {
 
   /**
    * @param {string} commitId
-   * @param {string[]} others
-   * @returns {Promise<string|undefined>} The newest commit that it has in common with the
-   *   first of the others that has one
+   * @returns {Promise<string[]>} None for a commit that a shallow clone does not have
    */
-  async mergeBase(commitId, others) {
+  async commitParents(commitId) {
     const { fs, dir } = this;
-    for (const other of others) {
-      const oids = [other, commitId];
-      const [base] = await git.findMergeBase({ fs, dir, oids }).catch(() => []);
-      if (base) return base;
+    let parents = this.parents.get(commitId);
+    if (!parents) {
+      const read = await git.readCommit({ fs, dir, oid: commitId }).catch(() => null);
+      if (!read) return [];
+      parents = read.commit.parent;
+      this.parents.set(commitId, parents);
     }
-    return undefined;
+    return parents;
   }
 
   /**

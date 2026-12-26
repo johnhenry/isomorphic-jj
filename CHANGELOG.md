@@ -24,7 +24,9 @@
   differ there is a conflict, also when one has a file and the other a directory; `new()`
   returns `conflicts` then. `diff()`, `squash()`, `rebase()`, `restore()` and `absorb()`
   compare a change that has several parents with what these are together. Merges that an
-  earlier version made keep the files they have
+  earlier version made keep the files they have, and are compared with their first parent
+  as before. `restore()` that puts back the markers of a merge lists the conflict again,
+  and `abandon()` takes the conflicts of the change off the list
   ([#117](https://github.com/johnhenry/isomorphic-jj/issues/117),
   [#130](https://github.com/johnhenry/isomorphic-jj/issues/130)).
 - `revert()` and `backout()` take back what one change did and keep the work of later

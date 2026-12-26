@@ -113,6 +113,31 @@ test('a conflict, and undo() and redo() of it', async () => {
   expect((await filesOf()).c).toBe('both\n');
 });
 
+test('restore() that puts back the markers has the conflict again, abandon() has not', async () => {
+  const a = await change('A', { c: 'A\n' }, [R]);
+  const b = await change('B', { c: 'B\n' }, [R]);
+  const [{ conflictId }] = (await jj.new({ parents: [a, b] })).conflicts;
+  await jj.restore({ paths: ['c'] });
+  expect(await list()).toHaveLength(1); // it has not been resolved
+  await jj.conflicts.resolve({ conflictId, resolution: 'both\n' });
+  await jj.describe({ message: 'M' });
+
+  const { conflicts } = await jj.restore({ paths: ['c'] });
+  expect(read('c')).toContain('<<<<<<<');
+  expect(conflicts).toMatchObject([{ path: 'c' }]);
+  expect(await list()).toHaveLength(1);
+  await jj.undo();
+  expect(read('c')).toBe('both\n');
+  expect(await list()).toEqual([]);
+  await jj.redo();
+  expect(await list()).toHaveLength(1);
+
+  await jj.abandon(); // a new merge of the same two is the working copy then
+  expect(await list()).toMatchObject([{ path: 'c', changes: [current()] }]);
+  await jj.undo();
+  expect(await list()).toHaveLength(1);
+});
+
 test('a file in one and a directory in the other', async () => {
   const a = await change('A', { d: 'file\n' }, [R]);
   const b = await change('B', { 'd/f': 'dir\n', b: 'b\n' }, [R]);
@@ -174,6 +199,16 @@ describe('what a change did, when it has two parents,', () => {
     expect(await filesOf(a)).not.toHaveProperty('b');
   });
 
+  test('is what squash() folds, and the changes above keep it with all conflicts', async () => {
+    await jj.edit({ changeId: b });
+    await change('B', { a: 'other\n' });
+    const above = await change('T', { t: 't\n' }, [m]);
+    const { conflicts } = await jj.squash({ source: m, dest: a });
+    expect(Object.keys(await filesOf(above)).sort()).toEqual(['a', 'b', 'c', 'm', 'r', 't']);
+    expect(conflicts.map((conflict) => conflict.path)).toEqual(['a']);
+    expect(await list()).toMatchObject([{ path: 'a', changes: [above] }]);
+  });
+
   test('is what rebase() takes along', async () => {
     await jj.rebase({ changeId: m, newParent: R });
     expect(Object.keys(await filesOf(m)).sort()).toEqual(['c', 'm', 'r']);
@@ -205,6 +240,95 @@ describe('what a change did, when it has two parents,', () => {
     await jj.abandon();
     expect(Object.keys(await filesOf()).sort()).toEqual(['a', 'b', 'c', 'r']);
     expect((await jj.graph.getChange(current())).parents).toEqual([a, b]);
+  });
+});
+
+test('a merge that an earlier version made did not take out what it lacks', async () => {
+  const a = await change('A', { a: 'a\n' }, [R]);
+  const b = await change('B', { b: 'b\n' }, [R]);
+  // It has the files of the first parent only.
+  const old = async () => {
+    const m = await change('M', { m: 'm\n' }, [a]);
+    const graph = path.join(dir, '.jj/repo/store/graph.json');
+    const data = JSON.parse(fs.readFileSync(graph, 'utf8'));
+    data.changes[m].parents = [a, b];
+    fs.writeFileSync(graph, JSON.stringify(data));
+    jj = await createJJ({ fs, dir, git, http });
+    return m;
+  };
+  let m = await old();
+  await jj.write({ path: 'a', data: 'a2\n' });
+  await jj.absorb();
+  expect(await filesOf(a)).toMatchObject({ a: 'a2\n' });
+  expect(await filesOf(b)).toMatchObject({ b: 'b\n' });
+  expect((await jj.diff()).files.map((file) => file.path)).toEqual(['m']);
+
+  await jj.rebase({ changeId: m, newParent: b });
+  expect(await filesOf(m)).toMatchObject({ b: 'b\n', m: 'm\n' });
+  m = await old();
+  const above = await change('T', { t: 't\n' }, [m]);
+  await jj.squash({ source: m, dest: b });
+  expect(await filesOf(b)).toMatchObject({ b: 'b\n', m: 'm\n' });
+  expect(Object.keys(await filesOf(above)).sort()).toEqual(['a', 'b', 'c', 'm', 'r', 't']);
+});
+
+test('what a merge took out itself is out, also after undo(), amend() and git.import()', async () => {
+  const a = await change('A', { a: 'a\n' }, [R]);
+  const b = await change('B', { b: 'b\n' }, [R]);
+  const m = await change('M', { b: null }, [a, b]);
+  await jj.amend({ message: 'M2' });
+  await jj.undo();
+  await jj.redo();
+  await jj.bookmark.set({ name: 'x', target: m });
+  await jj.git.export();
+  await jj.git.import();
+  jj = await createJJ({ fs, dir, git, http });
+  const shown = async (to) => (await jj.diff({ to })).files.map((file) => [file.path, file.status]);
+  expect(await shown(m)).toEqual([['b', 'deleted']]);
+  const [copy] = (await jj.duplicate({ changes: [m] })).changeIds;
+  expect(await shown(copy)).toEqual([['b', 'deleted']]);
+});
+
+describe('three branches that Git made, of which one brings back what an earlier commit took', () => {
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const run = (...args) => execFileSync('git', args, { cwd: dir, env }).toString().trim();
+  const commit = (message, files) => {
+    for (const [name, data] of Object.entries(files)) {
+      if (data === null) fs.rmSync(at(name));
+      else fs.writeFileSync(at(name), data);
+    }
+    run('add', '-A');
+    run('commit', '-qm', message);
+  };
+
+  test.each([
+    ['a file', null],
+    ['a line', 'other\n'],
+  ])('%s', async (_, meanwhile) => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-'));
+    run('init', '-q', '-b', 'a');
+    run('config', 'user.name', 'G');
+    run('config', 'user.email', 'g@example.com');
+    run('config', 'core.autocrlf', 'false');
+    commit('base', { d: 'd\n' });
+    run('checkout', '-qb', 'b');
+    commit('takes it', { d: meanwhile });
+    run('branch', 'c');
+    commit('b', { b: 'b\n' });
+    run('checkout', '-q', 'c');
+    commit('brings it back', { d: 'd\n' });
+    run('checkout', '-q', 'a');
+    commit('a', { a: 'a\n' });
+    jj = await createJJ({ fs, dir, git, http });
+    await jj.git.init({ userName: 'T', userEmail: 't@example.com' });
+    await jj.git.import();
+    const bookmarks = await jj.bookmark.list();
+    for (const names of ['abc', 'bca', 'cab']) {
+      const parents = [...names].map((n) => bookmarks.find(({ name }) => name === n).changeId);
+      expect((await jj.new({ parents })).conflicts).toBeUndefined();
+      expect(await filesOf()).toEqual({ a: 'a\n', b: 'b\n', d: 'd\n' });
+    }
   });
 });
 
