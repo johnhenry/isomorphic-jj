@@ -191,6 +191,19 @@ test.each([
   expect(onDisk().w).toBe(words(expected) ?? undefined);
 });
 
+test('a shared line taken back first, and the lines next to it changed after that', async () => {
+  await change('B', { w: words('1 2 3') });
+  await change('X', { w: words('FIX 2 3') }, ['B']);
+  await change('Y', { w: words('FIX 2 3') }, ['B']);
+  await change('N', { w: words('FIX 2 3') }, ['X', 'Y']);
+  await jj.edit({ changeId: id.X });
+  await change('X', { w: words('1 2 3') });
+  await change('X', { w: words('1 N N2 3') });
+  await jj.edit({ changeId: id.N });
+  expect((await filesOf('N')).w).toBe(words('FIX N N2 3'));
+  expect(onDisk().w).toBe(words('FIX N N2 3'));
+});
+
 test('a mode that both parents set', async () => {
   const isExecutable = async (name) =>
     ((await jj.graph.getChange(id[name])).executables || []).includes('x');

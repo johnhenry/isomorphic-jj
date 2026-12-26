@@ -746,8 +746,9 @@ warning; when you take it away yourself, they are recorded like any new file.
 takes back when another parent of the merge did the same and still does: a line, a file, a
 deletion or a file mode. When you replace it with something new, the merge gets the new
 version. One step that takes such a line back and also changes the lines next to it, into
-more or fewer lines, counts as something new, so the line goes from the merge too. Do the
-two with a `describe()` in between, or check the merge afterwards. `squash()` is the same.
+more or fewer lines, counts as something new, so the line goes from the merge too. To keep
+it, first take the line back and call `describe()`, then change the lines next to it. The
+other order does not help. `squash()` is the same.
 
 **Example**:
 ```javascript
