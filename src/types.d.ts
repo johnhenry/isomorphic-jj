@@ -546,6 +546,11 @@ export interface AbandonArgs {
   revision?: ChangeID;
   /** Alias for `changeId`. */
   change?: ChangeID;
+  /**
+   * Leave the files of the changes above as they are. They have what the abandoned change
+   * did then (default: false).
+   */
+  restoreDescendants?: boolean;
 }
 
 /**

@@ -6846,9 +6846,10 @@ export async function createJJ(options) {
     },
 
     /**
-     * Abandon a change
+     * Abandon a change. What it did goes from the changes above it too, as in jj.
      *
-     * @param {Record<string, any>} [args] - Arguments
+     * @param {Record<string, any>} [args] - `changeId`, and `restoreDescendants` to leave the
+     *   files of the changes above as they are
      * @returns {Promise<Object>} The abandoned change object including changeId, description, and abandoned flag
      */
     async abandon(args = {}) {
@@ -6877,7 +6878,12 @@ export async function createJJ(options) {
       // undo()/redo()/operations.restore() can rewind past it — see issue
       // #43(1): abandon() previously recorded no "files before" snapshot
       // at all.
-      const fileSnapshotBefore = await snapshotFilesystem();
+      //
+      // The checked-out change may lose files here, so record what is on disk first.
+      const isBelow = graph.getAncestors(workingCopy.getCurrentChangeId()).includes(changeId);
+      const isReplayed = !args.restoreDescendants;
+      const fileSnapshotBefore =
+        isReplayed && isBelow ? await recordWorkingCopy() : await snapshotFilesystem();
 
       // Dispatch change:abandoning event (preventable)
       await dispatchEventAsync(jj, 'change:abandoning', {
@@ -6889,6 +6895,8 @@ export async function createJJ(options) {
 
       const parents = await parentsOf(change);
       const description = `abandon change ${changeId.slice(0, 8)}`;
+      /** @type {any[]} */
+      const detectedConflicts = [];
       const apply = async (/** @type {Record<string, any>} */ changeSnapshot) => {
         // Snapshot BEFORE mutating so undo()/redo()/operations.restore() can
         // reverse the abandon (un-abandon this change, un-reparent children)
@@ -6902,8 +6910,15 @@ export async function createJJ(options) {
         // (issue #30: this used to leave children pointing at the now-
         // abandoned commit). Matches real `jj abandon`: the abandoned
         // change is elided from the graph and its children attach directly
-        // to whatever it was attached to.
-        await reparentChildrenOnto(changeId, parents, changeSnapshot);
+        // to whatever it was attached to. What it did goes from the files of
+        // the changes above it too (issue #116).
+        await reparentChildrenOnto(changeId, parents, changeSnapshot, isReplayed);
+        if (isReplayed) {
+          const insteadOf = { [changeId]: parents };
+          detectedConflicts.push(
+            ...(await rebaseChangesAbove(changeSnapshot, [changeId], insteadOf))
+          );
+        }
         await dropConflicts(ownConflicts);
       };
 
@@ -6942,6 +6957,7 @@ export async function createJJ(options) {
             fileSnapshot: fileSnapshotBefore,
           },
         });
+        if (isReplayed) await checkOutAgain(changeSnapshot);
       }
 
       // Dispatch change:abandoned event (informational)
@@ -6957,11 +6973,11 @@ export async function createJJ(options) {
         { cancelable: false }
       );
 
-      if (newWorkingCopyChange) {
-        return { ...change, newWorkingCopyChangeId: newWorkingCopyChange.changeId };
-      }
-
-      return change;
+      return {
+        ...change,
+        ...(newWorkingCopyChange && { newWorkingCopyChangeId: newWorkingCopyChange.changeId }),
+        ...(detectedConflicts.length > 0 && { conflicts: await withChanges(detectedConflicts) }),
+      };
     },
 
     /**

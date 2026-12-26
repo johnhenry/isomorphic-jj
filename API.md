@@ -859,7 +859,7 @@ await jj.rebase({
 ---
 
 ### `jj.abandon(options?)`
-Mark changes as abandoned.
+Mark changes as abandoned. The changes above go onto the parents of the abandoned one, and lose what it did: a file that it added is not in them any more, and not on disk when the checked-out change is one of them. `undo()` brings it all back.
 
 **CLI equivalent**: `jj abandon`
 
@@ -867,6 +867,7 @@ Mark changes as abandoned.
 ```typescript
 {
   changeId?: string | string[];  // Changes to abandon (default: "@")
+  restoreDescendants?: boolean;  // Leave the files of the changes above as they are (default: false)
 }
 ```
 

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+
+- `abandon()` takes what the change did out of the changes above it too, as `jj` does. They
+  kept its files, so its work turned up in the first of them. When the checked-out change
+  is above it, files go from the disk as well; what is on disk is recorded first, and
+  `undo()` brings everything back. `abandon({ changeId, restoreDescendants: true })` leaves
+  the files of the changes above as they are, as before
+  ([#116](https://github.com/johnhenry/isomorphic-jj/issues/116)).
+
 ### Fixed
 
 - A change that goes onto the parents of an imported commit keeps the history of the
