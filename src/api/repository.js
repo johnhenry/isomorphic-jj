@@ -457,10 +457,15 @@ export async function createJJ(options) {
    *   for a tracked file that cannot be read or is gone. It may throw
    * @param {Record<string, string>} [options.also] - Snapshot about to be written to
    *   disk: include files it would overwrite, also when nothing tracks them yet
+   * @param {string[]} [options.replaces] - Files that the caller was told to write, move or
+   *   remove. They are included in any case, or their content would be gone
    * @returns {Promise<Record<string, string>>}
    */
-  const snapshotFilesystem = async ({ onUnreadable, also = {} } = {}) => {
-    const { files: alsoFiles } = checkPaths(also);
+  const snapshotFilesystem = async ({ onUnreadable, also = {}, replaces = [] } = {}) => {
+    const { files: replacedFiles } = checkPaths(
+      Object.fromEntries(replaces.map((name) => [name, '']))
+    );
+    const alsoFiles = { ...checkPaths(also).files, ...replacedFiles };
     /** @type {Record<string, string>} */
     const fileSnapshot = {};
     /** @type {string[]} */
@@ -492,6 +497,7 @@ export async function createJJ(options) {
     for (const filePath of Object.keys(alsoFiles)) {
       const found = await mayGo(filePath);
       if (found.canGo) inTheWay.push(filePath, ...found.names);
+      else if (entryOf(replacedFiles, filePath) !== undefined) inTheWay.push(filePath);
     }
     for (const filePath of new Set([...trackedFiles, ...inTheWay])) {
       if (!isWorkingCopyPath(filePath) || inSubmodule(filePath)) continue;
@@ -532,6 +538,35 @@ export async function createJJ(options) {
     const left = Object.entries(change.broughtIn || {}).filter(([name]) => !isDone(name));
     if (left.length > 0) change.broughtIn = Object.fromEntries(left);
     else delete change.broughtIn;
+  };
+
+  /**
+   * Record an operation for a file that is about to be written, with what is on disk now.
+   * The content that is replaced may be nowhere else.
+   *
+   * @param {string} filePath - From the caller of an API method. Its directory is made
+   * @returns {Promise<void>}
+   */
+  const recordBeforeWriting = async (filePath) => {
+    const written = await contents.followLinks(withoutLeadingSlash(filePath));
+    const fileSnapshot = await snapshotFilesystem({ replaces: written });
+    const directory = filePath.split('/').slice(0, -1).join('/');
+    if (directory) await mkdirp(fs, `${dir}/${directory}`);
+    if ((await contents.lstat(`${dir}/${filePath}`))?.isDirectory()) return;
+    await workingCopy.expectFiles(written);
+    await oplog.recordOperation({
+      timestamp: new Date().toISOString(),
+      user: await getUserOplogInfo(),
+      description: `write ${filePath}`,
+      parents: [],
+      view: {
+        bookmarks: {},
+        remoteBookmarks: {},
+        heads: await computeCurrentHeads(),
+        workingCopy: workingCopy.getCurrentChangeId(),
+        fileSnapshot,
+      },
+    });
   };
 
   /**
@@ -736,13 +771,14 @@ export async function createJJ(options) {
    * @param {Record<string, string>} snapshot - path -> entry, from checkPaths()
    * @param {boolean} legacy - The snapshot was made by 1.15.0 or earlier
    * @param {Record<string, string>} recorded - What the caller recorded from disk
+   * @param {string[]} [remove] - Files that nothing tracks, but that have to go too
    * @returns {Promise<{
    *   writes: string[], deletes: string[], kept: Array<{ path: string, reason: string }>,
    *   waiting: string[], replaced: string[]
    * }>} `waiting` are the writes that need the deletes first, `replaced` the files that
    *   nothing tracks and that go or get other content
    */
-  const planSync = async (snapshot, legacy, recorded) => {
+  const planSync = async (snapshot, legacy, recorded, remove = []) => {
     /** @type {string[]} */
     const writes = [];
     /** @type {string[]} */
@@ -773,7 +809,8 @@ export async function createJJ(options) {
       (await workingCopy.listFiles()).filter((name) => isWorkingCopyPath(name))
     );
     const trackedNames = new Set([...tracked].map(fold));
-    for (const filePath of tracked) {
+    const toRemove = remove.filter((name) => entryOf(recorded, name) !== undefined);
+    for (const filePath of new Set([...tracked, ...toRemove])) {
       if (entryOf(snapshot, filePath) !== undefined) continue;
       const captured = await contents.capture(filePath);
       const size = captured?.stats?.size;
@@ -827,7 +864,8 @@ export async function createJJ(options) {
       if (isUnreadable(entry)) {
         if (!captured?.error) kept.push({ path: filePath, reason: 'unknown' });
       } else if (await isOutside(filePath)) kept.push({ path: filePath, reason: 'outside' });
-      else if (captured && !canGo) kept.push({ path: filePath, reason: 'untracked' });
+      else if (captured && !canGo && entryOf(recorded, filePath) === undefined)
+        kept.push({ path: filePath, reason: 'untracked' });
       else if (captured?.error) kept.push({ path: filePath, reason: 'unreadable' });
       else if (legacy && entry.includes('\ufffd')) {
         // What those versions made of a byte that is not UTF-8.
@@ -876,8 +914,9 @@ export async function createJJ(options) {
    * @param {Record<string, string>} [recorded] - See planSync()
    * @param {string[]} [executables] - Which files of the target are executable.
    *   Without it, a file that comes back gets the mode it had last
-   * @param {{ untracked?: string[], wayBack?: string }} [options] - Files of the target that
-   *   nothing tracked, and are not tracked now either; and what brings replaced files back
+   * @param {{ untracked?: string[], remove?: string[], wayBack?: string }} [options] - Files
+   *   of the target that nothing tracked, and are not tracked now either; others that nothing
+   *   tracks, and have to go; and what brings replaced files back
    * @returns {Promise<string[]>} Files that do not match the target now
    */
   const syncWorkingCopyFiles = async (
@@ -885,10 +924,10 @@ export async function createJJ(options) {
     legacy = false,
     recorded = {},
     executables = undefined,
-    { untracked = [], wayBack = 'undo()' } = {}
+    { untracked = [], remove = [], wayBack = 'undo()' } = {}
   ) => {
     const { files: snapshot, invalid } = checkPaths(targetSnapshot);
-    const plan = await planSync(snapshot, legacy, recorded);
+    const plan = await planSync(snapshot, legacy, recorded, remove);
     const { writes, deletes, kept, waiting } = plan;
     await warnReplaced(plan.replaced, wayBack);
     for (const filePath of invalid) kept.push({ path: filePath, reason: 'invalid' });
@@ -1678,6 +1717,7 @@ export async function createJJ(options) {
    * @returns {{
    *   changeSnapshotToApply: Record<string, any>,
    *   fileSnapshot: Record<string, string>|undefined,
+   *   untracked: string[]|undefined,
    *   legacyFiles: boolean,
    *   conflictsSnapshot: any,
    *   stateBefore: Record<string, any>,
@@ -1691,6 +1731,8 @@ export async function createJJ(options) {
     const changeSnapshotToApply = {};
     /** @type {Record<string, string>|undefined} */
     let fileSnapshot;
+    /** @type {string[]|undefined} */
+    let untracked;
     let legacyFiles = false;
     /** @type {any} */
     let conflictsSnapshot;
@@ -1723,6 +1765,7 @@ export async function createJJ(options) {
       // rather than "finding" a null snapshot.
       if (fileSnapshot === undefined && op.view && op.view.fileSnapshot != null) {
         fileSnapshot = op.view.fileSnapshot;
+        untracked = op.untracked;
         legacyFiles = op.snapshotFormat !== SNAPSHOT_FORMAT;
       }
 
@@ -1748,6 +1791,7 @@ export async function createJJ(options) {
     return {
       changeSnapshotToApply,
       fileSnapshot,
+      untracked,
       legacyFiles,
       conflictsSnapshot,
       stateBefore,
@@ -3117,45 +3161,8 @@ export async function createJJ(options) {
       validatePath(args.path);
       await workingCopy.load();
 
-      // Capture disk state right before this write mutates it, and record
-      // an operation for it (issue #43(1)): write() previously recorded NO
-      // operation at all, so an edit typed into a change's working copy
-      // could never be rewound by undo()/operations.restore() regardless
-      // of which op you targeted — the change kept its post-edit content
-      // forever. Mirrors the "snapshot before, record after" pattern every
-      // other mutator in this file uses (see describe(), moveChange()).
-      const written = await contents.followLinks(withoutLeadingSlash(args.path));
-      const fileSnapshotBefore = await snapshotFilesystem({
-        also: Object.fromEntries(written.map((name) => [name, ''])),
-      });
-
       const fullPath = `${dir}/${args.path}`;
-
-      // Ensure directory exists
-      const pathParts = args.path.split('/');
-      if (pathParts.length > 1) {
-        const dirPath = pathParts.slice(0, -1).join('/');
-        const fullDirPath = `${dir}/${dirPath}`;
-        await mkdirp(fs, fullDirPath);
-      }
-
-      // Recorded first: what the file holds now may be nowhere else.
-      if (!(await contents.lstat(fullPath))?.isDirectory()) {
-        await workingCopy.expectFiles(written);
-        await oplog.recordOperation({
-          timestamp: new Date().toISOString(),
-          user: await getUserOplogInfo(),
-          description: `write ${args.path}`,
-          parents: [],
-          view: {
-            bookmarks: {},
-            remoteBookmarks: {},
-            heads: await computeCurrentHeads(),
-            workingCopy: workingCopy.getCurrentChangeId(),
-            fileSnapshot: fileSnapshotBefore, // Store filesystem state from before this write
-          },
-        });
-      }
+      await recordBeforeWriting(args.path);
       await fs.promises.writeFile(fullPath, args.data, 'utf8');
 
       // Track the file in working copy
@@ -3424,14 +3431,8 @@ export async function createJJ(options) {
       }
 
       const fullPath = path.join(dir, args.path);
-
-      // Ensure directory exists
-      const pathParts = args.path.split('/');
-      if (pathParts.length > 1) {
-        const dirPath = pathParts.slice(0, -1).join('/');
-        const fullDirPath = path.join(dir, dirPath);
-        await mkdirp(fs, fullDirPath);
-      }
+      await workingCopy.load();
+      await recordBeforeWriting(args.path);
 
       // Create writable stream
       const stream = fs.createWriteStream(
@@ -3559,7 +3560,7 @@ export async function createJJ(options) {
       }
 
       const fileSnapshotBefore = await snapshotFilesystem({
-        also: { [args.from]: '', [args.to]: '' },
+        replaces: [args.from, args.to],
       });
 
       await workingCopy.expectFiles([args.to]);
@@ -3861,7 +3862,7 @@ export async function createJJ(options) {
       const stats = await fs.promises.stat(fullPath);
 
       const fileSnapshotBefore = await snapshotFilesystem({
-        also: { [withoutLeadingSlash(args.path)]: '' },
+        replaces: [args.path],
       });
 
       // Not for a directory, which unlink() below refuses.
@@ -5004,7 +5005,7 @@ export async function createJJ(options) {
               reversal.legacyFiles,
               diskSnapshotBeforeThisOp,
               undefined,
-              { wayBack: 'redo()' }
+              { untracked: reversal.untracked, wayBack: 'redo()' }
             );
 
       const restoredFileCount =
@@ -5074,8 +5075,11 @@ export async function createJJ(options) {
       // redo ran, not before that original operation ran, or a later
       // restore()/undo() scanning forward past this redo would pick up a
       // stale, wrong snapshot.
+      // Files that nothing tracked, and that the operation replaces or takes away again.
+      const replaces = (undoOp.redoFileSnapshot && targetOp?.untracked) || [];
       const diskSnapshotBeforeThisOp = await snapshotFilesystem({
         also: undoOp.redoFileSnapshot,
+        replaces,
       });
 
       if (redoneView.workingCopy) {
@@ -5151,7 +5155,7 @@ export async function createJJ(options) {
               legacyFiles,
               diskSnapshotBeforeThisOp,
               undefined,
-              { untracked: undoOp.untracked }
+              { untracked: undoOp.untracked, remove: replaces }
             );
 
       const restoredFileCount =
@@ -5510,7 +5514,9 @@ export async function createJJ(options) {
             : await syncWorkingCopyFiles(
                 reversal.fileSnapshot,
                 reversal.legacyFiles,
-                diskSnapshotBeforeThisOp
+                diskSnapshotBeforeThisOp,
+                undefined,
+                { untracked: reversal.untracked }
               );
 
         return {

@@ -168,6 +168,11 @@
   ([#136](https://github.com/johnhenry/isomorphic-jj/issues/136)).
   The copy that `duplicate()` makes has the ignored files that the original tracks
   ([#137](https://github.com/johnhenry/isomorphic-jj/issues/137)).
+- `write()`, `writeStream()`, `moveFile()` and `remove()` record the content that they
+  replace, also of an ignored file and, with `autoSnapshot: false`, of a file that nothing
+  tracks. `undo()` brings it back, and the file is not tracked then. `writeStream()` recorded
+  no operation at all, so there was nothing to undo
+  ([#139](https://github.com/johnhenry/isomorphic-jj/issues/139)).
 - `git.export()` records the working copy first. After `merge()`, `restore()` or
   `write()` without another command, the branch had a commit without their result
   ([#134](https://github.com/johnhenry/isomorphic-jj/issues/134)).

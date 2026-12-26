@@ -2570,6 +2570,9 @@ stream.pipe(destination);
 ### `jj.writeStream(options)`
 Write file as a stream.
 
+Like `write()`, it records an operation first, with the content that the file has now, so
+`undo()` brings that back.
+
 **Parameters**:
 ```typescript
 {
