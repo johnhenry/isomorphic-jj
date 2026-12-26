@@ -166,6 +166,8 @@
   other change tracks when the `.gitignore` of the change it comes to names it, as
   `git merge` does. An ignored file that nothing tracks still stays out
   ([#136](https://github.com/johnhenry/isomorphic-jj/issues/136)).
+  The copy that `duplicate()` makes has the ignored files that the original tracks
+  ([#137](https://github.com/johnhenry/isomorphic-jj/issues/137)).
 - `git.export()` records the working copy first. After `merge()`, `restore()` or
   `write()` without another command, the branch had a commit without their result
   ([#134](https://github.com/johnhenry/isomorphic-jj/issues/134)).
