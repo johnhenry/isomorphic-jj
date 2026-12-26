@@ -1602,6 +1602,7 @@ export async function createJJ(options) {
    * the other one did into the files of the parent, as they were and as they are now. Both
    * stay as they are where the two do not go together, and where the merge does not have
    * the work of the other parent: new() starts a merge with the files of the first one.
+   * So this makes a difference only where the merge has work that both parents did.
    *
    * @param {any[]} bases - The files that both parents are on
    * @param {any} was
