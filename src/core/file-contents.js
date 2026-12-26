@@ -109,6 +109,13 @@ export const STORE_WRITE_FAILED = 'STORAGE_WRITE_FAILED';
 
 const randomName = () => bytesToHex(crypto.getRandomValues(new Uint8Array(8)));
 
+/**
+ * @param {any} stats
+ * @returns {boolean} True for a pipe, a socket or a device
+ */
+const isSpecial = (stats) =>
+  stats.isFile?.() === false && !stats.isDirectory() && !stats.isSymbolicLink?.();
+
 /** Largest file that can be read in one piece, in bytes. */
 const MAX_FILE_SIZE = 2 ** 31 - 1;
 
@@ -249,8 +256,9 @@ export class FileContents {
     let stats = null;
     try {
       stats = await this.lstat(fullPath);
-      // A directory in its place means that the file is gone.
-      if (!stats || stats.isDirectory()) return null;
+      // A directory in its place means that the file is gone. So does a pipe or a socket,
+      // and reading one can wait forever.
+      if (!stats || isSpecial(stats) || stats.isDirectory()) return null;
       if (stats.isSymbolicLink?.()) {
         this.madeReference = true;
         return { entry: linkEntry(await promises.readlink(fullPath)), stats };
@@ -346,6 +354,66 @@ export class FileContents {
   }
 
   /**
+   * What has to go before a file can be written: the files in a directory with its name, or
+   * what has the name of a directory that it is in. Also a directory that cannot be read,
+   * and anything that is not a file, a link or a directory.
+   *
+   * @param {string} filePath - Path relative to the repository
+   * @param {Set<string>} [directories] - Those found, to look at each one only once
+   * @returns {Promise<string[]>}
+   */
+  async inTheWay(filePath, directories = new Set()) {
+    for (let end = filePath.indexOf('/'); end > 0; end = filePath.indexOf('/', end + 1)) {
+      const parent = filePath.slice(0, end);
+      if (directories.has(parent)) continue;
+      const stats = await this.lstat(path.join(this.dir, parent));
+      if (!stats) return [];
+      if (!stats.isDirectory()) return [parent];
+      directories.add(parent);
+    }
+    const listFiles = async (/** @type {string} */ name) => {
+      const stats = await this.lstat(path.join(this.dir, name));
+      if (!stats?.isDirectory()) return [name];
+      /** @type {string[]} */
+      const found = [];
+      const children = await this.fs.promises.readdir(path.join(this.dir, name)).catch(() => null);
+      if (!children) return [name];
+      for (const child of children) {
+        found.push(...(await listFiles(`${name}/${child}`)));
+      }
+      return found;
+    };
+    const stats = await this.lstat(path.join(this.dir, filePath));
+    if (stats?.isDirectory()) return await listFiles(filePath);
+    return stats && isSpecial(stats) ? [filePath] : [];
+  }
+
+  /**
+   * @param {string} filePath - Path relative to the repository
+   * @returns {Promise<boolean>} Whether a snapshot can hold all of what is there. It is
+   *   looked at first, and only then read
+   */
+  async canCapture(filePath) {
+    const stats = await this.lstat(path.join(this.dir, filePath));
+    if (!stats || stats.isDirectory() || isSpecial(stats)) return false;
+    const captured = await this.capture(filePath);
+    return Boolean(captured && !captured.error);
+  }
+
+  /**
+   * @param {string} fullPath - A directory. It stays when there is a file in it
+   * @returns {Promise<void>}
+   */
+  async removeEmptyDirectory(fullPath) {
+    const { promises } = this.fs;
+    for (const name of await promises.readdir(fullPath)) {
+      const child = path.join(fullPath, name);
+      if ((await this.lstat(child))?.isDirectory()) await this.removeEmptyDirectory(child);
+    }
+    await promises.rmdir(fullPath);
+  }
+
+  /**
    * @param {string} filePath - Path relative to the repository
    * @returns {Promise<string[]>} The path itself and, when it is a symbolic link,
    *   what that leads to inside the repository
@@ -370,15 +438,20 @@ export class FileContents {
    *
    * @param {string} fullPath
    * @param {string} entry
+   * @param {number} [mode] - Permissions, when there is no file yet
    * @returns {Promise<void>}
    */
-  async write(fullPath, entry) {
+  async write(fullPath, entry, mode) {
     const { promises } = this.fs;
     const target = linkTarget(entry);
     const data = isInlineText(entry) || target !== null ? entry : await this.bytes(entry);
     await mkdirp(this.fs, path.dirname(fullPath));
 
-    const there = await this.lstat(fullPath);
+    let there = await this.lstat(fullPath);
+    if (there?.isDirectory()) {
+      await this.removeEmptyDirectory(fullPath);
+      there = null;
+    }
     const isLink = Boolean(there?.isSymbolicLink?.());
     if (target !== null) {
       if (there) await promises.unlink(fullPath);
@@ -390,7 +463,7 @@ export class FileContents {
     const temporary = `${this.storeDir}/checkout.tmp.${randomName()}`;
     try {
       await mkdirp(this.fs, this.storeDir);
-      await promises.writeFile(temporary, data);
+      await promises.writeFile(temporary, data, ...(mode && !there ? [{ mode }] : []));
       if (there && !isLink && promises.chmod) {
         await promises.chmod(temporary, there.mode & 0o777);
       }

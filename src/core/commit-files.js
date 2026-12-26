@@ -8,7 +8,8 @@
  *
  * A commit differs from the snapshot in these cases only:
  *   - a file that `.gitignore` names is left out, unless the change's previous
- *     commit or a parent's commit has it, as in Git;
+ *     commit or a parent's commit has it, as in Git, or it was brought in from a
+ *     change that has it (see bringIn());
  *   - files outside the sparse patterns, which a snapshot leaves out, are taken
  *     from the previous commit;
  *   - submodules, which a snapshot does not know, are taken from it too.
@@ -23,11 +24,15 @@ import {
   MAX_INLINE_TOTAL,
   withoutLeadingSlash,
 } from './file-contents.js';
+import { findBoth, isAt } from './file-or-directory.js';
 import { utf8Decode } from '../utils/bytes.js';
 import { isWorkingCopyPath } from '../utils/validation.js';
 
 /** @typedef {{ oid: string, mode: string }} GitFile */
-/** @typedef {{ tree: string, parents: string[], files: Map<string, GitFile> }} GitCommit */
+/**
+ * @typedef {{ tree: string, parents: string[], files: Map<string, GitFile>, message?: string,
+ *   author?: any, committer?: any }} GitCommit
+ */
 
 const EXECUTABLE = '100755';
 const SUBMODULE = '160000';
@@ -96,6 +101,28 @@ export class CommitFiles {
   }
 
   /**
+   * @param {any} change
+   * @param {string} tree
+   * @param {string[]} parents
+   * @returns {Promise<boolean>} Whether the commit it has already is the right one. The
+   *   time at which it was committed does not matter
+   */
+  async isCommitOf(change, tree, parents) {
+    const commit = await this.commitOf(change);
+    if (!commit?.author || commit.tree !== tree) return false;
+    const seconds = Math.floor(new Date(change.author.timestamp).getTime() / 1000);
+    const isPerson = (/** @type {any} */ a, /** @type {any} */ b) =>
+      a.name === b.name && a.email === b.email;
+    return (
+      commit.parents.join() === parents.join() &&
+      commit.message?.trimEnd() === change.description.trimEnd() &&
+      commit.author.timestamp === seconds &&
+      isPerson(commit.author, change.author) &&
+      isPerson(commit.committer, change.committer)
+    );
+  }
+
+  /**
    * `git gc` deletes objects that no ref leads to, also while this process runs.
    *
    * @param {string} oid
@@ -153,7 +180,7 @@ export class CommitFiles {
    * from its Git commit.
    *
    * @param {string} commitId
-   * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[], gitTree: string, gitParents: string[], importedParents: string[] }>}
+   * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[], gitTree: string, gitParents: string[], importedParents: string[], importedCommit: string }>}
    */
   async read(commitId) {
     const { tree, parents, files } = await this.backend.readCommitFiles(commitId);
@@ -180,7 +207,56 @@ export class CommitFiles {
       gitTree: tree,
       gitParents: parents,
       importedParents: parents,
+      importedCommit: commitId,
     };
+  }
+
+  /**
+   * Note which files a change gets from another one that is not its parent. They are
+   * tracked there, so they belong in the commit of the change, whatever its `.gitignore`
+   * says. Once a commit has them, the note is not needed any more.
+   *
+   * @param {any} change - Gets `broughtIn`: null by name, or the file that it has to be,
+   *   where another one may be in the place
+   * @param {any} source
+   * @param {string[]} names - The files it gets, if the source tracks them
+   * @param {Record<string, string>} inPlace - What may be there instead
+   * @returns {Promise<boolean>} Whether there are any
+   */
+  async bringIn(change, source, names, inPlace) {
+    if (!change || !this.backend?.readCommitFiles) return false;
+    const own = (await this.commitOf(change))?.files;
+    const tracked = (await this.commitOf(source))?.files;
+    /** @type {Record<string, GitFile|null>} */
+    const found = {};
+    for (const name of names) {
+      const file = tracked?.get(name);
+      if (!file || file.mode === SUBMODULE || own?.has(name)) continue;
+      if (change.broughtIn?.[name] === null) continue;
+      const isAlone = entryOf(inPlace, name) === undefined;
+      found[name] = isAlone ? null : { oid: file.oid, mode: file.mode };
+    }
+    if (Object.keys(found).length === 0) return false;
+    change.broughtIn = { ...change.broughtIn, ...found };
+    return true;
+  }
+
+  /**
+   * @param {string} entry
+   * @param {GitFile[]} files
+   * @returns {Promise<boolean>} Whether one of the files has the content of the entry
+   */
+  async isOneOf(entry, files) {
+    if (isUnreadable(entry)) return false;
+    const bytes = await this.contents.bytes(entry).catch(() => null);
+    for (const { oid, mode } of files) {
+      if (!bytes || mode === SUBMODULE) continue;
+      const { data } = await this.backend.getObject(oid);
+      for (const own of [bytes, withoutCarriageReturns(bytes)]) {
+        if (data.length === own.length && own.every((byte, i) => byte === data[i])) return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -243,11 +319,19 @@ export class CommitFiles {
     const names = Object.keys(snapshot);
     for (const [filePath, file] of base?.files || []) {
       if (file.mode !== SUBMODULE || entryOf(snapshot, filePath) !== undefined) continue;
-      if (!names.some((name) => name.startsWith(`${filePath}/`))) files.set(filePath, file);
+      const isInTheWay = names.some(
+        (name) => name.startsWith(`${filePath}/`) || filePath.startsWith(`${name}/`)
+      );
+      if (!isInTheWay) files.set(filePath, file);
     }
 
+    const brought = new Set();
+    for (const [name, file] of Object.entries(change.broughtIn || {})) {
+      const entry = entryOf(snapshot, name);
+      if (!file || (entry !== undefined && (await this.isOneOf(entry, [file])))) brought.add(name);
+    }
     const tracked = (/** @type {string} */ name) =>
-      own?.files.has(name) || parents.some((commit) => commit.files.has(name));
+      own?.files.has(name) || parents.some((commit) => commit.files.has(name)) || brought.has(name);
     const ignored = await this.backend.ignoredFiles(
       names.filter((name) => !tracked(name)),
       async (/** @type {string} */ name) => {
@@ -350,10 +434,25 @@ export class CommitFiles {
       }
     }
 
+    // The change made a file out of a directory, or the other way round.
+    const names = Object.keys(change.fileSnapshot || {});
+    const all = [...names, ...candidates];
+    const both = candidates.size > 0 ? findBoth(all) : [];
+    const inTheWay = new Set(
+      [...candidates].filter((filePath) => both.some((name) => isAt(filePath, name)))
+    );
+    if (inTheWay.size > 0) {
+      console.warn(
+        `Not in change ${change.changeId.slice(0, 8)} any more, as it has another file or ` +
+          `directory in the place: ${[...inTheWay].join(', ')}`
+      );
+    }
+
     /** @type {Record<string, GitFile>} */
     const kept = {};
     for (const filePath of candidates) {
       if (entryOf(change.fileSnapshot, filePath) !== undefined) continue;
+      if (inTheWay.has(filePath)) continue;
       kept[filePath] = base?.files.get(filePath) || change.outsideSparse[filePath];
     }
     if (Object.keys(kept).length > 0) change.outsideSparse = kept;

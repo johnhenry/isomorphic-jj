@@ -502,8 +502,10 @@ describe('issue #77 — files are safe when something goes wrong', () => {
         return; // Windows without the right to create links
       }
       await addToFirst({ link: `\0isomorphic-jj:link:${outside}`, 'link/x.txt': 'x' });
-      const { notRestored } = await jj.edit({ changeId: first });
-      expect(notRestored).toEqual(['link/x.txt']);
+      await jj.edit({ changeId: first });
+      // A change cannot have both (issue #127): the directory is kept.
+      expect((await fs.promises.lstat(at('link'))).isDirectory()).toBe(true);
+      expect(await read('link/x.txt')).toBe('x');
       expect(await fs.promises.readdir(outside)).toEqual([]);
     });
 

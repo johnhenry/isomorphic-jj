@@ -151,22 +151,6 @@ describe('repository.js coverage — deep paths', () => {
       const desc = await jj._findDescendants(root, NOPE);
       expect(desc).toContain(child);
     });
-    it('_rebuildDescendants (deprecated) rebuilds descendant snapshots', async () => {
-      const root = await currentId();
-      await jj.write({ path: 'r.txt', data: 'a\nb' });
-      await jj.describe({ message: 'root' });
-      await jj.new({ message: 'child' });
-      await jj.write({ path: 'r.txt', data: 'a\nb-child' });
-      await jj.describe({ message: 'child' });
-      await jj.new({ message: 'grandchild' });
-      await jj.write({ path: 'r.txt', data: 'a\nb-grand' });
-      const grand = await jj.describe({ message: 'grandchild' });
-      // Directly invoke the deprecated helper with a non-existent stop id so all
-      // descendants of root are rebuilt (exercises the rebuild loop).
-      await jj._rebuildDescendants(root, '9'.repeat(32));
-      const shown = await jj.show({ change: grand.changeId });
-      expect(shown.fileSnapshot['r.txt']).toBeDefined();
-    });
   });
 
   describe('misc alias / guard branches', () => {

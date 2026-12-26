@@ -15,7 +15,8 @@ import { JJError } from '../utils/errors.js';
 import { isBytes } from '../utils/bytes.js';
 import { generateId } from '../utils/id-generation.js';
 import { isWorkingCopyPath } from '../utils/validation.js';
-import { isInlineText } from './file-contents.js';
+import { entryOf, isInlineText, linkTarget } from './file-contents.js';
+import { filesAt, isAt } from './file-or-directory.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
 /**
@@ -306,6 +307,42 @@ export class ConflictModel {
       sides: { base, versions },
       message: `${versions.length} divergent copies disagree on this file's content`,
     });
+  }
+
+  /**
+   * One side has a file, or a link, where the other one has a directory. The left side is
+   * kept, with everything that it has there.
+   *
+   * @param {string} name
+   * @param {{ files: Record<string, string> }} base
+   * @param {{ id: string, files: Record<string, string>, executables: string[] }} left
+   * @param {{ id: string, files: Record<string, string>, executables: string[] }} right
+   */
+  createPathConflict(name, base, left, right) {
+    const what = (/** @type {Record<string, string>} */ files) => {
+      const entry = entryOf(files, name);
+      if (entry === undefined) return 'a directory';
+      return linkTarget(entry) === null ? 'a file' : 'a link';
+    };
+    const executables = (/** @type {{ executables: string[] }} */ side) =>
+      side.executables.filter((file) => isAt(file, name));
+    const conflict = this._createConflict({
+      type: ConflictType.PATH,
+      path: name,
+      sides: {
+        base: entryOf(base.files, name),
+        left: entryOf(left.files, name),
+        right: entryOf(right.files, name),
+      },
+      message:
+        `${name} is ${what(left.files)} in change ${left.id.slice(0, 8)} and ` +
+        `${what(right.files)} in change ${right.id.slice(0, 8)}. ` +
+        `Change ${left.id.slice(0, 8)} keeps its own`,
+    });
+    conflict.changeId = left.id;
+    conflict.files = { left: filesAt(left.files, name), right: filesAt(right.files, name) };
+    conflict.executables = { left: executables(left), right: executables(right) };
+    return conflict;
   }
 
   /**

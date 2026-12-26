@@ -32,7 +32,7 @@ export class JJStorageBackend extends EventEmitter {
       await this.jj.git.init({ userName, userEmail });
       console.log(`✅ Initialized JJ repository at ${dir}`);
     } catch (err) {
-      if (err.code !== 'ALREADY_EXISTS') {
+      if (err.code !== 'ALREADY_INITIALIZED') {
         throw err;
       }
       console.log(`✅ Using existing JJ repository at ${dir}`);

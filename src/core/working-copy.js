@@ -69,6 +69,12 @@ export class WorkingCopy {
      * @type {string[]}
      */
     this.submodules = [];
+
+    /**
+     * Names that are links in the change that is checked out, or in its parents.
+     * @type {Set<string>}
+     */
+    this.links = new Set();
   }
 
   /**
@@ -103,7 +109,9 @@ export class WorkingCopy {
 
     if (!data) {
       throw new JJError('STORAGE_CORRUPT', `${workspacePath} not found`, {
-        suggestion: 'Initialize repository with init()',
+        suggestion:
+          'Initialize repository with init(). When there is a repository that lost this ' +
+          'file, init() leaves it alone and says what to do',
         workspaceId: this.workspaceId,
       });
     }
@@ -248,6 +256,37 @@ export class WorkingCopy {
   }
 
   /**
+   * Remember the permissions of files that not everybody may read, so that one that is
+   * brought back does not get open to all.
+   *
+   * @param {Map<string, number>} seen - path -> mode; other paths keep what is known
+   */
+  async rememberModes(seen) {
+    const modes = { ...this.state.modes };
+    let isChanged = false;
+    for (const [path, mode] of seen) {
+      const own = mode & 0o004 ? undefined : mode & 0o777;
+      const known = Object.prototype.hasOwnProperty.call(modes, path) ? modes[path] : undefined;
+      if (known === own) continue;
+      isChanged = true;
+      if (own === undefined) delete modes[path];
+      else modes[path] = own;
+    }
+    if (!isChanged) return;
+    this.state.modes = modes;
+    await this.save();
+  }
+
+  /**
+   * @param {string} path
+   * @returns {number|undefined} Its permissions, if not everybody may read it
+   */
+  modeOf(path) {
+    const modes = this.state.modes || {};
+    return Object.prototype.hasOwnProperty.call(modes, path) ? modes[path] : undefined;
+  }
+
+  /**
    * Get list of modified files
    *
    * Uses mtime + size comparison for fast detection.
@@ -274,8 +313,8 @@ export class WorkingCopy {
           modified.push(path);
         }
       } catch (error) {
-        if (error.code === 'ENOENT') {
-          // File was deleted
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+          // File was deleted, or its directory became a file
           modified.push(path);
         } else {
           throw new JJError('STORAGE_READ_FAILED', `Failed to stat ${path}: ${error.message}`, {
@@ -330,6 +369,10 @@ export class WorkingCopy {
         const full = `${current}/${name}`;
         const rel = prefix ? `${prefix}/${name}` : name;
         let stats;
+        if (this.links.has(rel) && (await this.lstat(full))?.isSymbolicLink?.()) {
+          results.push(rel);
+          continue;
+        }
         try {
           stats = await this.fs.promises.stat(full);
         } catch {
@@ -348,6 +391,15 @@ export class WorkingCopy {
 
     await recurse(this.dir, '');
     return results;
+  }
+
+  /**
+   * @param {string} fullPath
+   * @returns {Promise<any>} Its stats, of the link itself for a link, or null
+   */
+  async lstat(fullPath) {
+    const { promises } = this.fs;
+    return await (promises.lstat || promises.stat).call(promises, fullPath).catch(() => null);
   }
 
   /**
@@ -388,7 +440,9 @@ export class WorkingCopy {
 
       let stats;
       try {
-        stats = await this.fs.promises.stat(`${this.dir}/${rel}`);
+        const fullPath = `${this.dir}/${rel}`;
+        if (this.links.has(rel)) stats = await this.lstat(fullPath);
+        if (!stats?.isSymbolicLink?.()) stats = await this.fs.promises.stat(fullPath);
       } catch {
         continue;
       }
