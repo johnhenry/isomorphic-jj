@@ -1337,7 +1337,11 @@ export async function createJJ(options) {
     const queue = [{ id: changeId, at: new Map(lines.map((_, i) => [i, i])) }];
     while (queue.length > 0) {
       const { id, at } = /** @type {{ id: string, at: Map<number, number> }} */ (queue.shift());
-      for (const [index, trace] of at) traces[trace].set(id, index);
+      for (const [index, trace] of at) {
+        // Older versions could put a change on itself (issue #94).
+        if (traces[trace].has(id)) at.delete(index);
+        else traces[trace].set(id, index);
+      }
       const content = /** @type {string[]} */ (await textIn(id));
       for (const parentId of (await graph.getChange(id)).parents || []) {
         const parent = await textIn(parentId);
@@ -2244,6 +2248,9 @@ export async function createJJ(options) {
   /** Changes whose records were put back, with commits that may be gone by now. */
   const restored = new Set();
 
+  /** Changes that ensureCommit() is at: an older version could put a change on itself. */
+  const ensuring = new Set();
+
   /**
    * Make the commit of a change again when Git has deleted it, and those it needs.
    * Nothing may name a commit that is not there.
@@ -2254,9 +2261,14 @@ export async function createJJ(options) {
   const ensureCommit = async (changeId) => {
     const change = baseGraph.nodes.get(changeId);
     if (!gitBackend?.writeTree || !isCommitId(change?.commitId)) return;
-    if (await commitFiles.isThere(change.commitId)) return;
-    await commitChange(change);
-    await baseGraph.save();
+    if (ensuring.has(changeId) || (await commitFiles.isThere(change.commitId))) return;
+    ensuring.add(changeId);
+    try {
+      await commitChange(change);
+      await baseGraph.save();
+    } finally {
+      ensuring.delete(changeId);
+    }
   };
 
   /** @param {any} change @returns {string[]} The parents its commit has to have */
@@ -10891,6 +10903,25 @@ export async function createJJ(options) {
           }
           parentId = commonAncestor;
         }
+        // Of changes on top of each other, that is the lowest one. They go onto its parent.
+        for (let i = 0; i < args.changes.length && args.changes.includes(parentId); i++) {
+          parentId = (await graph.getChange(parentId)).parents?.[0];
+        }
+        if (!parentId) {
+          throw new JJError('NO_COMMON_ANCESTOR', 'One of the changes has no parent', {
+            suggestion: 'Leave out the first change of the repository',
+          });
+        }
+      }
+
+      const isBelow = [parentId, ...graph.getAncestors(parentId)];
+      const above = args.changes.find((/** @type {string} */ id) => isBelow.includes(id));
+      if (above) {
+        throw new JJError(
+          'INVALID_ARGUMENT',
+          `The parent ${parentId} is change ${above} or on top of it, so it cannot be its parent`,
+          { suggestion: 'Provide a parent that is below all of the changes' }
+        );
       }
 
       // Update all changes to have the same parent

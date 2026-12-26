@@ -248,7 +248,7 @@ test.each([true, false])('undo() twice and redo() twice keep it, autoSnapshot %s
 describe('nothing is lost', () => {
   const NAMES = ['d', 'd/f', 'd/f/g', 'e', 'e/x'];
   const refusals =
-    /^(FILE_RESTORE_FAILED|SNAPSHOT_FILE_FAILED|INVALID_OPERATION|CANNOT_UNDO|NOTHING_TO_REDO|NOTHING_TO_UNDO|INVALID_ARGUMENTS?|MERGE_ERROR|MERGE_CONFLICT|MERGE_FILE_READ_FAILED|GIT_SYNC_FAILED|CONTENT_NOT_AVAILABLE|FILE_NOT_FOUND|CHANGE_NOT_FOUND)$/;
+    /^(FILE_RESTORE_FAILED|SNAPSHOT_FILE_FAILED|INVALID_OPERATION|CANNOT_UNDO|NOTHING_TO_REDO|NOTHING_TO_UNDO|INVALID_ARGUMENTS?|MERGE_ERROR|MERGE_CONFLICT|MERGE_FILE_READ_FAILED|GIT_SYNC_FAILED|CONTENT_NOT_AVAILABLE|NO_COMMON_ANCESTOR|FILE_NOT_FOUND|CHANGE_NOT_FOUND)$/;
   const first = Number(process.env.WAY_SEED || 1);
   const seeds = Array.from({ length: Number(process.env.WAY_RUNS || 8) }, (_, i) => first + i);
 
@@ -320,6 +320,9 @@ describe('nothing is lost', () => {
         redo: () => jj.redo(),
         restoreOperation: async () =>
           jj.operations.restore({ operation: pick((await jj.operations.list()).slice(0, 6)).id }),
+        parallelize: () => jj.parallelize({ changes: [any(), any()], parent: any() }),
+        stack: () => jj.parallelize({ changes: [any(), any()] }),
+        absorb: () => jj.absorb(),
         resolve: () => jj.conflicts.resolveAll({ strategy: pick(['ours', 'theirs']) }),
       };
 
@@ -376,6 +379,10 @@ describe('nothing is lost', () => {
               !now.includes(data) && !inChanges.includes(JSON.stringify(data).slice(1, -1))
           );
         };
+        const onItself = live().filter(({ changeId, parents }) =>
+          parents.some((id) => id === changeId || jj.graph.getAncestors(id).includes(changeId))
+        );
+        expect({ label, onItself }).toEqual({ label, onItself: [] });
         const gone = await lost();
         const mustStay = gone.filter(
           ([file, data]) => /^(pipe|socket)$/.test(data) || /hidden|repo\//.test(file)

@@ -983,7 +983,8 @@ Make changes siblings (parallel branches).
 ```typescript
 {
   changes: string[];     // Changes to make siblings (minimum 2)
-  parent?: string;       // Common parent (default: parent of first change)
+  parent?: string;       // Common parent, below all of them (default: the common
+                         // ancestor; of changes on top of each other, the parent of the lowest)
 }
 ```
 

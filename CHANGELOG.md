@@ -165,6 +165,10 @@
 - `git.export()` records the working copy first. After `merge()`, `restore()` or
   `write()` without another command, the branch had a commit without their result
   ([#134](https://github.com/johnhenry/isomorphic-jj/issues/134)).
+- `parallelize()` throws `INVALID_ARGUMENT` when the parent is one of the changes or on
+  top of one. Without `parent`, changes on top of each other go onto the parent of the
+  lowest one. In both cases a change became its own parent
+  ([#94](https://github.com/johnhenry/isomorphic-jj/issues/94)).
 - `git.export()` and `git.push()` also report a commit without the latest files of its
   change when the program was stopped before it made the new commit, or when
   `createJJ()` was called without `git`
