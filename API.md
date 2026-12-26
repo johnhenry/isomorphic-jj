@@ -1830,6 +1830,8 @@ await jj.git.import();
 await jj.git.export();
 ```
 
+`git.export()` records the working copy first, as `describe()` does, so the branches get what `merge()`, `restore()` and `write()` did. It does not after a commit made with Git that the working copy is not on, or in a sparse checkout made with Git. `git.push()` sends the branches as they are: call `git.export()` before it.
+
 **Commits made with Git**: after `git commit`, `git commit --amend`, `git merge`, `git rebase`, `git pull`, or a switch to a branch with commits of its own, `HEAD` is at a commit that the working copy is not on top of. The next commit would take that one off the branch, so `describe()`, `commit()`, `new()` and the other methods that make commits throw `GIT_HEAD_MOVED` and change nothing. `status()` and `diff()` work, but do not record files then. Go on from the commit like this:
 
 ```javascript

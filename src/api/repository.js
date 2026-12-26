@@ -7666,6 +7666,14 @@ export async function createJJ(options) {
         await graph.load();
         await bookmarks.load();
 
+        // What merge(), restore() and write() left on disk is in no commit yet. After a
+        // commit made with Git, or with its sparse checkout, nothing can be recorded.
+        const isSparse = await gitBackend.checkSparseCheckout?.().then(
+          () => false,
+          () => true
+        );
+        if (!isSparse && !(await findForeignHead())) await recordWorkingCopy();
+
         const allBookmarks = await bookmarks.list();
         const exportedRefs = [];
         for (const { changeId } of allBookmarks) await ensureCommit(changeId);

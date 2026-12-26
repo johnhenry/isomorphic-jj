@@ -162,6 +162,9 @@
 - A change keeps its Git commit when nothing in it is different. `edit()` of a change
   made from a commit of your own made that commit again
   ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
+- `git.export()` records the working copy first. After `merge()`, `restore()` or
+  `write()` without another command, the branch had a commit without their result
+  ([#134](https://github.com/johnhenry/isomorphic-jj/issues/134)).
 - `git.export()` and `git.push()` also report a commit without the latest files of its
   change when the program was stopped before it made the new commit, or when
   `createJJ()` was called without `git`
