@@ -478,6 +478,7 @@ export class IsomorphicGitBackend {
    */
   async mergeBase(one, other) {
     const { fs, dir } = this;
+    const cache = {};
     const [BOTH, BELOW] = [3, 4];
     const flags = new Map();
     const waiting = new Map();
@@ -485,7 +486,7 @@ export class IsomorphicGitBackend {
       const known = flags.get(oid) || 0;
       if ((known & flag) === flag) return;
       flags.set(oid, known | flag);
-      const found = await git.readCommit({ fs, dir, oid }).catch(() => null);
+      const found = await git.readCommit({ fs, dir, cache, oid }).catch(() => null);
       if (found) waiting.set(oid, found.commit);
     };
     await reach(one, 1);
