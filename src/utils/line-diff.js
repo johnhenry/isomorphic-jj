@@ -176,3 +176,56 @@ export function mergeLines(base, own, theirs) {
   }
   return [...result, ...baseLines.slice(done)].join('\n');
 }
+
+/**
+ * Leave out of what was done to `was` to get `now` the lines that only went back to `base`,
+ * where `other` still has them as in `was`.
+ *
+ * @param {string} base
+ * @param {string} was
+ * @param {string} now
+ * @param {string} other
+ * @returns {string} `now`, with those lines as in `was`
+ */
+export function keepSharedLines(base, was, now, other) {
+  const [baseLines, wasLines, nowLines, otherLines] = [base, was, now, other].map((text) =>
+    text.split('\n')
+  );
+  /** @type {(lines: string[]) => Array<{ start: number, end: number, lines: string[], id: string }>} */
+  const changesTo = (lines) =>
+    diffLines(wasLines, lines).flatMap(({ start, end, newStart, newEnd }) => {
+      const change = lines.slice(newStart, newEnd);
+      // Lines that went are one change each, as replaced ones are.
+      const parts =
+        change.length > 0
+          ? [{ start, end }]
+          : Array.from({ length: end - start }, (_, i) => ({
+              start: start + i,
+              end: start + i + 1,
+            }));
+      return parts.map((part) => ({
+        ...part,
+        lines: change,
+        id: JSON.stringify([part.start, part.end, change]),
+      }));
+    });
+  const back = new Set(changesTo(baseLines).map(({ id }) => id));
+  const others = diffLines(wasLines, otherLines);
+  const isShared = (/** @type {{ start: number, end: number }} */ { start, end }) =>
+    !others.some((hunk) => {
+      if (start < end) return hunk.start < end && hunk.end > start;
+      // Lines come back here. The other text can have them in a hunk that begins or ends here.
+      const isLonger = hunk.newEnd - hunk.newStart !== hunk.end - hunk.start;
+      return isLonger && hunk.start <= start && hunk.end >= start;
+    });
+
+  /** @type {string[]} */
+  const result = [];
+  let done = 0;
+  for (const change of changesTo(nowLines)) {
+    if (back.has(change.id) && isShared(change)) continue;
+    result.push(...wasLines.slice(done, change.start), ...change.lines);
+    done = change.end;
+  }
+  return [...result, ...wasLines.slice(done)].join('\n');
+}

@@ -469,6 +469,8 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * As `git merge-base --all`: newest first, so the history below them is not read.
+   *
    * @param {string} one
    * @param {string} other
    * @returns {Promise<string[]>} The newest commits that both are on. None also when the
@@ -476,7 +478,32 @@ export class IsomorphicGitBackend {
    */
   async mergeBase(one, other) {
     const { fs, dir } = this;
-    return git.findMergeBase({ fs, dir, oids: [one, other] }).catch(() => []);
+    const [BOTH, BELOW] = [3, 4];
+    const flags = new Map();
+    const waiting = new Map();
+    const reach = async (/** @type {string} */ oid, /** @type {number} */ flag) => {
+      const known = flags.get(oid) || 0;
+      if ((known & flag) === flag) return;
+      flags.set(oid, known | flag);
+      const found = await git.readCommit({ fs, dir, oid }).catch(() => null);
+      if (found) waiting.set(oid, found.commit);
+    };
+    await reach(one, 1);
+    await reach(other, 2);
+    const bases = [];
+    while ([...waiting.keys()].some((oid) => !(flags.get(oid) & BELOW))) {
+      const [oid, commit] = [...waiting].reduce((a, b) =>
+        b[1].committer.timestamp > a[1].committer.timestamp ? b : a
+      );
+      waiting.delete(oid);
+      let flag = flags.get(oid);
+      if (flag === BOTH) {
+        bases.push(oid);
+        flag |= BELOW;
+      }
+      for (const parent of commit.parent) await reach(parent, flag);
+    }
+    return bases.filter((oid) => !(flags.get(oid) & BELOW));
   }
 
   /**

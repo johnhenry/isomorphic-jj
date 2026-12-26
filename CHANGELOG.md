@@ -179,7 +179,8 @@ Before you upgrade:
   ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
 - A merge keeps what both of its parents did when one of them does not do it any more,
   after `edit()` or `squash()` of that one. A file that both had added went from the merge
-  and from the disk.
+  and from the disk. Where both added the same lines and one of them takes a part of those
+  back, the merge keeps them all. `jj` has a conflict there.
 - Data loss: `squash()`, `rebase()` and `moveChange()` of the working copy took back
   changes that no `describe()` or `commit()` had recorded yet: edited files got their
   old content, and files made with `write()` were deleted. They record the working copy

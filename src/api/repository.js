@@ -35,7 +35,7 @@ import { generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
 import { lstat } from '../utils/lstat.js';
 import { assertOwnMetadata, guardMetadata } from '../utils/metadata-fs.js';
-import { diffLines, mergeLines, unchangedLines } from '../utils/line-diff.js';
+import { diffLines, keepSharedLines, mergeLines, unchangedLines } from '../utils/line-diff.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
 // Files under .jj/ whose previous content every operation records, so undo()
@@ -1598,63 +1598,53 @@ export async function createJJ(options) {
   };
 
   /**
-   * What a parent of a merge did is not gone when another parent did the same. So put what
-   * the other one did into the files of the parent, as they were and as they are now. Both
-   * stay as they are where the two do not go together, and where the merge does not have
-   * the work of the other parent: new() starts a merge with the files of the first one.
-   * So this makes a difference only where the merge has work that both parents did.
+   * What a parent of a merge does not do any more stays in the merge when another parent
+   * still does it. So leave out of the new files of the parent what it took back to the
+   * common base and the other one has unchanged. All else is replayed as in a change with
+   * one parent, whatever the merge itself has. So this makes a difference only for work that
+   * both parents did.
    *
    * @param {any[]} bases - The files that both parents are on
-   * @param {any} was
+   * @param {any} was - The files of the parent
    * @param {any} now
    * @param {any} other
-   * @param {any} merge
-   * @returns {any[]} `was` and `now`
+   * @returns {any} `now`, with what the other parent still does
    */
-  const withOtherParent = (bases, was, now, other, merge) => {
-    const hasMode = (/** @type {string} */ name) =>
-      other.executables.includes(name) === merge.executables.includes(name);
-    const sides = [was, now].map((side) => ({
-      fileSnapshot: { ...side.fileSnapshot },
-      executables: side.executables,
-    }));
-    if (bases.length === 1)
-      for (const side of sides) {
-        const together = replayExecutables(side, bases[0], other);
-        side.executables = [...new Set([...side.executables, ...together])].filter((name) =>
-          (hasMode(name) ? together : side.executables).includes(name)
-        );
-      }
+  const keepShared = (bases, was, now, other) => {
+    let fileSnapshot = { ...now.fileSnapshot };
     for (const name of Object.keys({ ...was.fileSnapshot, ...now.fileSnapshot })) {
+      const [before, after, theirs] = [was, now, other].map((side) =>
+        entryOf(side.fileSnapshot, name)
+      );
       const [old, ...olds] = bases.map((base) => entryOf(base.fileSnapshot, name));
-      if (olds.some((entry) => entry !== old)) continue;
-      const theirs = entryOf(other.fileSnapshot, name);
-      const mine = entryOf(merge.fileSnapshot, name);
-      if (theirs !== old && theirs !== mine) {
-        // It can have more than the work of the other parent. Its own lines win.
-        if (old === undefined || theirs === undefined || mine === undefined) continue;
-        if (![old, theirs, mine].every((entry) => isInlineText(entry) && !isMarked(entry)))
-          continue;
-        if (mergeLines(old, mine, theirs) !== mine) continue;
+      if (before === after || olds.some((entry) => entry !== old)) continue;
+      const texts = [old, before, after, theirs];
+      if (before === theirs && after === old) {
+        if (before === undefined) delete fileSnapshot[name];
+        else fileSnapshot[name] = before;
+        continue;
       }
-      const both = [was, now].map(({ fileSnapshot }) => {
-        const entry = entryOf(fileSnapshot, name);
-        if (entry === old || entry === theirs) return theirs;
-        return theirs === old ? entry : mergeCleanly(old, entry, theirs);
-      });
-      if (both.includes(null)) continue;
-      // The parent has a directory here now, or a file in the place of the directory.
-      if (both[1] !== undefined && entryOf(now.fileSnapshot, name) === undefined) {
-        const inTheWay = (/** @type {string} */ file) =>
-          file.startsWith(`${name}/`) || name.startsWith(`${file}/`);
-        if (Object.keys(now.fileSnapshot).some(inTheWay)) continue;
-      }
-      for (const [index, { fileSnapshot }] of sides.entries()) {
-        if (both[index] === undefined) delete fileSnapshot[name];
-        else fileSnapshot[name] = both[index];
-      }
+      // Both added the file, each with lines of its own.
+      if (old === undefined) texts[0] = '';
+      if (old === undefined && after === undefined) texts[2] = '';
+      if (!texts.every((text) => text !== undefined && isInlineText(text) && !isMarked(text)))
+        continue;
+      const kept = keepSharedLines(.../** @type {[any, any, any, any]} */ (texts));
+      if (kept !== texts[2]) fileSnapshot[name] = kept;
     }
-    return sides;
+    // Where that gives a file and a directory with one name, all there is as in `now`.
+    for (const name of findBoth(Object.keys(fileSnapshot))) {
+      fileSnapshot = withFilesAt(fileSnapshot, name, filesAt(now.fileSnapshot, name));
+    }
+    const executables = Object.keys(fileSnapshot).filter((name) => {
+      const [before, after, theirs, ...olds] = [was, now, other, ...bases].map((side) =>
+        side.executables.includes(name)
+      );
+      if (entryOf(now.fileSnapshot, name) === undefined) return before;
+      const isShared = entryOf(other.fileSnapshot, name) !== undefined && before === theirs;
+      return isShared && olds.every((mode) => mode === after) ? before : after;
+    });
+    return { fileSnapshot, executables };
   };
 
   /**
@@ -1686,11 +1676,11 @@ export async function createJJ(options) {
       let { fileSnapshot, executables } = await contentOf(change);
       const parents = (changeSnapshot[changeId] || change).parents || [];
       for (const [index, parentId] of parents.entries()) {
-        let was = await before(parentId);
+        const was = await before(parentId);
         const newParentId = insteadOf[parentId] || parentId;
         let now = await contentOf(await graph.getChange(newParentId));
         for (const [place, id] of parents.entries()) {
-          if (id === parentId) continue;
+          if (id === parentId || isSameContent(was, now)) continue;
           // Those before this one have been replayed already.
           const other = await (place < index
             ? contentOf(await graph.getChange(insteadOf[id] || id))
@@ -1706,7 +1696,7 @@ export async function createJJ(options) {
             for (const commitId of commits) bases.push(await commitFiles.read(commitId));
             if (bases.length === 0) bases.push({ fileSnapshot: {}, executables: [] });
           }
-          [was, now] = withOtherParent(bases, was, now, other, { fileSnapshot, executables });
+          now = keepShared(bases, was, now, other);
         }
         const own = { fileSnapshot, executables };
         const replayed = replayFiles(own, was, now);
