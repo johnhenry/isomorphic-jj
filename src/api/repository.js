@@ -890,6 +890,8 @@ export async function createJJ(options) {
       const { mtime, size, mode } = await contents.lstat(`${dir}/${filePath}`);
       await workingCopy.trackFile(filePath, { mtime, size, mode }, { settled: track === true });
     };
+    // One that the last file was taken out of, as Git and jj take it away.
+    await contents.removeEmptyDirectories(`${dir}/${written.at(-1)}`);
     if ((await contents.lstat(`${dir}/${written.at(-1)}`))?.isDirectory()) return finish;
     await workingCopy.expectFiles(written.filter((name) => !out.includes(name)));
     await oplog.recordOperation({
@@ -4444,6 +4446,9 @@ export async function createJJ(options) {
       const fileSnapshotBefore = await snapshotFilesystem({
         replaces: [args.from, args.to],
       });
+      if (!(await contents.lstat(fromPath))?.isDirectory()) {
+        await contents.removeEmptyDirectories(toPath);
+      }
 
       const isDirectory = (await contents.lstat(fromPath))?.isDirectory();
       const from = withoutLeadingSlash(args.from);
@@ -12409,6 +12414,8 @@ export async function createJJ(options) {
     const method = holder[key];
     holder[key] = async function (/** @type {any[]} */ ...args) {
       const [given] = args;
+      // What `flag && { ... }` gives, and an empty name.
+      if (given === false || given === '') return method.call(this);
       if (given !== undefined && (Object(given) !== given || Array.isArray(given))) {
         throw new JJError('INVALID_ARGUMENT', `${name}() takes an object, or nothing`, {
           suggestion: `For example ${name}({ ${example} })`,

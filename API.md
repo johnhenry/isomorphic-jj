@@ -878,20 +878,20 @@ Mark changes as abandoned. The changes above go onto the parents of the abandone
 **Parameters**:
 ```typescript
 {
-  changeId?: string | string[];  // Changes to abandon (default: "@")
+  changeId?: string;             // Change to abandon (default: "@")
   restoreDescendants?: boolean;  // Leave the files of the changes above as they are (default: false)
 }
 ```
 
-**Returns**: `Promise<{ changeIds: string[] }>`
+**Returns**: the abandoned change, with `newWorkingCopyChangeId` when it was checked out, and `conflicts` when there are any
 
 **Example**:
 ```javascript
 // Abandon current change
 await jj.abandon();
 
-// Abandon specific changes
-await jj.abandon({ changeId: ['old-1', 'old-2'] });
+// Abandon a specific change
+await jj.abandon({ changeId: 'old-1' });
 ```
 
 ---

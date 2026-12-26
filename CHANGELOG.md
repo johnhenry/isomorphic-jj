@@ -57,8 +57,11 @@
 - `abandon('id')` throws `INVALID_ARGUMENT`. Methods that can go without arguments took
   anything but an object for none, so this one abandoned the working copy and not the
   change with that ID. The same goes for `describe()`, `squash()`, `new()`, `diff()`,
-  `log()` and the others of that kind, and for arrays, numbers and `null`
+  `log()` and the others of that kind, and for arrays, numbers and `null`. `false` and an
+  empty string still count as nothing given, so `log(flag && { ... })` works
   ([#72](https://github.com/johnhenry/isomorphic-jj/issues/72)).
+- `write()`, `writeStream()` and `moveFile()` of a file work where an empty directory is, for
+  example the one that the last file was removed from. They failed with `EISDIR`.
 - In a shallow clone, `describe()` or `edit()` of the oldest commit makes one that Git can
   read. The new commit named a parent that the clone does not have, and `git log` stopped
   with an error. It has no parent now, as with `git commit --amend` and in `jj`.

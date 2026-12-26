@@ -62,6 +62,13 @@ describe.each([
   });
 });
 
+test.each([[false], ['']])('%j is the same as nothing', async (nothing) => {
+  expect(await jj.log(nothing)).toHaveLength((await jj.log()).length);
+  await jj.describe(nothing);
+  await jj.abandon(nothing);
+  expect((await jj.graph.getChange(a)).abandoned).toBeFalsy();
+});
+
 test('an object, or nothing, is what they take', async () => {
   await jj.describe({ message: 'c2' });
   expect(await jj.log()).toHaveLength((await jj.log({})).length);
