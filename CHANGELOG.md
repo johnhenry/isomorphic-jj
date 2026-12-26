@@ -231,6 +231,7 @@
   when you delete the file, call `describe()`, and put the file there again. To see
   whether it happened to you, look at `git log --all --stat -- <file>`; a secret that was
   pushed has to be changed.
+
 - `merge()`, `squash()`, `restore()`, `converge()` and `backout()` keep a file that the
   other change tracks when the `.gitignore` of the change it comes to names it, as
   `git merge` does. An ignored file that nothing tracks still stays out
@@ -240,6 +241,11 @@
   One case is left: when the program is killed after `merge()` or `restore()` wrote such a
   file and before it was recorded, the file is on disk but not in the commit, and nothing
   warns. Call `describe()` then, and do the `merge()` or `restore()` again.
+- `write()`, `writeStream()`, `moveFile()` and `remove()` record the content that they
+  replace, also of an ignored file and, with `autoSnapshot: false`, of a file that nothing
+  tracks. `undo()` brings it back, and the file is not tracked then. `writeStream()` recorded
+  no operation at all, so there was nothing to undo
+  ([#139](https://github.com/johnhenry/isomorphic-jj/issues/139)).
 - `git.export()` records the working copy first. After `merge()`, `restore()` or
   `write()` without another command, the branch had a commit without their result
   ([#134](https://github.com/johnhenry/isomorphic-jj/issues/134)).
@@ -436,7 +442,7 @@ observable behavior, hence a minor bump.
   visible.** The restore operation recorded the right view (heads, working
   copy), but the revset layer only hid orphaned changes that were empty and
   undescribed, so a described change stayed in `log()`, `heads(all())` and
-  `visible_heads()`. As in jj, restoring now restores the *view*: every
+  `visible_heads()`. As in jj, restoring now restores the _view_: every
   change created after the target operation and unreachable from the
   restored working copy, bookmarks and tags is hidden (not deleted -- it
   stays in the graph and resolvable by change ID). The hidden set is stored
@@ -524,7 +530,7 @@ this release covers the two that were genuinely stale.
 - **`Conflict`/`ConflictType` in `src/types.d.ts` didn't match the shape
   `ConflictModel` actually constructs.** `sides` was typed as `TreeRef[]`
   (an array of tree hashes); every real `Conflict` object has `sides` as
-  an *object* — `{ left, right }`, `{ base, left, right }`, or (for
+  an _object_ — `{ left, right }`, `{ base, left, right }`, or (for
   `converge()`'s N-way case, `ConflictModel.createNWayConflict()`)
   `{ base, versions }` where `versions` is
   `Array<{ commitId, content }>`. The interface was also missing
@@ -573,7 +579,7 @@ discovered while writing regression tests for the others.
   nothing to reverse the rebase with, even though the ANCESTOR's own
   content change was (already) correctly captured. Added an optional 4th
   parameter, `outChangeSnapshot`, populated with `{[descendantId]:
-  fullRecordBeforeRebuild}` for every descendant actually mutated; all
+fullRecordBeforeRebuild}` for every descendant actually mutated; all
   three call sites now pass their own `changeSnapshot` object through so
   it lands in the same operation record.
 - **Restoring to a `conflicts.resolve()` (or `merge()`/`converge()`/
@@ -661,7 +667,7 @@ after edit()" test.
   non-leaf change's new content onto its descendants (#45).** `edit()`
   itself never touches content — it's a pure checkout (moves `@`, syncs disk
   to the target's existing `fileSnapshot`). The actual moment a change's
-  *committed* content changes is inside the public `snapshot()` and the
+  _committed_ content changes is inside the public `snapshot()` and the
   internal `autoSnapshotWorkingCopy()`, which reconcile on-disk state into
   the CURRENT working-copy change's `fileSnapshot`. If you `edit()`'d into a
   change that already had descendants and then modified a file, both
@@ -680,7 +686,7 @@ after edit()" test.
   reused here instead of writing a second rebase implementation. Its first
   pass builds "the original parent state" for every change by reading the
   parent's CURRENT `fileSnapshot` live from the graph. Called (as it must
-  be) *after* the ancestor's own `graph.updateChange()` has already written
+  be) _after_ the ancestor's own `graph.updateChange()` has already written
   its new content, that live read captures the NEW content as if it were
   the pre-edit baseline for the ancestor's DIRECT children — every line of
   a stale descendant then looks like the descendant's own deliberate edit
@@ -702,11 +708,11 @@ after edit()" test.
   earlier draft) that this site was pure checkout bookkeeping unrelated to
   content commits, and that `tests/integration/absorb.test.js`'s "should
   work after edit()" would therefore keep passing unmodified. Both halves of
-  that theory were wrong: this inline step *is* a real content commit (it's
+  that theory were wrong: this inline step _is_ a real content commit (it's
   literally how `write()`-then-`edit()`-away ever reaches the graph at all,
   since `write()` itself only touches disk), and it needed the exact same
   descendant-propagation treatment as the other two sites. Once added, the
-  `absorb.test.js` collision the very first attempt at #45 hit *did*
+  `absorb.test.js` collision the very first attempt at #45 hit _did_
   materialize here — confirming this was the actual site that original
   attempt (and this issue's own motivating repro: "edit an ancestor, modify
   it, edit back") was about all along.
@@ -717,7 +723,7 @@ after edit()" test.
   `change2` hadn't picked up `change1`'s edit — precisely the bug being
   fixed. Once fixed, `change2` correctly matches `change1` the moment you
   edit away, the manufactured diff disappears, and `absorb()` correctly
-  finds nothing to do. Updated the fixture to make a genuine *new* edit at
+  finds nothing to do. Updated the fixture to make a genuine _new_ edit at
   `change2` after returning to it, so `absorb()` has a real, bug-independent
   diff to fold — preserving the test's actual intent ("absorb still works
   normally in a session where an ancestor was edited earlier") without
@@ -907,7 +913,7 @@ run clean; branch coverage 90.07% (gate: 90%). New test file:
   `--experimental-vm-modules`, each test file's `Date` constructor can be a
   different realm than the one `fs`'s internal `Stats` object was built
   with, so a real `Date` from `fs.promises.stat()` can fail `instanceof
-  Date` — silently reintroducing the exact bug this fix is for, only inside
+Date` — silently reintroducing the exact bug this fix is for, only inside
   the test suite that's supposed to catch it.
 
   **Real-world impact, not just a wrong return value.** Every repository
@@ -985,7 +991,7 @@ the synthetic-empty-change pattern `new()`/`squash()` share).
   the operation log's `view.heads` through to the revset engine) AND
   "discardable" (no file diff versus its own parent, and undescribed —
   including this package's own `'(no description)'`/`'(no description
-  set)'` sentinel strings, which `new()`/`squash()` write when no message
+set)'` sentinel strings, which `new()`/`squash()` write when no message
   is given). The change record itself is still resolvable directly by its
   change id, matching real jj's hidden-not-gone semantics for unreachable
   commits. Merge commits are conservatively never treated as "empty" by
@@ -994,7 +1000,7 @@ the synthetic-empty-change pattern `new()`/`squash()` share).
   minting a new one (#37c).** Reverting a `changeSnapshot` went through
   the same `graph.updateChange()` every normal mutation uses, which fires
   the git-sync middleware and creates a brand-new commit from the
-  *current* tree — even though the snapshot being reapplied already
+  _current_ tree — even though the snapshot being reapplied already
   carried the correct, original commit id from before the reverted
   operation ran. Since undo/restore are pure reverts, not edits, this
   undermined the "change id survives, commit id only changes on content
@@ -1049,7 +1055,7 @@ had separately restarted at 0.0.0 and reached 0.4.0. Both names publish
 the same version on every release from here on, so the shared version has
 to sit above BOTH names' currently-published maximum, or the unscoped
 mirror's `npm install isomorphic-jj` would move npm's `latest` tag
-*backward* in version number the moment it published. `1.9.0` is one
+_backward_ in version number the moment it published. `1.9.0` is one
 minor above the unscoped side's existing 1.8.0 ceiling — chosen over a
 patch bump because this release also carries real new functionality
 (0.3.0/0.4.0's `jj converge`, N-way divergence resolution, and the four
@@ -1066,11 +1072,11 @@ Follow-up to 0.3.0's `converge()` (#32): it originally capped automatic
 resolution at exactly two divergent copies, throwing `CONVERGE_AMBIGUOUS`
 for a third. That cap is gone — `converge()` now resolves any number of
 copies of one change id in a single call. Real jj's own CLI still only
-converges one *change id* per invocation as of v0.45.1 (an explicit TODO
+converges one _change id_ per invocation as of v0.45.1 (an explicit TODO
 in its own source: "consider adding logic to deal with more than one
 divergent change-id in one invocation"), which is what this package's
 changeId-at-a-time API already matched — this follow-up instead closes
-the gap in what happens *within* that one change id, where real jj's
+the gap in what happens _within_ that one change id, where real jj's
 underlying engine (`TruncatedEvolutionGraph`/`find_divergent_changes`)
 already resolves every divergent revision together, not just a pair.
 
@@ -1087,8 +1093,8 @@ already resolves every divergent revision together, not just a pair.
 - **A conflict with more than two disagreeing copies carries a new `sides`
   shape.** Every other conflict in this codebase (from `merge()`/
   `rebase()`) is inherently two-sided and keeps `sides: { base, left,
-  right }`. An N-way `converge()` conflict instead gets `sides: { base,
-  versions }`, where `versions` is `Array<{ commitId, content }>` — one
+right }`. An N-way `converge()` conflict instead gets `sides: { base,
+versions }`, where `versions` is `Array<{ commitId, content }>` — one
   entry per distinct disagreeing value, so a caller can tell which
   divergent copy contributed which content without decoding a fixed
   left/right pair. Added `ConflictModel.createNWayConflict()` as the one
@@ -1311,8 +1317,8 @@ Closes #11–#18. See [PR #19](https://github.com/johnhenry/isomorphic-jj/pull/1
 
 - Dropped macOS from the test matrix — hosted macOS runners are scarce/slow
   to schedule and this is a pure-JS library with no native code path; Linux
-  + Windows already cover realistic cross-platform risk. See
-  [PR #20](https://github.com/johnhenry/isomorphic-jj/pull/20).
+  - Windows already cover realistic cross-platform risk. See
+    [PR #20](https://github.com/johnhenry/isomorphic-jj/pull/20).
 
 ### Documentation overhaul: examples suite
 
@@ -1323,7 +1329,7 @@ Closes #11–#18. See [PR #19](https://github.com/johnhenry/isomorphic-jj/pull/1
   bookmarks + tags (with the v0.44 `tag.track()` surface), Git interop,
   configuration layers, undo/oplog/time travel, the `file.*` namespace, and
   browser usage. Each example runs in a temp directory, cleans up after
-  itself, and *asserts* what it demonstrates, so the set doubles as a smoke
+  itself, and _asserts_ what it demonstrates, so the set doubles as a smoke
   test. `npm run examples` runs the loop; `npm run example:NN` runs one.
 - **Example 08 exercises real `git.clone()`/`git.push()`/`git.fetch()` with
   zero network**: it builds a bare fixture repo with the git CLI and serves
@@ -1359,7 +1365,7 @@ its Rust process/Git-plumbing internals.
 
 - **`tag.track({ name, remote })` / `tag.untrack({ name })`** — jj v0.44 made
   tags remote-trackable the same way bookmarks already were, and added `jj
-  tag track`/`untrack` to manage that per-tag. `TagStore` now persists
+tag track`/`untrack` to manage that per-tag. `TagStore` now persists
   tracking state (`{ remote, remoteName }` per local tag name) the same way
   `BookmarkStore` already did for bookmarks, and `tag.list()` includes a
   `tracking: { remote, ref }` field once a tag is tracked. The on-disk
@@ -1372,7 +1378,7 @@ its Rust process/Git-plumbing internals.
   `builtin_log()` is wired to the same set and can be composed like any other
   revset function (`builtin_log() & mine()`).
 - **`file.search({ ..., nameOnly: true })`** — jj v0.44 changed `jj file
-  search`'s default CLI output to print every matched *line* (prefixed with
+search`'s default CLI output to print every matched _line_ (prefixed with
   its file path), moving the old "just the file paths" behavior behind a new
   `--name-only` flag. isomorphic-jj's `file.search()` already returned
   structured per-line matches (`{ path, lineNumber, line }`) — that was
@@ -1458,7 +1464,6 @@ jj v0.43–v0.44 included several changes this pass deliberately left alone:
   npm install @johnhenry/isomorphic-jj
   ```
 
-
 All notable changes to isomorphic-jj are documented here. The project tracks the
 [Jujutsu (jj)](https://github.com/jj-vcs/jj) CLI; each release notes the upstream
 jj version whose semantics it targets.
@@ -1473,7 +1478,7 @@ Closes out the remaining known-issue backlog.
 against one long chain of regexes, one per construct. This had two real bugs:
 
 - **Nested function-call arguments silently mis-parsed.** A non-greedy regex
-  like `/^roots\((.+?)\)$/` truncates at the *first* `)` it sees, so
+  like `/^roots\((.+?)\)$/` truncates at the _first_ `)` it sees, so
   `roots(ancestors(x))` never worked — the previous "fix" for this was a
   one-off hand-rolled paren-counter used only by `reachable()`.
 - **No real operator precedence.** Mixed `&`/`|`/`~` expressions were
@@ -1489,6 +1494,7 @@ etc.) is untouched, and **all 183 pre-existing revset tests pass unchanged**.
 
 New capabilities (all strictly additive — nothing that worked before changed
 behavior):
+
 - Function-call arguments can nest arbitrarily deep: `roots(ancestors(x))`,
   `heads(roots(ancestors(x)))`, etc.
 - Parenthesized grouping: `(a | b) & c`.
@@ -1500,7 +1506,7 @@ behavior):
 
 `enableAutoSnapshot()`'s timer callback awaited only `queue()`'s immediate
 `{ id, promise }` handle, not the operation's own settling `promise`. Since
-`queue()` resolves as soon as the operation is *enqueued* (not once it
+`queue()` resolves as soon as the operation is _enqueued_ (not once it
 finishes), a later `describe()` rejection landed on the unobserved promise
 and became an unhandled promise rejection instead of reaching the
 surrounding `catch`. Now awaits the returned `promise` too.
@@ -1509,6 +1515,7 @@ surrounding `catch`. Now awaits the returned `promise` too.
 
 The CLI had zero tests (calling `process.exit()` at import time made it
 untestable) and several real bugs:
+
 - **Made testable**: `parseArgs`/`formatOutput`/`findRepoRoot`/
   `loadGitBackend`/`run` are now exported; `run()` returns an exit code
   instead of calling `process.exit()` directly, guarded behind an
@@ -1563,7 +1570,7 @@ surfaced and documented (each had a test asserting the buggy behavior with a
   parents could be enqueued twice. Nodes are now marked visited the moment
   they're enqueued.
 - **`matchesPattern()` (merge driver registry) broke `**` glob patterns.**
-  Literal dots were escaped *after* `**` had already been converted to
+  Literal dots were escaped _after_ `**` had already been converted to
   `.*`, corrupting it into `\.*` (zero-or-more literal dots) instead of "any
   characters". Dots are now escaped before the glob substitutions.
 - **`IsomorphicGitBackend.getCurrentTree()` always threw
