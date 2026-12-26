@@ -1412,11 +1412,11 @@ await jj.file.chmod({
 ---
 
 ### `jj.file.track()`, `jj.file.untrack()`
-**Not needed in JavaScript** - files are automatically tracked.
+**Not needed in JavaScript** - files that are not ignored are tracked automatically.
 
 **CLI equivalent**: `jj file track`, `jj file untrack`
 
-These methods throw helpful errors explaining that explicit file tracking is not needed in JavaScript environments. Files are automatically tracked when written with `jj.write()` and untracked when removed with `jj.remove()`.
+These methods throw helpful errors explaining that explicit file tracking is not needed in JavaScript environments. Files are automatically tracked when written with `jj.write()` and untracked when removed with `jj.remove()`. That does not go for an ignored name that the change does not track: `jj.write()` puts such a file on disk only. To track it, call `jj.write({ path, data, track: true })`; `jj.writeStream()` and `jj.move()` take `track: true` too.
 
 ---
 
@@ -2049,11 +2049,14 @@ const markers = await jj.conflicts.markers({
   style: 'diff3'
 });
 console.log(markers);
-// // our content
+// <<<<<<< ours
+// our content
 // ||||||| base
 // base content
-// // their content
-// ```
+// =======
+// their content
+// >>>>>>> theirs
+```
 
 ---
 
