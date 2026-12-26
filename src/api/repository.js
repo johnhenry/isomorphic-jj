@@ -2393,6 +2393,28 @@ export async function createJJ(options) {
   };
 
   /**
+   * The parents of a change, for changes that are to go onto them. Only the newest commit
+   * of a Git branch is a change of its own; the commits below it become changes here, so
+   * that the branch keeps its history (issue #125).
+   *
+   * @param {any} change
+   * @returns {Promise<string[]>}
+   */
+  const parentsOf = async (change) => {
+    if (change.parents?.length > 0) return change.parents;
+    /** @type {string[]} */
+    const parents = [];
+    for (const commitId of change.importedParents || []) {
+      let parent = /** @type {any} */ (await graph.findChangeByCommitId(commitId));
+      // A shallow clone does not have it.
+      if (!parent && !(await commitFiles.isThere(commitId))) continue;
+      if (!parent) await graph.addChange((parent = await readGitCommit(commitId)));
+      parents.push(...(parent.abandoned ? await parentsOf(parent) : [parent.changeId]));
+    }
+    return [...new Set(parents)];
+  };
+
+  /**
    * Re-parent every child of `changeId` onto `newParents` instead — used
    * when a change is being elided from the graph (abandon(), issue #30;
    * converge(), issue #32) so its children don't end up pointing at
@@ -4692,7 +4714,7 @@ export async function createJJ(options) {
         if (!targetChange) {
           throw new JJError('CHANGE_NOT_FOUND', `Change ${args.insertBefore} not found`);
         }
-        parents = targetChange.parents;
+        parents = await parentsOf(targetChange);
       } else if (args.parents) {
         parents = Array.isArray(args.parents) ? [...new Set(args.parents)] : [args.parents];
       } else if (args.from) {
@@ -6419,7 +6441,8 @@ export async function createJJ(options) {
       // dest-specific version of the same path.
       // Both can have changed a file: that is a three-way merge. A dest above the
       // source has its files already.
-      const sourceParentId = sourceChange.parents?.[0];
+      const sourceParents = await parentsOf(sourceChange);
+      const [sourceParentId] = sourceParents;
       const sourceParentChange = sourceParentId ? await graph.getChange(sourceParentId) : null;
       await conflicts.load();
       const conflictsSnapshot = snapshotConflicts();
@@ -6444,7 +6467,7 @@ export async function createJJ(options) {
       await graph.updateChange(destChange);
       // The source is gone: the changes above it go onto its parents, as in abandon().
       const destBefore = changeSnapshot[destChangeId];
-      await reparentChildrenOnto(source, sourceChange.parents || [], changeSnapshot);
+      await reparentChildrenOnto(source, sourceParents, changeSnapshot);
       changeSnapshot[destChangeId] = destBefore;
       const above = await rebaseChangesAbove(changeSnapshot, [source, destChangeId], {
         ...(sourceParentId && { [source]: sourceParentId }),
@@ -6626,6 +6649,7 @@ export async function createJJ(options) {
         timestamp: new Date().toISOString(),
       });
 
+      const parents = await parentsOf(change);
       const description = `abandon change ${changeId.slice(0, 8)}`;
       const apply = async (/** @type {Record<string, any>} */ changeSnapshot) => {
         // Snapshot BEFORE mutating so undo()/redo()/operations.restore() can
@@ -6640,7 +6664,7 @@ export async function createJJ(options) {
         // abandoned commit). Matches real `jj abandon`: the abandoned
         // change is elided from the graph and its children attach directly
         // to whatever it was attached to.
-        await reparentChildrenOnto(changeId, change.parents, changeSnapshot);
+        await reparentChildrenOnto(changeId, parents, changeSnapshot);
       };
 
       // If @ is the change to abandon, it can't stay there — real jj moves @ to
@@ -6649,7 +6673,7 @@ export async function createJJ(options) {
       let newWorkingCopyChange;
       if (wasWorkingCopy) {
         newWorkingCopyChange = await jj.new({
-          parents: change.parents || [],
+          parents,
           [JOINED]: { description, apply },
         });
       } else {

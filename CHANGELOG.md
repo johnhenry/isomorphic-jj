@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A change that goes onto the parents of an imported commit keeps the history of the
+  branch. After `git.init()` in an existing repository or `git.import()`, only the newest
+  commit of a branch is a change. `abandon()` or `squash()` of that one made root commits
+  of the changes above it, and `new({ insertBefore })` made one too and took all files out
+  of the working copy. The commits below it become changes when they are needed
+  ([#125](https://github.com/johnhenry/isomorphic-jj/issues/125)).
+
 ## 2.0.0 — 2026-12-26 — Undo keeps every file, Git commits match their changes, and links stay links
 
 Before you upgrade:
