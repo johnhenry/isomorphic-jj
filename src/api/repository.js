@@ -3002,7 +3002,7 @@ export async function createJJ(options) {
       await gitBackend.stageAll?.();
     }
 
-    const parents = commitParents(change);
+    let parents = commitParents(change);
     const person = (/** @type {any} */ { name, email, timestamp }) => ({
       name,
       email,
@@ -3010,6 +3010,13 @@ export async function createJJ(options) {
     });
     // One that says the same already stays: it may be pushed, signed, or made by Git.
     const isSame = tree && (await commitFiles.isCommitOf(change, tree, parents));
+    if (!isSame && change.parents.length === 0 && parents.length > 0) {
+      // Git takes a commit of a shallow clone without parents, but not a new one that names
+      // some it does not have. `git commit --amend` leaves them out too.
+      const isThere = await Promise.all(parents.map((oid) => commitFiles.isThere(oid)));
+      parents = parents.filter((_, index) => isThere[index]);
+      change.importedParents = parents;
+    }
     const commitId = isSame
       ? change.commitId
       : await gitBackend.createCommit({

@@ -45,6 +45,9 @@
   change with that ID. The same goes for `describe()`, `squash()`, `new()`, `diff()`,
   `log()` and the others of that kind, and for arrays, numbers and `null`
   ([#72](https://github.com/johnhenry/isomorphic-jj/issues/72)).
+- In a shallow clone, `describe()` or `edit()` of the oldest commit makes one that Git can
+  read. The new commit named a parent that the clone does not have, and `git log` stopped
+  with an error. It has no parent now, as with `git commit --amend` and in `jj`.
 
 ## 2.0.0 — 2026-12-26 — Undo keeps every file, Git commits match their changes, and links stay links
 
