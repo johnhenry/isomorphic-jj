@@ -35,7 +35,7 @@ import { generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
 import { lstat } from '../utils/lstat.js';
 import { assertOwnMetadata, guardMetadata } from '../utils/metadata-fs.js';
-import { diffLines, mergeLines, unchangedLines } from '../utils/line-diff.js';
+import { diffLines, keepSharedLines, mergeLines, unchangedLines } from '../utils/line-diff.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
 // Files under .jj/ whose previous content every operation records, so undo()
@@ -1588,6 +1588,56 @@ export async function createJJ(options) {
   };
 
   /**
+   * What a parent of a merge does not do any more stays in the merge when another parent
+   * still does it. So leave out of the new files of the parent what it took back to the
+   * common base and the other one has unchanged. All else is replayed as in a change with
+   * one parent, whatever the merge itself has. So this makes a difference only for work that
+   * both parents did.
+   *
+   * @param {any[]} bases - The files that both parents are on
+   * @param {any} was - The files of the parent
+   * @param {any} now
+   * @param {any} other
+   * @returns {any} `now`, with what the other parent still does
+   */
+  const keepShared = (bases, was, now, other) => {
+    let fileSnapshot = { ...now.fileSnapshot };
+    for (const name of Object.keys({ ...was.fileSnapshot, ...now.fileSnapshot })) {
+      const [before, after, theirs] = [was, now, other].map((side) =>
+        entryOf(side.fileSnapshot, name)
+      );
+      const [old, ...olds] = bases.map((base) => entryOf(base.fileSnapshot, name));
+      if (before === after || olds.some((entry) => entry !== old)) continue;
+      const texts = [old, before, after, theirs];
+      if (before === theirs && after === old) {
+        if (before === undefined) delete fileSnapshot[name];
+        else fileSnapshot[name] = before;
+        continue;
+      }
+      // Both added the file, each with lines of its own.
+      if (old === undefined) texts[0] = '';
+      if (old === undefined && after === undefined) texts[2] = '';
+      if (!texts.every((text) => text !== undefined && isInlineText(text) && !isMarked(text)))
+        continue;
+      const kept = keepSharedLines(.../** @type {[any, any, any, any]} */ (texts));
+      if (kept !== texts[2]) fileSnapshot[name] = kept;
+    }
+    // Where that gives a file and a directory with one name, all there is as in `now`.
+    for (const name of findBoth(Object.keys(fileSnapshot))) {
+      fileSnapshot = withFilesAt(fileSnapshot, name, filesAt(now.fileSnapshot, name));
+    }
+    const executables = Object.keys(fileSnapshot).filter((name) => {
+      const [before, after, theirs, ...olds] = [was, now, other, ...bases].map((side) =>
+        side.executables.includes(name)
+      );
+      if (entryOf(now.fileSnapshot, name) === undefined) return before;
+      const isShared = entryOf(other.fileSnapshot, name) !== undefined && before === theirs;
+      return isShared && olds.every((mode) => mode === after) ? before : after;
+    });
+    return { fileSnapshot, executables };
+  };
+
+  /**
    * After an operation gave changes other files or other parents: replay the changes
    * above them, parents first. Otherwise those look as if they took it back.
    *
@@ -1659,12 +1709,24 @@ export async function createJJ(options) {
           };
         };
         steps.push({ parentId: parents[0], onto, was: only(was, false), now: only(now, false) });
-        for (const parentId of differs.length > 0 ? parents : []) {
+        for (const [index, parentId] of differs.length > 0 ? parents.entries() : []) {
+          const alone = await before(parentId);
+          let next = /** @type {any} */ (await mergeParents(goesOnto(parentId), { id: changeId }));
+          const { conflicts: found } = next;
+          for (const [place, id] of parents.entries()) {
+            if (id === parentId || isSameContent(alone, next)) continue;
+            const past = changeSnapshot;
+            const [below, line] = await linesOf([parentId, id], past);
+            const base = await mergeParents(nearestIn(new Set(below.keys()), line), { past });
+            // Those before this one have been replayed already.
+            const other = await (place < index ? mergeParents(goesOnto(id)) : before(id));
+            next = keepShared([base], alone, next, other);
+          }
           steps.push({
             parentId,
             onto: goesOnto(parentId),
-            was: only(await before(parentId), true),
-            now: only(await mergeParents(goesOnto(parentId), { id: changeId }), true),
+            was: only(alone, true),
+            now: only({ ...next, conflicts: found }, true),
           });
         }
       } else if (parents.length === 1) {
@@ -1860,6 +1922,17 @@ export async function createJJ(options) {
   };
 
   /**
+   * @param {Set<string>} below
+   * @param {Map<string, string[]>} line - From linesOf()
+   * @returns {string[]} The nearest ones of the line that are in the set
+   */
+  const nearestIn = (below, line) => {
+    const common = [...line.keys()].filter((ancestor) => below.has(ancestor));
+    const lower = new Set(common.flatMap((ancestor) => line.get(ancestor) || []));
+    return common.filter((ancestor) => !lower.has(ancestor));
+  };
+
+  /**
    * What a change on top of these has before it does anything: the files of its parents,
    * merged one after the other, as in jj.
    *
@@ -1903,10 +1976,8 @@ export async function createJJ(options) {
     for (const [index, parentId] of parents.entries()) {
       if (index === 0) continue;
       const line = lines[index];
-      const common = [...line.keys()].filter((ancestor) => below.has(ancestor));
+      const bases = nearestIn(below, line);
       for (const ancestor of line.keys()) below.add(ancestor);
-      const lower = new Set(common.flatMap((ancestor) => line.get(ancestor) || []));
-      const bases = common.filter((ancestor) => !lower.has(ancestor));
       if (bases.includes(parentId)) continue; // It has nothing that the others lack.
 
       const left = { fileSnapshot, executables };

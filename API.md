@@ -744,6 +744,13 @@ warning; when you take it away yourself, they are recorded like any new file.
 `undo()`, `redo()` and `operations.restore()` do the same; `merge()` and `restore()` throw
 `FILE_RESTORE_FAILED` instead and change nothing.
 
+**The changes above** the one you edit get the same edits. A merge keeps what the change
+takes back when another parent of the merge did the same and still does: a line, a file, a
+deletion or a file mode. When you replace it with something new, or take back only a part of
+the lines that both added, the merge has a conflict, as in `jj`. In a merge that 2.0.0 or an
+earlier version made without the files of its other parents, it gets the new version, or
+keeps all of the lines. `squash()` and `abandon()` are the same.
+
 **Example**:
 ```javascript
 await jj.edit({ changeId: 'abc123' });

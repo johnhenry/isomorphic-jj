@@ -96,6 +96,135 @@ describe('a merge that does not have the work of its second parent', () => {
   });
 });
 
+test.each([
+  ['a directory', 'k', 'k/in'],
+  ['a file', 'k/in', 'k'],
+])('both parents have %s in the place of the other kind', async (_, old, name) => {
+  const put = async (file, data, parents) => {
+    if (parents) await jj.new({ parents: parents.map((parent) => id[parent]) });
+    const other = file === old ? name : old;
+    if (fs.existsSync(path.join(dir, other))) await jj.remove({ path: other });
+    fs.rmSync(path.join(dir, 'k'), { recursive: true, force: true });
+    await jj.write({ path: file, data });
+  };
+  await put(old, 'old\n', ['R']);
+  await change('K', {});
+  for (const parent of ['A', 'B']) {
+    await put(name, 'new\n', ['K']);
+    await change(parent, {});
+  }
+  await change('N', {}, ['A', 'B']);
+  const all = { f: text(1, 5), gone: 'gone\n', [name]: 'new\n' };
+  expect(await filesOf('N')).toEqual(all);
+  await jj.edit({ changeId: id.A });
+  await put(old, 'old\n');
+  await change('A', {});
+  await jj.edit({ changeId: id.N });
+  expect(await filesOf('N')).toEqual(all);
+  expect(fs.readFileSync(path.join(dir, name), 'utf8')).toBe('new\n');
+});
+
+test('the merge has one of two lines of its second parent', async () => {
+  await change('A', { f: text('both', 5) }, ['R']);
+  await change('N', { f: text('both', 5) }, ['A', 'Q']);
+  await jj.edit({ changeId: id.A });
+  await jj.squash({ source: id.A, dest: id.S });
+  await jj.edit({ changeId: id.N });
+  expect((await filesOf('N')).f).toBe(text('both', 5));
+  expect(onDisk().f).toBe(text('both', 5));
+});
+
+const words = (text) => text && `${text.split(' ').join('\n')}\n`;
+test.each([
+  // what both are on, P, Q, the merge, P edited, the merge after that
+  [
+    'a line that neither did',
+    '1 2 3 4 5',
+    '1 2 3 4 5',
+    '1 2 3 4 q',
+    '1 2 3 4 q',
+    '1 3 4 5',
+    '1 3 4 q',
+  ],
+  ['something new in its place', '1 2 3', 'FIX 2 3', 'FIX 2 3', 'FIX 2 3', 'P2 2 3', 'conflict'],
+  [
+    'the same line elsewhere',
+    '1 2 3 4 5 6 7',
+    '1 x 2 3 4 5 6 7',
+    '1 2 3 4 5 6 x 7',
+    '1 x 2 3 4 5 6 x 7',
+    '1 2 3 4 5 6 7',
+    '1 2 3 4 5 6 x 7',
+  ],
+  [
+    'a line that both deleted',
+    '1 2 3 4 5',
+    '1 2 4 5',
+    '1 2 4 5',
+    '1 2 4 5',
+    '1 2 3 4 5',
+    '1 2 4 5',
+  ],
+  [
+    'the line next to it',
+    '1 2 3 4',
+    'FIX p2 3 4',
+    'FIX 2 3 4',
+    'FIX p2 3 4',
+    '1 2 3 4',
+    'FIX 2 3 4',
+  ],
+  ['one line of a block', '1 2 3', '1 a b 2 3', '1 a b 2 3', '1 a b 2 3', '1 a 2 3', 'conflict'],
+  ['a file that both added', null, 'a p b', 'a b q', 'a p b q', null, 'a b q'],
+  ['a file that both deleted', '1 2', null, null, null, '1 2', null],
+  [
+    'a line, and changes the next one',
+    '1 2 3',
+    'FIX 2 3',
+    'FIX 2 3',
+    'FIX 2 3',
+    '1 N N2 3',
+    'FIX N N2 3',
+  ],
+])('one parent takes back %s', async (_, base, p, q, merge, edited, expected) => {
+  const content = (text) => ({ w: words(text) });
+  await change('B', base ? content(base) : {});
+  await change('X', p !== base ? content(p) : {}, ['B']);
+  await change('Y', q !== base ? content(q) : {}, ['B']);
+  await jj.new({ parents: [id.X, id.Y] });
+  await change('N', merge !== p ? content(merge) : {});
+  await jj.edit({ changeId: id.X });
+  await change('X', content(edited));
+  await jj.edit({ changeId: id.N });
+  const { w } = await filesOf('N');
+  expect(onDisk().w).toBe(w);
+  if (expected !== 'conflict') return expect(w).toBe(words(expected) ?? undefined);
+  expect(w).toBe(`<<<<<<< ours\n${words(edited)}=======\n${words(q)}>>>>>>> theirs`);
+  expect((await jj.conflicts.list()).map((conflict) => conflict.path)).toEqual(['w']);
+});
+
+test('a mode that both parents set', async () => {
+  const isExecutable = async (name) =>
+    ((await jj.graph.getChange(id[name])).executables || []).includes('x');
+  const chmod = (mode) => fs.chmodSync(path.join(dir, 'x'), mode);
+  if (process.platform === 'win32') return;
+  await change('B', { x: 'x\n' });
+  for (const name of ['X', 'Y']) {
+    await jj.new({ parents: [id.B] });
+    chmod(0o755);
+    await change(name, {});
+    expect(await isExecutable(name)).toBe(true);
+  }
+  await change('N', {}, ['X', 'Y']);
+  await jj.edit({ changeId: id.X });
+  chmod(0o644);
+  await change('X', { p2: 'p2\n' });
+  expect(await isExecutable('X')).toBe(false);
+  await jj.edit({ changeId: id.N });
+  expect(await isExecutable('N')).toBe(true);
+  expect(onDisk().p2).toBe('p2\n');
+});
+
 test('a directory in the place of a file that both parents had', async () => {
   await jj.edit({ changeId: id.P });
   await change('P', { same: null, 'same/in': 'in\n' });
