@@ -169,3 +169,24 @@ test('a directory in one, and a file with that name in the next', async () => {
   expect([await names('a'), await names('b')]).toEqual(['r y/in', 'r y']);
   expect([await names('top'), onDisk()]).toEqual(['r top y', 'r top y']);
 });
+
+test.each([
+  ['edited in one, and a directory with that name in the next', { c: '2\n' }, 'c/in'],
+  ['deleted in one, and other content in the next', {}, 'c'],
+])('a file that is %s', async (_, edit, name) => {
+  await add('low', { c: '1\n' });
+  await add('a', { ...edit, a: 'a\n' }, ['low']);
+  if (!edit.c) {
+    await jj.remove({ path: 'c' });
+    await jj.describe({ message: 'a' });
+  }
+  await jj.new();
+  if (edit.c) await jj.remove({ path: 'c' });
+  await jj.write({ path: name, data: Buffer.from([0, 1, 2]) });
+  await jj.describe({ message: 'b' });
+  ids.b = current();
+  await add('top');
+  await jj.parallelize(pick('a', 'b'));
+  expect(await names('top')).toBe(`a ${name} r top`);
+  expect(fs.readFileSync(path.join(dir, name))).toEqual(Buffer.from([0, 1, 2]));
+});
