@@ -14,7 +14,10 @@
   bookmark was not moved since the last `git.import()` or `git.export()`, as `jj` does. The
   branch that is checked out follows the working copy and its bookmark does not, so
   `git.export()` took the newer commits off it. The result names such branches in `left`,
-  and there is a warning. A bookmark that you moved is exported as before
+  and there is a warning when the branch has commits that are not on top of the bookmark.
+  A bookmark that you moved is exported as before, and `git.export({ force: ['main'] })`
+  exports one that you did not. In a repository of an earlier version this starts after
+  the first `git.import()` or `git.export()`
   ([#104](https://github.com/johnhenry/isomorphic-jj/issues/104)).
 - `new({ parents: [a, b] })` has the files of all parents, as in `jj`. It had those of `a`
   only, so its commit looked as if the merge took back what `b` did. Where the parents

@@ -490,13 +490,13 @@ export class IsomorphicGitBackend {
    * to the new one. Any other entry stays, whatever the user has staged there.
    *
    * @param {string} commitId
-   * @returns {Promise<void>}
+   * @returns {Promise<string|undefined>} The name of the branch that moved
    */
   async moveHead(commitId) {
     const { fs, dir } = this;
     const before = await git.resolveRef({ fs, dir, ref: 'HEAD' }).catch(() => null);
-    if (before === commitId) return;
-    const branch = await git.currentBranch({ fs, dir, fullname: true });
+    if (before === commitId) return undefined;
+    const branch = await this.currentBranch();
     await git.writeRef({ fs, dir, ref: branch || 'HEAD', value: commitId, force: true });
 
     // The index has no say in what a commit holds, so a problem with it is
@@ -527,6 +527,13 @@ export class IsomorphicGitBackend {
     } catch (error) {
       console.warn(`Could not update the Git index: ${error.message}`);
     }
+    return branch?.slice('refs/heads/'.length);
+  }
+
+  /** @returns {Promise<string|undefined>} Such as `refs/heads/main`, or none */
+  async currentBranch() {
+    const { fs, dir } = this;
+    return (await git.currentBranch({ fs, dir, fullname: true })) || undefined;
   }
 
   /**

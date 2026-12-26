@@ -3145,6 +3145,16 @@ export async function createJJ(options) {
   };
 
   /**
+   * @param {string} changeId
+   * @param {string} commitId
+   * @returns {Promise<boolean>} Whether the change had the commit before it got another one
+   */
+  const hadCommit = async (changeId, commitId) =>
+    (await oplog.list()).some(
+      (/** @type {any} */ { changeSnapshot }) => changeSnapshot?.[changeId]?.commitId === commitId
+    );
+
+  /**
    * Bring the Git side in line at the end of an operation. A commit names its
    * parents, so the descendants of a change with a new commit need one too; their
    * content stays the same. Then the current branch follows: to the commit of the
@@ -3251,7 +3261,13 @@ export async function createJJ(options) {
       console.warn(`The Git branch stays at ${foreign}, a commit that isomorphic-jj did not make`);
       return;
     }
-    await gitBackend.moveHead(commitId);
+    const branch = await gitBackend.moveHead(commitId);
+    const refs = (branch && (await storage.read(GIT_REFS_PATH))) || {};
+    const last = refs[branch];
+    if (last && baseGraph.nodes.get(last.changeId)?.commitId === commitId) {
+      last.commitId = commitId;
+      await storage.write(GIT_REFS_PATH, refs);
+    }
     let gitCommit = mark?.commit === head ? mark?.gitCommit : undefined;
     const isFromGit = [...baseGraph.nodes.values()].some(
       (change) => change.importedCommit === head
@@ -8418,9 +8434,10 @@ export async function createJJ(options) {
        * Export JJ bookmarks to Git refs. As in jj, a branch that has other commits by now
        * stays where it is when its bookmark was not moved.
        *
+       * @param {{ force?: string[] }} [args] - `force`: bookmarks whose branches go there anyway
        * @returns {Promise<Object>} Export result
        */
-      async export() {
+      async export({ force = [] } = {}) {
         if (!gitBackend) {
           throw new JJError('BACKEND_NOT_AVAILABLE', 'Git backend not configured', {
             suggestion: 'Provide git instance: createJJ({ fs, dir, git, http })',
@@ -8452,7 +8469,9 @@ export async function createJJ(options) {
         const report = await reportMismatched(allBookmarks.map((b) => b.changeId));
 
         const synced = (await storage.read(GIT_REFS_PATH)) || {};
+        const checkedOutAt = await gitBackend.currentBranch?.();
         const left = [];
+        const unexpected = [];
         for (const bookmark of allBookmarks) {
           const { name, changeId } = bookmark;
           const change = await graph.getChange(changeId);
@@ -8462,11 +8481,20 @@ export async function createJJ(options) {
 
           const refName = `refs/heads/${name}`;
           const last = synced[name];
-          if (last?.changeId === changeId) {
+          if (last?.changeId === changeId && !force.includes(name)) {
             // The branch that is checked out follows the working copy, the bookmark does not.
             const commitId = await gitBackend.readRef?.(refName);
-            if (commitId && commitId !== last.commitId && commitId !== change.commitId) {
+            const isOwn =
+              !commitId ||
+              [last.commitId, change.commitId].includes(commitId) ||
+              (await hadCommit(changeId, commitId));
+            if (!isOwn) {
               left.push({ ref: refName, commitId, bookmarkCommitId: change.commitId });
+              const follows =
+                refName === checkedOutAt &&
+                (await graph.findChangeByCommitId(commitId)) &&
+                (await gitBackend.descendsFrom?.(commitId, change.commitId));
+              if (!follows) unexpected.push(name);
               continue;
             }
           }
@@ -8474,15 +8502,14 @@ export async function createJJ(options) {
           // Update Git ref
           await gitBackend.updateRef(refName, change.commitId);
           synced[name] = { changeId, commitId: change.commitId };
+          await storage.write(GIT_REFS_PATH, synced);
           exportedRefs.push(refName);
         }
-        await storage.write(GIT_REFS_PATH, synced);
-        if (left.length > 0) {
+        if (unexpected.length > 0) {
           console.warn(
             'git.export() left branches alone that have other commits than their bookmark, ' +
-              `which was not moved: ${left.map(({ ref }) => ref.slice('refs/heads/'.length)).join(', ')}. ` +
-              'To take the bookmark there, call git.import(). To take the branch somewhere ' +
-              'else, call bookmark.move() first'
+              `which was not moved: ${unexpected.join(', ')}. To take the bookmark there, call ` +
+              'git.import(). To take the branch to the bookmark, call git.export({ force: [name] })'
           );
         }
 

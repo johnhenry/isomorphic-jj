@@ -61,7 +61,7 @@ test('after git.import() the branch keeps what was made on it', async () => {
   expect(result.left).toEqual([
     { ref: 'refs/heads/main', commitId: head, bookmarkCommitId: git('rev-parse', 'main~1') },
   ]);
-  expect(warnings.join()).toMatch(/main.*bookmark\.move/s);
+  expect(warnings).toEqual([]); // the branch follows the working copy, as always
 
   jj = await open(); // what was imported is known to the next instance too
   await jj.git.export();
@@ -121,6 +121,43 @@ test('a commit that Git put on another branch stays on it', async () => {
   git('checkout', '-q', 'main');
   expect((await jj.git.export()).left).toMatchObject([{ ref: 'refs/heads/b' }]);
   expect(on('b')).toEqual(['by-git', 'new', 'one']);
+  expect(warnings.join()).toMatch(/\bb\..*git\.import.*force/s);
+
+  const { exported, left } = await jj.git.export({ force: ['b'] });
+  expect(exported).toContain('refs/heads/b');
+  expect(left).toBeUndefined();
+  expect(on('b')).toEqual(['new', 'one']);
+});
+
+test('an earlier commit of the change itself is not one of somebody else', async () => {
+  await jj.git.import();
+  const id = await change('n1');
+  await jj.bookmark.move({ name: 'main', to: id });
+  await jj.git.export();
+  await jj.write({ path: 'more', data: 'more\n' });
+  await jj.describe({ message: 'n2' }); // takes the branch along
+  git('switch', '-q', '-c', 'other');
+  await jj.write({ path: 'more', data: 'still more\n' });
+  await jj.describe({ message: 'n3' });
+  expect((await jj.git.export()).left).toBeUndefined();
+  expect(on('main')).toEqual(['n3', 'one']);
+  await jj.git.import();
+  expect(await target('main')).toBe(id);
+});
+
+test('also when the program stopped before it noted where the branch is', async () => {
+  const id = await change('n1');
+  await jj.bookmark.set({ name: 'b', target: id });
+  await jj.git.export();
+  const note = path.join(dir, '.jj/repo/git_refs.json');
+  const before = fs.readFileSync(note);
+  await jj.describe({ message: 'n2' });
+  await jj.git.export();
+  fs.writeFileSync(note, before);
+  jj = await open();
+  await jj.describe({ message: 'n3' });
+  expect((await jj.git.export()).left).toBeUndefined();
+  expect(on('b')).toEqual(['n3', 'one']);
 });
 
 test('after operations.restore() the branch goes back with the bookmark', async () => {
