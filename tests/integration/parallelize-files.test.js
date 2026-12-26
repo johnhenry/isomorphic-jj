@@ -129,3 +129,43 @@ test('changes that have the parent already stay as they are', async () => {
   await jj.parallelize(pick('a', 'b'));
   expect([await commit('a'), await commit('b'), await commit('top')]).toEqual(before);
 });
+
+test('a merge among them, also as the checked-out change', async () => {
+  await add('q', undefined, ['R']);
+  await add('a', undefined, ['R']);
+  await add('merge', undefined, ['a', 'q']);
+  await add('top');
+  await jj.parallelize(pick('a', 'merge'));
+  expect([await parents('merge'), await names('merge')]).toEqual(['R q', 'merge q r']);
+  expect([await parents('top'), await names('top')]).toEqual(['a merge', 'a merge q r top']);
+  expect(onDisk()).toBe('a merge q r top');
+  await jj.undo();
+  await jj.edit({ changeId: ids.merge });
+  await jj.parallelize({ ...pick('a', 'merge'), parent: ids.R });
+  expect([await parents('merge'), onDisk()]).toEqual(['R q', 'merge q r']);
+  expect(await names('top')).toBe('a merge q r top');
+});
+
+test('all parents of a merge and the merge', async () => {
+  await add('a', undefined, ['R']);
+  await add('b', undefined, ['R']);
+  await add('merge', undefined, ['a', 'b']);
+  await add('top');
+  await jj.parallelize(pick('a', 'b', 'merge'));
+  expect([await parents('merge'), await names('merge')]).toEqual(['R', 'merge r']);
+  expect([await parents('top'), await names('top')]).toEqual(['a b merge', 'a b merge r top']);
+});
+
+test('a directory in one, and a file with that name in the next', async () => {
+  await add('a', { 'y/in': 'in\n' });
+  await jj.new();
+  await jj.remove({ path: 'y/in' });
+  fs.rmSync(path.join(dir, 'y'), { recursive: true, force: true });
+  await jj.write({ path: 'y', data: 'y\n' });
+  await jj.describe({ message: 'b' });
+  ids.b = current();
+  await add('top');
+  await jj.parallelize(pick('a', 'b'));
+  expect([await names('a'), await names('b')]).toEqual(['r y/in', 'r y']);
+  expect([await names('top'), onDisk()]).toEqual(['r top y', 'r top y']);
+});

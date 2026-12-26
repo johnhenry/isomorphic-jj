@@ -12000,6 +12000,7 @@ export async function createJJ(options) {
             id,
           ];
         }
+        if (isOneSet) return []; // what is on it keeps it as a parent
         return graph.getAncestors(id).some((/** @type {string} */ ancestor) => chosen.has(ancestor))
           ? [id]
           : [];
@@ -12011,12 +12012,45 @@ export async function createJJ(options) {
         for (const above of await jj._findDescendants(id, /** @type {any} */ (null)))
           all.add(above);
       }
+      const order = await jj._topologicalSort([...all]);
+      // Those that hang together go onto what is below all of them, as in jj. That is more
+      // than one for a merge. Others, and those with a given parent, go onto that one.
+      const [first] = chosen;
+      const linked = new Set([first]);
+      for (const id of linked) {
+        for (const other of chosen) {
+          const isLinked =
+            graph.getParents(id).includes(other) || graph.getParents(other).includes(id);
+          if (isLinked) linked.add(other);
+        }
+      }
+      const isOneSet = !args.parent && linked.size === chosen.size;
+      const belowParent = new Set([parentId, ...graph.getAncestors(parentId)]);
+      /** @type {Map<string, string[]>} */
+      const newParents = new Map();
+      for (const id of order) {
+        if (!chosen.has(id)) continue;
+        const parents = [
+          ...new Set(
+            graph
+              .getParents(id)
+              .flatMap((/** @type {string} */ parent) => newParents.get(parent) || [parent])
+          ),
+        ];
+        const others = parents.filter((/** @type {string} */ other) => {
+          const isOnChosen = graph
+            .getAncestors(other)
+            .some((/** @type {string} */ ancestor) => chosen.has(ancestor));
+          return !belowParent.has(other) && !isOnChosen;
+        });
+        newParents.set(id, isOneSet ? parents : [parentId, ...(parents.length > 1 ? others : [])]);
+      }
       const plan = [];
-      for (const id of await jj._topologicalSort([...all])) {
+      for (const id of order) {
         const { parents: was } = await graph.getChange(id);
         const isOnOne = was.some((/** @type {string} */ parent) => chosen.has(parent));
         const parents = chosen.has(id)
-          ? [parentId]
+          ? /** @type {string[]} */ (newParents.get(id))
           : isOnOne
             ? [
                 ...new Set(
@@ -12042,7 +12076,7 @@ export async function createJJ(options) {
             id,
             isSame
               ? { changeId: id, alreadyParallel: true }
-              : { changeId: id, oldParents: [...was], newParent: parentId }
+              : { changeId: id, oldParents: [...was], newParent: parents[0] }
           );
         }
         // A merge that has the files of its first parent only stays one.
@@ -12052,12 +12086,14 @@ export async function createJJ(options) {
         );
         if (!chosen.has(id)) {
           // Changes that do not go together one by one did so in the line they were in.
-          for (const name of Object.keys(now.fileSnapshot)) {
-            const isIn = now.conflicts.some((conflict) => isAt(name, conflict.path));
-            if (!isIn && !isMarked(now.fileSnapshot[name])) continue;
-            const before = entryOf(base.fileSnapshot, name);
-            if (before === undefined) delete now.fileSnapshot[name];
-            else now.fileSnapshot[name] = before;
+          const names = now.conflicts.map((conflict) => conflict.path);
+          for (const [name, entry] of Object.entries(now.fileSnapshot)) {
+            if (isMarked(entry)) names.push(name);
+          }
+          for (const name of names) {
+            const there = filesAt(base.fileSnapshot, name);
+            now.fileSnapshot = withFilesAt(now.fileSnapshot, name, there);
+            now.executables = executablesWith(now.executables, name, base.executables);
           }
         }
         if (isSame && isSameContent(base, now)) continue;
