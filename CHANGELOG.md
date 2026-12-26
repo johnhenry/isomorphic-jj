@@ -16,6 +16,14 @@
   `git.export()` took the newer commits off it. The result names such branches in `left`,
   and there is a warning. A bookmark that you moved is exported as before
   ([#104](https://github.com/johnhenry/isomorphic-jj/issues/104)).
+- `new({ parents: [a, b] })` has the files of all parents, as in `jj`. It had those of `a`
+  only, so its commit looked as if the merge took back what `b` did. Where the parents
+  differ there is a conflict, also when one has a file and the other a directory; `new()`
+  returns `conflicts` then. `diff()`, `squash()`, `rebase()`, `restore()` and `absorb()`
+  compare a change that has several parents with what these are together. Merges that an
+  earlier version made keep the files they have
+  ([#117](https://github.com/johnhenry/isomorphic-jj/issues/117),
+  [#130](https://github.com/johnhenry/isomorphic-jj/issues/130)).
 
 ## 2.0.0 — 2026-12-26 — Undo keeps every file, Git commits match their changes, and links stay links
 

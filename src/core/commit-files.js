@@ -187,6 +187,15 @@ export class CommitFiles {
   }
 
   /**
+   * @param {string} commitId
+   * @returns {Promise<Record<string, GitFile>>} The submodules in a commit
+   */
+  async submodulesIn(commitId) {
+    const { files } = (await this.commitOf({ commitId })) || { files: new Map() };
+    return Object.fromEntries([...files].filter(([, file]) => file.mode === SUBMODULE));
+  }
+
+  /**
    * The content of a change that was not recorded here: its snapshot as read
    * from its Git commit.
    *
@@ -257,7 +266,9 @@ export class CommitFiles {
   async plan(change) {
     const own = await this.commitOf(change);
     const parents = await this.parentCommits(change);
-    const base = own || parents[0];
+    // What new() merged from several parents says itself what is outside of its snapshot.
+    const isMerged = !own && parents.length > 1 && change.outsideSparse;
+    const base = own || (isMerged ? undefined : parents[0]);
     const { snapshot, refused } = this.checkNames(change.fileSnapshot);
     if (refused.length > 0) {
       console.warn(`Left out of the Git commit, as Git refuses such names: ${refused.join(', ')}`);

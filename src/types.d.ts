@@ -1216,7 +1216,8 @@ export interface JJ extends EventTarget {
     message?: string;
     resetChangeId?: boolean;
   }): Promise<Change>;
-  new (args?: NewArgs): Promise<Change>;
+  /** `conflicts` is there when several parents differ. */
+  new (args?: NewArgs): Promise<Change & { conflicts?: Conflict[] }>;
   amend(args?: AmendArgs): Promise<Change>;
   commit(args?: CommitArgs): Promise<Change>;
   edit(args: EditArgs): Promise<void>;

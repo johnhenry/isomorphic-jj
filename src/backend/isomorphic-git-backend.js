@@ -469,6 +469,22 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * @param {string} commitId
+   * @param {string[]} others
+   * @returns {Promise<string|undefined>} The newest commit that it has in common with the
+   *   first of the others that has one
+   */
+  async mergeBase(commitId, others) {
+    const { fs, dir } = this;
+    for (const other of others) {
+      const oids = [other, commitId];
+      const [base] = await git.findMergeBase({ fs, dir, oids }).catch(() => []);
+      if (base) return base;
+    }
+    return undefined;
+  }
+
+  /**
    * Point the current branch, or a detached HEAD, at a commit, and make the
    * index follow: entries of files that differ between the two commits are set
    * to the new one. Any other entry stays, whatever the user has staged there.
