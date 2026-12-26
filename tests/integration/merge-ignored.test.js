@@ -167,6 +167,7 @@ test('converge() with a copy that has it', async () => {
   expect(await inCommit('k')).toBe('of P');
   expect(await inCommit('.gitignore')).toContain('secret');
 });
+
 test('one put there after the merged file was deleted stays out', async () => {
   await start();
   await jj.merge({ source: P });
@@ -175,4 +176,20 @@ test('one put there after the merged file was deleted stays out', async () => {
   fs.writeFileSync(at('k'), 'mine');
   await jj.describe({ message: 'mine' });
   expect(await inCommit('k')).toBe(null);
+});
+
+test('duplicate() of a change that tracks it', async () => {
+  await start();
+  await jj.merge({ source: P });
+  fs.writeFileSync(at('secret'), 'mine');
+  await jj.describe({ message: 'merged' });
+  const [copy] = (await jj.duplicate({ changes: [own] })).changeIds;
+  expect(await inCommit('k', copy)).toBe('of P');
+  expect(await inCommit('secret', copy)).toBe(null);
+  await jj.undo();
+  await jj.redo();
+  expect(await inCommit('k', copy)).toBe('of P');
+  await jj.describe({ revision: copy, message: 'copy' });
+  expect(await inCommit('k', copy)).toBe('of P');
+  expect(await inCommit('secret', copy)).toBe(null);
 });

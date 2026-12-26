@@ -11033,7 +11033,9 @@ export async function createJJ(options) {
           newChange.executables = await commitFiles.executables(originalChange);
         }
 
-        await graph.addChange(newChange);
+        // What the original tracks is tracked in the copy, also when it is ignored.
+        const brought = await commitFiles.trackedIn(originalChange);
+        await commitFiles.bringing(newChangeId, brought, () => graph.addChange(newChange));
         duplicatedChanges.push({
           original: changeId,
           duplicate: newChangeId,

@@ -222,7 +222,10 @@
     ([#135](https://github.com/johnhenry/isomorphic-jj/issues/135));
   - when the rule in `.gitignore` is gone, also without your editing it: `rebase()` of a
     change above onto one without the rule (the text can be between conflict markers then),
-    and `operations.restore()` to a state before the rule.
+    `operations.restore()` to a state before the rule, and `restore({ from })` of all files,
+    which also brings back the `.gitignore` from there;
+  - when you deleted a tracked file without `remove()`, and put another one there before any
+    command recorded that. That counts as an edit of the file.
 
   Move the private file away before those. From a change that has it already it goes away
   when you delete the file, call `describe()`, and put the file there again. To see
@@ -232,6 +235,11 @@
   other change tracks when the `.gitignore` of the change it comes to names it, as
   `git merge` does. An ignored file that nothing tracks still stays out
   ([#136](https://github.com/johnhenry/isomorphic-jj/issues/136)).
+  The copy that `duplicate()` makes has the ignored files that the original tracks
+  ([#137](https://github.com/johnhenry/isomorphic-jj/issues/137)).
+  One case is left: when the program is killed after `merge()` or `restore()` wrote such a
+  file and before it was recorded, the file is on disk but not in the commit, and nothing
+  warns. Call `describe()` then, and do the `merge()` or `restore()` again.
 - `git.export()` records the working copy first. After `merge()`, `restore()` or
   `write()` without another command, the branch had a commit without their result
   ([#134](https://github.com/johnhenry/isomorphic-jj/issues/134)).
