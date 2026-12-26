@@ -1888,24 +1888,30 @@ export async function createJJ(options) {
   };
 
   /**
-   * Take the conflicts that only this change has off the list.
-   *
    * @param {string} changeId
-   * @param {Record<string, string>} onDisk - The files of the working copy
+   * @returns {Promise<any[]>} The unresolved conflicts that this change has
    */
-  const dropConflicts = async (changeId, onDisk) => {
+  const conflictsIn = async (changeId) => {
     await conflicts.load();
-    const before = snapshotConflicts();
-    const isCheckedOut = changeId === workingCopy.getCurrentChangeId();
-    let isChanged = false;
+    const found = [];
     for (const conflict of conflicts.listConflicts({ resolved: false })) {
+      if ((await changesWith(conflict)).includes(changeId)) found.push(conflict);
+    }
+    return found;
+  };
+
+  /**
+   * After a change was abandoned: take those of its conflicts off the list that no other
+   * change has.
+   *
+   * @param {any[]} found - From conflictsIn(), before that
+   */
+  const dropConflicts = async (found) => {
+    const before = snapshotConflicts();
+    let isChanged = false;
+    for (const conflict of found) {
       const { conflictId, path: name } = conflict;
-      const ids = await changesWith(conflict);
-      const isHere =
-        ids.length === 0 &&
-        isCheckedOut &&
-        entryOf(onDisk, name) === (await markersOf(conflict).catch(() => null));
-      if (!isHere && ids.join() !== changeId) continue;
+      if (!conflict.files && (await changesWith(conflict)).length > 0) continue;
       conflicts.conflicts.delete(conflictId);
       if (conflicts.fileConflicts.get(name) === conflictId) conflicts.fileConflicts.delete(name);
       isChanged = true;
@@ -6888,7 +6894,7 @@ export async function createJJ(options) {
         // reverse the abandon (un-abandon this change, un-reparent children)
         // — see issue #29.
         changeSnapshot[changeId] ??= structuredClone(change);
-        await dropConflicts(changeId, fileSnapshotBefore); // They go with it, unless a change above has them.
+        const ownConflicts = await conflictsIn(changeId);
         change.abandoned = true;
         await graph.updateChange(change);
 
@@ -6898,6 +6904,7 @@ export async function createJJ(options) {
         // change is elided from the graph and its children attach directly
         // to whatever it was attached to.
         await reparentChildrenOnto(changeId, parents, changeSnapshot);
+        await dropConflicts(ownConflicts);
       };
 
       // If @ is the change to abandon, it can't stay there — real jj moves @ to
