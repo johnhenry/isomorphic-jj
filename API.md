@@ -727,8 +727,7 @@ instead, or the change without them. That is so for ignored files too: the chang
 name, and `git.export()` puts what it records on the branch. To keep them out, call `undo()`
 before any other command, move them somewhere else, and try again. `new()`, `abandon()`,
 `undo()`, `redo()` and `operations.restore()` do the same; `merge()` and `restore()` throw
-`FILE_RESTORE_FAILED`
-instead and change nothing.
+`FILE_RESTORE_FAILED` instead and change nothing.
 
 **Example**:
 ```javascript
