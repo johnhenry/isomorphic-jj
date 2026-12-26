@@ -245,7 +245,8 @@ Before you upgrade:
   and from the disk. Where both added the same lines and one of them takes a part of those
   back, the merge keeps them all. `jj` has a conflict there. When one step takes a shared
   line back and also changes the lines next to it, into more or fewer lines, the line still
-  goes from the merge.
+  goes from the merge. It stays when you first take the line back, call `describe()`, and
+  then change the lines next to it; the other order does not help.
 - Data loss: `squash()`, `rebase()` and `moveChange()` of the working copy took back
   changes that no `describe()` or `commit()` had recorded yet: edited files got their
   old content, and files made with `write()` were deleted. They record the working copy

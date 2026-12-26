@@ -747,9 +747,14 @@ warning; when you take it away yourself, they are recorded like any new file.
 **The changes above** the one you edit get the same edits. A merge keeps what the change
 takes back when another parent of the merge did the same and still does: a line, a file, a
 deletion or a file mode. When you replace it with something new, or take back only a part of
-the lines that both added, the merge has a conflict, as in `jj`. In a merge that 2.0.0 or an
-earlier version made without the files of its other parents, it gets the new version, or
-keeps all of the lines. `squash()` and `abandon()` are the same.
+the lines that both added, the merge has a conflict, as in `jj`. `squash()` and `abandon()`
+are the same.
+
+A merge that 2.0.0 or an earlier version made can lack work of its other parents. It gets the
+new version there, or keeps all of the lines, without a conflict. One step that takes such a
+line back and also changes the lines next to it, into more or fewer lines, counts as something
+new, so the line goes from that merge too. To keep it, first take the line back and call
+`describe()`, then change the lines next to it. The other order does not help.
 
 **Example**:
 ```javascript

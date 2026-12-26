@@ -1680,7 +1680,9 @@ export async function createJJ(options) {
         // new() of 1.x and 2.0.0 left out what the other parents did. A merge that does not
         // have it gets what a parent takes over from another one now.
         const first = await before(parents[0]);
+        const { isMerged } = changeSnapshot[changeId] || change;
         const hasOthers = (/** @type {string} */ name) => {
+          if (isMerged) return true;
           const [alone, together, mine] = [first, was, content].map((side) =>
             entryOf(side.fileSnapshot, name)
           );

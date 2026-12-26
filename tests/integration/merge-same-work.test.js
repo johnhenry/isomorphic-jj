@@ -35,6 +35,12 @@ const change = async (name, files, parents) => {
   id[name] = jj.workingCopy.getCurrentChangeId();
 };
 
+/** As new() of 1.x and 2.0.0 made a merge: it has the files of its first parent. */
+const madeBefore = async (name) => {
+  const { isMerged: _, ...merge } = await jj.graph.getChange(id[name]);
+  await jj.graph.updateChange({ ...merge, isMerged: false });
+};
+
 const both = { f: text('both', 'Q'), same: 'same\n', q: 'q\n', m: 'm\n' };
 
 beforeEach(async () => {
@@ -72,8 +78,8 @@ const edits = {
 
 describe('a merge that does not have the work of its second parent', () => {
   test('gets it when the first parent does the same', async () => {
-    // As new() of 1.x and 2.0.0 left it: with the files of the first parent.
     await change('N', { f: text(1, 5), gone: 'gone\n', q: null, same: null }, ['S', 'Q']);
+    await madeBefore('N');
     expect(await filesOf('N')).toEqual({ f: text(1, 5), gone: 'gone\n', s: 's\n' });
     await jj.edit({ changeId: id.S });
     await change('S', { f: text('both', 'Q'), q: 'q\n', gone: null });
@@ -87,6 +93,7 @@ describe('a merge that does not have the work of its second parent', () => {
     await change('B', { c: '2\n' }, ['R']);
     await change('A', { 'c/in': 'in\n' }, ['R']);
     await change('N', { 'c/in': 'in\n' }, ['A', 'B']);
+    await madeBefore('N');
     await jj.edit({ changeId: id.A });
     fs.rmSync(path.join(dir, 'c'), { recursive: true });
     await change('A', { c: '2\n' });
@@ -127,6 +134,7 @@ test.each([
 test('the merge has one of two lines of its second parent', async () => {
   await change('A', { f: text('both', 5) }, ['R']);
   await change('N', { f: text('both', 5) }, ['A', 'Q']);
+  await madeBefore('N');
   await jj.edit({ changeId: id.A });
   await jj.squash({ source: id.A, dest: id.S });
   await jj.edit({ changeId: id.N });
@@ -201,6 +209,34 @@ test.each([
   if (expected !== 'conflict') return expect(w).toBe(words(expected) ?? undefined);
   expect(w).toBe(`<<<<<<< ours\n${words(edited)}=======\n${words(q)}>>>>>>> theirs`);
   expect((await jj.conflicts.list()).map((conflict) => conflict.path)).toEqual(['w']);
+});
+
+test('a shared line taken back first, and the lines next to it changed after that', async () => {
+  await change('B', { w: words('1 2 3 4 5 6') });
+  await change('X', { w: words('FIX 2 3 4 5 6') }, ['B']);
+  await change('Y', { w: words('FIX 2 3 4 5 q') }, ['B']);
+  await change('N', {}, ['X', 'Y']);
+  await change('Old', { w: words('FIX 2 3 4 5 6') }, ['X', 'Y']);
+  await madeBefore('Old'); // without the last line of the second parent
+  await jj.edit({ changeId: id.X });
+  await change('X', { w: words('1 2 3 4 5 6') });
+  await change('X', { w: words('1 N N2 3 4 5 6') });
+  expect((await filesOf('N')).w).toBe(words('FIX N N2 3 4 5 q'));
+  await jj.edit({ changeId: id.Old });
+  expect((await filesOf('Old')).w).toBe(words('FIX N N2 3 4 5 6'));
+  expect(onDisk().w).toBe(words('FIX N N2 3 4 5 6'));
+});
+
+test.each([
+  ['the lowest one first', ['R', 'K2', 'K']],
+  ['the highest one first', ['K2', 'R', 'K']],
+])('what the merge took out stays out when it goes into a lower parent, %s', async (_, parents) => {
+  await change('K', { k: 'k\n' }, ['R']);
+  await change('K2', { out: 'out\n' }, ['K']);
+  await change('N', { out: null }, parents);
+  await jj.squash({ source: id.K2, dest: id.K });
+  expect(await filesOf('K')).toHaveProperty('out');
+  expect(await filesOf('N')).toEqual({ f: text(1, 5), gone: 'gone\n', k: 'k\n' });
 });
 
 test('a mode that both parents set', async () => {
