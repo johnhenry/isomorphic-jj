@@ -8,7 +8,8 @@
  *
  * A commit differs from the snapshot in these cases only:
  *   - a file that `.gitignore` names is left out, unless the change's previous
- *     commit or a parent's commit has it, as in Git;
+ *     commit or a parent's commit has it, as in Git, or it was brought in from a
+ *     change that has it (see bringIn());
  *   - files outside the sparse patterns, which a snapshot leaves out, are taken
  *     from the previous commit;
  *   - submodules, which a snapshot does not know, are taken from it too.
@@ -211,6 +212,53 @@ export class CommitFiles {
   }
 
   /**
+   * Note which files a change gets from another one that is not its parent. They are
+   * tracked there, so they belong in the commit of the change, whatever its `.gitignore`
+   * says. Once a commit has them, the note is not needed any more.
+   *
+   * @param {any} change - Gets `broughtIn`: null by name, or the file that it has to be,
+   *   where another one may be in the place
+   * @param {any} source
+   * @param {string[]} names - The files it gets, if the source tracks them
+   * @param {Record<string, string>} inPlace - What may be there instead
+   * @returns {Promise<boolean>} Whether there are any
+   */
+  async bringIn(change, source, names, inPlace) {
+    if (!change || !this.backend?.readCommitFiles) return false;
+    const own = (await this.commitOf(change))?.files;
+    const tracked = (await this.commitOf(source))?.files;
+    /** @type {Record<string, GitFile|null>} */
+    const found = {};
+    for (const name of names) {
+      const file = tracked?.get(name);
+      if (!file || file.mode === SUBMODULE || own?.has(name)) continue;
+      const isAlone = entryOf(inPlace, name) === undefined;
+      found[name] = isAlone ? null : { oid: file.oid, mode: file.mode };
+    }
+    if (Object.keys(found).length === 0) return false;
+    change.broughtIn = { ...change.broughtIn, ...found };
+    return true;
+  }
+
+  /**
+   * @param {string} entry
+   * @param {GitFile[]} files
+   * @returns {Promise<boolean>} Whether one of the files has the content of the entry
+   */
+  async isOneOf(entry, files) {
+    if (isUnreadable(entry)) return false;
+    const bytes = await this.contents.bytes(entry).catch(() => null);
+    for (const { oid, mode } of files) {
+      if (!bytes || mode === SUBMODULE) continue;
+      const { data } = await this.backend.getObject(oid);
+      for (const own of [bytes, withoutCarriageReturns(bytes)]) {
+        if (data.length === own.length && own.every((byte, i) => byte === data[i])) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Older versions recorded names that Git does not check out, such as `git~1`,
    * and names with a leading slash.
    *
@@ -276,8 +324,13 @@ export class CommitFiles {
       if (!isInTheWay) files.set(filePath, file);
     }
 
+    const brought = new Set();
+    for (const [name, file] of Object.entries(change.broughtIn || {})) {
+      const entry = entryOf(snapshot, name);
+      if (!file || (entry !== undefined && (await this.isOneOf(entry, [file])))) brought.add(name);
+    }
     const tracked = (/** @type {string} */ name) =>
-      own?.files.has(name) || parents.some((commit) => commit.files.has(name));
+      own?.files.has(name) || parents.some((commit) => commit.files.has(name)) || brought.has(name);
     const ignored = await this.backend.ignoredFiles(
       names.filter((name) => !tracked(name)),
       async (/** @type {string} */ name) => {
