@@ -40,6 +40,11 @@
   files. Where two of them edited the same lines there is a conflict, and the result has
   `conflicts`. The working copy is recorded first, and brought in line afterwards
   ([#94](https://github.com/johnhenry/isomorphic-jj/issues/94)).
+- `abandon('id')` throws `INVALID_ARGUMENT`. Methods that can go without arguments took
+  anything but an object for none, so this one abandoned the working copy and not the
+  change with that ID. The same goes for `describe()`, `squash()`, `new()`, `diff()`,
+  `log()` and the others of that kind, and for arrays, numbers and `null`
+  ([#72](https://github.com/johnhenry/isomorphic-jj/issues/72)).
 
 ## 2.0.0 — 2026-12-26 — Undo keeps every file, Git commits match their changes, and links stay links
 

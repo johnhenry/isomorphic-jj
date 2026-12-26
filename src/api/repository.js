@@ -12165,5 +12165,46 @@ export async function createJJ(options) {
     };
   }
 
+  // The methods that work on a default change, or on everything, when they get no
+  // arguments. Anything but an object looked like that to them, for example a change ID.
+  /** @type {Record<string, string>} */
+  const examples = {
+    abandon: 'changeId',
+    absorb: 'dryRun',
+    amend: 'message',
+    commit: 'message',
+    'conflicts.list': 'includeResolved',
+    describe: 'message',
+    diff: 'from, to',
+    duplicate: 'changeId',
+    'file.list': 'changeId',
+    'git.export': 'force',
+    listFiles: 'changeId',
+    log: 'revset',
+    new: 'message',
+    next: 'offset',
+    obslog: 'changeId',
+    'operations.list': 'limit',
+    prev: 'offset',
+    restore: 'paths',
+    sign: 'changeId',
+    squash: 'source, dest',
+    unsign: 'changeId',
+  };
+  for (const [name, example] of Object.entries(examples)) {
+    const [key, space] = name.split('.').reverse();
+    const holder = space ? jj[space] : jj;
+    const method = holder[key];
+    holder[key] = async function (/** @type {any[]} */ ...args) {
+      const [given] = args;
+      if (given !== undefined && (Object(given) !== given || Array.isArray(given))) {
+        throw new JJError('INVALID_ARGUMENT', `${name}() takes an object, or nothing`, {
+          suggestion: `For example ${name}({ ${example} })`,
+        });
+      }
+      return method.apply(this, args);
+    };
+  }
+
   return jj;
 }
