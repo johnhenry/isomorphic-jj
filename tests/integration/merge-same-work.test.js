@@ -35,7 +35,7 @@ const change = async (name, files, parents) => {
   id[name] = jj.workingCopy.getCurrentChangeId();
 };
 
-/** As new() of 1.x and 2.0.0 made a merge: it has the files of its first parent. */
+/** As new() of 1.15.0 and earlier made a merge: it has the files of its first parent. */
 const madeBefore = async (name) => {
   const { isMerged: _, ...merge } = await jj.graph.getChange(id[name]);
   await jj.graph.updateChange({ ...merge, isMerged: false });

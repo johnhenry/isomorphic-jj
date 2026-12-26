@@ -750,7 +750,7 @@ deletion or a file mode. When you replace it with something new, or take back on
 the lines that both added, the merge has a conflict, as in `jj`. `squash()` and `abandon()`
 are the same.
 
-A merge that 2.0.0 or an earlier version made can lack work of its other parents. It gets the
+A merge that 1.15.0 or earlier made can lack work of its other parents. It gets the
 new version there, or keeps all of the lines, without a conflict. One step that takes such a
 line back and also changes the lines next to it, into more or fewer lines, counts as something
 new, so the line goes from that merge too. To keep it, first take the line back and call
@@ -871,7 +871,7 @@ await jj.rebase({
 ---
 
 ### `jj.abandon(options?)`
-Mark changes as abandoned. The changes above go onto the parents of the abandoned one, and lose what it did: a file that it added is not in them any more, and not on disk when the checked-out change is one of them. `undo()` brings it all back.
+Mark changes as abandoned. The changes above go onto the parents of the abandoned one, and lose what it did: a file that it added is not in them any more, and not on disk when the checked-out change is one of them. One that edited the same lines, or deleted the file, keeps its own version, and no conflict is recorded. `undo()` brings it all back.
 
 **CLI equivalent**: `jj abandon`
 

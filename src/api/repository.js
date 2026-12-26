@@ -1679,7 +1679,7 @@ export async function createJJ(options) {
         const now = await mergeParents(onto, { id: changeId });
         const content = { fileSnapshot, executables };
         const names = [...was.conflicts, ...now.conflicts].map((conflict) => conflict.path);
-        // new() of 1.x and 2.0.0 left out what the other parents did. A merge that does not
+        // new() of 1.15.0 and earlier left out what the other parents did. A merge that does not
         // have it gets what a parent takes over from another one now.
         const first = await before(parents[0]);
         const { isMerged } = changeSnapshot[changeId] || change;
@@ -2070,7 +2070,7 @@ export async function createJJ(options) {
   };
 
   /**
-   * The parents that a change got its files from. new() of 2.0.0 and earlier took those of
+   * The parents that a change got its files from. new() of 1.15.0 and earlier took those of
    * the first parent only. What the others have is not in such a merge, and that does not
    * mean that the merge took it out.
    *
