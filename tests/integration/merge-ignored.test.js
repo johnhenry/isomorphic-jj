@@ -69,7 +69,6 @@ describe.each([[{}], [{ autoSnapshot: false }]])('%j', (given) => {
     expect(await inCommit('secret')).toBe(null);
 
     while (fs.existsSync(at('k'))) await jj.undo();
-    expect((await jj.graph.getChange(own)).broughtIn).toBeUndefined();
     while (!fs.existsSync(at('k'))) await jj.redo();
     expect(fs.readFileSync(at('k'), 'utf8')).toBe('of P');
     await open();
@@ -82,7 +81,6 @@ describe.each([[{}], [{ autoSnapshot: false }]])('%j', (given) => {
     await jj.remove({ path: 'k' });
     await jj.describe({ message: 'gone' });
     expect(await inCommit('k')).toBe(null);
-    expect((await jj.graph.getChange(own)).broughtIn).toBeUndefined();
   });
 });
 

@@ -212,13 +212,22 @@
   names it, and you put one with that name there again, for example a private `cfg`, the
   next `describe()`, `status()`, `commit()` or `snapshot()` recorded it in the Git commit,
   because the commit of the parent has a file with that name. All earlier versions do it.
-  It stays out now, with three exceptions: `duplicate()` of such a change, `squash()` of it
-  into the change that has the file, and `edit()` of the change that has the file while the
-  private one is on disk, followed by any command, still put it in a commit. Only `edit()`
-  warns ([#135](https://github.com/johnhenry/isomorphic-jj/issues/135)). Move the private file
-  away before those. From a change that has it already it goes away when you delete the file,
-  call `describe()`, and put the file there again. To see whether it happened to you, look at
-  `git log --all --stat -- <file>`; a secret that was pushed has to be changed.
+  It stays out now, and `absorb()` leaves it out too, with a warning. `write()` of such a
+  file puts it in the commit, as you ask for it. Known exceptions, which still commit what
+  is on disk under that name:
+  - `duplicate()` of such a change, and `squash()` of it into the change that has the file;
+  - any command after the change that has the file, or a new one on top of it, was checked
+    out: with `edit()`, `prev()`, `new({ parents })`, or `abandon()` of the change that took
+    the file away. A warning names the file then
+    ([#135](https://github.com/johnhenry/isomorphic-jj/issues/135));
+  - when the rule in `.gitignore` is gone, also without your editing it: `rebase()` of a
+    change above onto one without the rule (the text can be between conflict markers then),
+    and `operations.restore()` to a state before the rule.
+
+  Move the private file away before those. From a change that has it already it goes away
+  when you delete the file, call `describe()`, and put the file there again. To see
+  whether it happened to you, look at `git log --all --stat -- <file>`; a secret that was
+  pushed has to be changed.
 - `merge()`, `squash()`, `restore()`, `converge()` and `backout()` keep a file that the
   other change tracks when the `.gitignore` of the change it comes to names it, as
   `git merge` does. An ignored file that nothing tracks still stays out

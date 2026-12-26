@@ -20,6 +20,12 @@ const inBranch = async (filepath, ref = 'b') => {
   const found = await git.readBlob({ fs, dir, oid, filepath }).catch(() => null);
   return found && Buffer.from(found.blob).toString();
 };
+/** The same for the commit of B, whether it was exported or not. */
+const inCommit = async (filepath) => {
+  const { commitId: oid } = await jj.graph.getChange(B);
+  const found = await git.readBlob({ fs, dir, oid, filepath }).catch(() => null);
+  return found && Buffer.from(found.blob).toString();
+};
 const change = async (message, files, options) => {
   if (options) await jj.new(options);
   for (const [name, data] of Object.entries(files)) {
@@ -132,4 +138,106 @@ test('git.export() says when it does not record the working copy', async () => {
   expect(warn.mock.calls.join()).toMatch(
     /git\.export\(\) did not record the working copy: a commit/
   );
+});
+
+describe('with an ignored file in its place', () => {
+  const PRIVATE = 'PRIVATE';
+  /** The changes whose commit has it. */
+  const having = async () => {
+    const found = [];
+    for (const { changeId, commitId: oid, abandoned } of jj.graph.getAll()) {
+      if (abandoned || !/^[0-9a-f]{40}$/.test(oid || '')) continue;
+      const file = await git.readBlob({ fs, dir, oid, filepath: 'cfg' }).catch(() => null);
+      if (file && Buffer.from(file.blob).toString().includes(PRIVATE)) found.push(changeId);
+    }
+    return found;
+  };
+
+  test('new() with a second parent that has the file warns, and leaves it out', async () => {
+    fs.writeFileSync(at('cfg'), PRIVATE);
+    await jj.status();
+    await jj.new({ parents: [B, A] });
+    await jj.describe({ message: 'M' });
+    expect(await having()).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/ignored and not the file.*cfg/));
+  });
+
+  test('absorb() leaves it out, with a warning', async () => {
+    fs.writeFileSync(at('cfg'), PRIVATE);
+    fs.writeFileSync(at('w'), 'edited');
+    await jj.status();
+    await jj.absorb();
+    expect(await having()).toEqual([]);
+    expect((await jj.graph.getChange(A)).fileSnapshot).toMatchObject({
+      cfg: 'public',
+      w: 'edited',
+    });
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/Not absorbed.*cfg/));
+  });
+});
+
+test('restore() of the file brings it back into the commit, also after an edit', async () => {
+  await jj.restore({ paths: ['cfg'] });
+  fs.writeFileSync(at('cfg'), 'edited');
+  await jj.git.export();
+  expect(await inBranch('cfg')).toBe('edited');
+});
+
+test('write() of the file brings it back into the commit, with undo and redo', async () => {
+  await jj.write({ path: 'cfg', data: 'mine' });
+  expect(await inCommit('cfg')).toBe('mine');
+  while (fs.existsSync(at('cfg'))) await jj.undo();
+  expect(await inCommit('cfg')).toBe(null);
+  await jj.redo();
+  expect(await inCommit('cfg')).toBe('mine');
+});
+
+test.each([
+  ['remove()', () => jj.remove({ path: 'k' })],
+  ['move()', () => jj.move({ from: 'k', to: 'k2' })],
+])('%s: one that is put there right after it stays out', async (_, run) => {
+  await jj.new({ parents: [A] });
+  const P = await change('P', { k: 'of P' });
+  await jj.edit({ changeId: B });
+  await jj.merge({ source: P });
+  await run();
+  fs.writeFileSync(at('k'), 'mine');
+  await jj.describe({ message: 'later' });
+  expect(await inCommit('k')).toBe(null);
+  while (!fs.existsSync(at('k')) || fs.readFileSync(at('k'), 'utf8') !== 'of P') await jj.undo();
+  expect(await inCommit('k')).toBe('of P');
+});
+
+test.each([
+  ['merge()', (source) => jj.merge({ source })],
+  ['restore()', (from) => jj.restore({ from, paths: ['d/k'] })],
+])('%s that fails lets in nothing that is put there later', async (_, run) => {
+  await jj.new({ parents: [A] });
+  fs.mkdirSync(at('d'));
+  const P = await change('P', { 'd/k': 'of P' });
+  await jj.edit({ changeId: B });
+  // A full disk, for this file only.
+  const promises = new Proxy(fs.promises, {
+    get:
+      (target, key) =>
+      async (...args) => {
+        const isIt = ['writeFile', 'rename', 'open'].includes(key);
+        if (isIt && args.some((arg) => typeof arg === 'string' && /d[\\/]k$/.test(arg))) {
+          throw Object.assign(new Error('ENOSPC: no space'), { code: 'ENOSPC' });
+        }
+        return target[key](...args);
+      },
+  });
+  jj = await createJJ({ fs: { ...fs, promises }, dir, git });
+  await jj.graph.load();
+  await jj.workingCopy.load();
+  await expect(run(P)).rejects.toThrow();
+  jj = await createJJ({ fs, dir, git });
+  await jj.graph.load();
+  await jj.workingCopy.load();
+  await jj.status();
+  fs.mkdirSync(at('d'), { recursive: true });
+  fs.writeFileSync(at('d/k'), 'mine');
+  await jj.describe({ message: 'later' });
+  expect(await inCommit('d/k')).toBe(null);
 });
