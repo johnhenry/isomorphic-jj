@@ -24,6 +24,12 @@
   earlier version made keep the files they have
   ([#117](https://github.com/johnhenry/isomorphic-jj/issues/117),
   [#130](https://github.com/johnhenry/isomorphic-jj/issues/130)).
+- `revert()` and `backout()` take back what one change did and keep the work of later
+  ones. The new change had the files from before the reverted one, so everything after it
+  was gone in its commit too, and all files when that one was an imported commit. Where a
+  later change edited the same lines there is a conflict, and the result has `conflicts`.
+  The working copy is recorded first
+  ([#94](https://github.com/johnhenry/isomorphic-jj/issues/94)).
 
 ## 2.0.0 — 2026-12-26 — Undo keeps every file, Git commits match their changes, and links stay links
 

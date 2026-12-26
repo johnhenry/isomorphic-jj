@@ -7097,36 +7097,36 @@ export async function createJJ(options) {
         throw new JJError('CHANGE_NOT_FOUND', `Change ${args.revision} not found`);
       }
 
-      // Get the parent's file snapshot (or empty if no parent)
-      let parentSnapshot = {};
-      if (originalChange.parents && originalChange.parents.length > 0) {
-        const parent = await graph.getChange(originalChange.parents[0]);
-        if (parent && parent.fileSnapshot) {
-          parentSnapshot = { ...parent.fileSnapshot };
-        }
-      }
-
-      // The backout change should have the parent's snapshot
-      // (effectively removing all changes made in the original change)
-      const backoutSnapshot = { ...parentSnapshot };
-      const backoutBase = baseGraph.nodes.get(originalChange.parents?.[0]);
-      const { executables: backoutExecutables } = await modesOf(backoutBase);
-
       // Create description
       const description =
         args.message ||
         `Backout change ${originalChange.changeId.slice(0, 8)}: ${originalChange.description || 'Untitled'}`;
 
-      // Create new change with the reversed snapshot
+      // From the working-copy change, take what the original did to its parents.
+      /** @type {Record<string, any>} */
+      const changeSnapshot = {};
+      const filesBefore = await recordWorkingCopy(changeSnapshot);
       const backoutChangeId = generateChangeId();
+      const did = await contentOf(await graph.getChange(args.revision));
+      const below = await mergeParents(await parentsOf(originalChange));
+      const now = await contentOf(await graph.getChange(workingCopy.getCurrentChangeId()));
+      await conflicts.load();
+      const merged = await mergeFiles(
+        { id: args.revision, files: did.fileSnapshot },
+        { id: backoutChangeId, files: now.fileSnapshot, executables: now.executables },
+        { id: args.revision, files: below.fileSnapshot, executables: below.executables }
+      );
+      const executables = replayExecutables(below, did, now);
+
+      // Create new change with the reversed snapshot
       const backoutChange = {
         changeId: backoutChangeId,
         commitId: '0000000000000000000000000000000000000000',
         parents: [workingCopy.getCurrentChangeId()],
         tree: '0000000000000000000000000000000000000000',
         description,
-        fileSnapshot: backoutSnapshot,
-        executables: backoutExecutables,
+        fileSnapshot: merged.files,
+        executables: merged.conflicts.reduce(keptExecutables, executables),
         author: {
           name: user.name,
           email: user.email,
@@ -7148,7 +7148,9 @@ export async function createJJ(options) {
         user: { name: user.name, email: user.email, hostname: 'localhost' },
         description: `backout ${args.revision.slice(0, 8)}`,
         parents: [],
+        changeSnapshot,
         view: {
+          fileSnapshot: filesBefore,
           bookmarks: {},
           remoteBookmarks: {},
           heads: [backoutChangeId],
@@ -7161,6 +7163,7 @@ export async function createJJ(options) {
         description: backoutChange.description,
         backedOut: args.revision,
         fileSnapshot: backoutChange.fileSnapshot,
+        ...(merged.conflicts.length > 0 && { conflicts: await withChanges(merged.conflicts) }),
       };
     },
 
@@ -7183,6 +7186,7 @@ export async function createJJ(options) {
         // Keep the legacy field so existing callers keep working.
         backedOut: result.backedOut,
         fileSnapshot: result.fileSnapshot,
+        ...(result.conflicts && { conflicts: result.conflicts }),
       };
     },
 

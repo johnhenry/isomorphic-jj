@@ -1268,6 +1268,8 @@ export interface JJ extends EventTarget {
     revertedFrom: ChangeID;
     backedOut: ChangeID;
     fileSnapshot: Record<string, string>;
+    /** When a later change edited the same lines. */
+    conflicts?: Conflict[];
   }>;
 
   /** @deprecated Use {@link JJ.revert}. Retained for backward compatibility. */
@@ -1282,6 +1284,8 @@ export interface JJ extends EventTarget {
     description: string;
     backedOut: ChangeID;
     fileSnapshot: Record<string, string>;
+    /** When a later change edited the same lines. */
+    conflicts?: Conflict[];
   }>;
 
   /** Sign a change, recording signature metadata (matches `jj sign`, v1.5). */
