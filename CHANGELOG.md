@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `background.enableAutoSnapshot()` does not start a snapshot because of what the last one wrote. On
+  Windows each one started the next ([#191](https://github.com/johnhenry/isomorphic-jj/issues/191)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed
