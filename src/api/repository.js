@@ -31,7 +31,12 @@ import { UserConfig } from '../core/user-config.js';
 import { IsomorphicGitBackend } from '../backend/isomorphic-git-backend.js';
 import { utf8Decode } from '../utils/bytes.js';
 import { JJError } from '../utils/errors.js';
-import { isWorkingCopyPath, validatePath, withoutTrailingSlash } from '../utils/validation.js';
+import {
+  isTreePath,
+  isWorkingCopyPath,
+  validatePath,
+  withoutTrailingSlash,
+} from '../utils/validation.js';
 import { generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
 import { lstat, readLink } from '../utils/lstat.js';
@@ -3703,6 +3708,7 @@ export async function createJJ(options) {
   // Auto-detect: if git instance provided, use isomorphic-git backend
   /** @type {any} */
   let gitBackend = null;
+  workingCopy.isRefused = (name) => Boolean(gitBackend) && !isTreePath(name);
   if (git || backend === 'isomorphic-git' || backend === 'git') {
     gitBackend = new IsomorphicGitBackend({
       fs,

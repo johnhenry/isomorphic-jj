@@ -247,7 +247,8 @@ export interface Status {
   removed: string[];
   /**
    * Files in the repository directory whose name cannot be recorded, because
-   * Windows or macOS would take it for something else (`git~1`, `.git.`).
+   * Windows or macOS would take it for something else (`git~1`, `.git.`). With a Git
+   * backend also those that isomorphic-git does not write (`...`, `git~2`, `a\\b`).
    * Also files of the user that nothing tracks, where the change has one of that name.
    */
   notRecorded: string[];

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A file with a name that isomorphic-git does not write, such as `...`, `git~2` or `a\b` on macOS and
+  Linux, no longer makes `describe()` and every other commit fail with `GIT_SYNC_FAILED`. It stays on
+  disk and out of the change, with a warning, and `status()` has it in `notRecorded`
+  ([#153](https://github.com/johnhenry/isomorphic-jj/issues/153)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed

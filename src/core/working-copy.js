@@ -64,6 +64,12 @@ export class WorkingCopy {
     this.state = null;
     /** @type {string[]} Files that the last snapshot() found and cannot record */
     this.refused = [];
+    /**
+     * Whether a file that nothing tracks yet stays so because of its name. Set by repository.js.
+     *
+     * @type {(name: string) => boolean}
+     */
+    this.isRefused = () => false;
     /** @type {Set<string>} */
     this.trackedAtLoad = new Set();
     /**
@@ -489,7 +495,11 @@ export class WorkingCopy {
     /** @type {string[]} */
     const refused = [];
     const fresh = onDisk.filter(
-      (rel) => !trackedBefore.has(rel) && this.matchesSparsePatterns(rel) && isWorkingCopyPath(rel)
+      (rel) =>
+        !trackedBefore.has(rel) &&
+        this.matchesSparsePatterns(rel) &&
+        isWorkingCopyPath(rel) &&
+        !this.isRefused(rel)
     );
     const leftOut = fresh.length > 0 ? await this.leaveOut(fresh) : new Set();
 
@@ -497,7 +507,7 @@ export class WorkingCopy {
       if (leftOut.has(rel)) continue;
       // Respect sparse checkout: don't snapshot files outside the sparse set.
       if (!this.matchesSparsePatterns(rel)) continue;
-      if (!isWorkingCopyPath(rel)) {
+      if (!isWorkingCopyPath(rel) || (!trackedBefore.has(rel) && this.isRefused(rel))) {
         refused.push(rel);
         continue;
       }
