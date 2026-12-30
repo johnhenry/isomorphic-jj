@@ -1235,6 +1235,10 @@ export class IsomorphicGitBackend {
    * @private
    */
   async _createInitialJJState() {
+    const heads = `${this.dir}/.jj/repo/op_heads/heads`;
+    // Written last, so an init() that stopped later, or a clone, has the rest too.
+    if ((await this.fs.promises.readdir(heads)).length > 0) return;
+
     // Generate unique IDs for initial state
     const operationId = randomHex(64); // 512-bit = 128 hex chars
     const viewId = randomHex(64);
@@ -1275,7 +1279,7 @@ export class IsomorphicGitBackend {
     await viewStore.writeView(viewId, [initialCommitId], { default: initialCommitId });
 
     // Write operation head - the filename IS the operation ID
-    const opHeadPath = `${this.dir}/.jj/repo/op_heads/heads/${operationId}`;
+    const opHeadPath = `${heads}/${operationId}`;
     await this.fs.promises.writeFile(opHeadPath, '');
   }
 

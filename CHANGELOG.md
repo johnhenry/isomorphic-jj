@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.1 — 2026-12-30 — A clone can be used
+
+### Fixed
+
+- `git.clone()` makes a complete repository: `createJJ()` with its `directory` is enough, and the
+  working copy is a new change on top of the commit that is checked out. `log()`, `write()` and
+  the others threw `STORAGE_CORRUPT` there, and in 2.0.0 `init()` threw `ALREADY_INITIALIZED`. For
+  a clone made by 2.0.0 or an earlier version, call `git.init({ userName, userEmail })` in it once
+  ([#144](https://github.com/johnhenry/isomorphic-jj/issues/144)).
+- `git.clone()` works from a directory that is not a repository itself. It made the clone, and then
+  threw `WORKING_COPY_NOT_LOADED`
+  ([#110](https://github.com/johnhenry/isomorphic-jj/issues/110)).
+
 ## 2.0.0 — 2026-12-30 — Undo keeps every file, Git commits match their changes, and links stay links
 
 Before you upgrade:

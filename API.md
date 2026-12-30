@@ -1838,13 +1838,17 @@ Git remote operations.
 
 **Example**:
 ```javascript
-// Clone repository
-await jj.git.clone({
+// Clone into a directory below the one of `jj`, which need not be a repository itself
+const { directory } = await jj.git.clone({
   url: 'https://github.com/user/repo.git',
-  dir: '/local/path',
+  dir: 'repo',           // Default: the last part of the URL
   depth: 1,              // Shallow clone
   singleBranch: true
 });
+
+// The working copy is a new change on top of the commit that is checked out
+const clone = await createJJ({ fs, dir: directory, git, http });
+await clone.log();
 
 // Fetch from remote
 await jj.git.fetch({

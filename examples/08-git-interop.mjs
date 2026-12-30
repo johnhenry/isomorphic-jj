@@ -105,10 +105,9 @@ try {
   const cloned = await jj.git.clone({ url, dir: 'clone' });
   const hello = await fs.promises.readFile(path.join(cloned.directory, 'hello.txt'), 'utf8');
   console.log(`\ncloned into ${path.basename(cloned.directory)}/ — fixture content: ${JSON.stringify(hello.trim())}`);
-  // NOTE: the clone gets .jj metadata scaffolding, but calling init() inside
-  // it would create a NEW root change and repoint refs/heads/main away from
-  // the fetched history. Treat jj.git.clone() output as a git-level clone;
-  // do jj-native work in repos you initialized yourself.
+  // The clone is a repository of its own: open it with createJJ().
+  const copy = await createJJ({ fs, dir: cloned.directory, git, http: httpClient });
+  console.log(`its history: ${(await copy.log()).map((c) => c.description.trim()).join(' <- ')}`);
 
   // --- 4. commit locally, export a bookmark, push it -------------------
   await jj.write({ path: 'reply.txt', data: 'hello back from isomorphic-jj\n' });
