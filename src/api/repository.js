@@ -4953,27 +4953,33 @@ export async function createJJ(options) {
       await carryUp(targetChangeId, changeSnapshot);
 
       // Record operation with filesystem snapshot from BEFORE operation
-      await oplog.recordOperation({
-        timestamp: new Date().toISOString(),
-        user: {
-          name: user.name,
-          email: user.email,
-          hostname: 'localhost',
-        },
-        description: `describe change ${targetChangeId.slice(0, 8)}`,
-        parents: [],
-        // Snapshot of the affected ChangeGraph node from BEFORE this
-        // operation ran, so undo() can restore in-place content mutations
-        // (e.g. the description change below) — not just files/pointers.
-        changeSnapshot,
-        view: {
-          bookmarks: {},
-          remoteBookmarks: {},
-          heads: [targetChangeId],
-          workingCopy: workingCopy.getCurrentChangeId(),
-          fileSnapshot: fileSnapshotBefore, // Store filesystem state from before operation
-        },
-      });
+      const record = async () => {
+        await oplog.recordOperation({
+          timestamp: new Date().toISOString(),
+          user: {
+            name: user.name,
+            email: user.email,
+            hostname: 'localhost',
+          },
+          description: `describe change ${targetChangeId.slice(0, 8)}`,
+          parents: [],
+          // Snapshot of the affected ChangeGraph node from BEFORE this
+          // operation ran, so undo() can restore in-place content mutations
+          // (e.g. the description change below) — not just files/pointers.
+          changeSnapshot,
+          view: {
+            bookmarks: {},
+            remoteBookmarks: {},
+            heads: [targetChangeId],
+            workingCopy: workingCopy.getCurrentChangeId(),
+            fileSnapshot: fileSnapshotBefore, // Store filesystem state from before operation
+          },
+        });
+      };
+      // commit() records it together with the new change.
+      const join = /** @type {any} */ (args)[JOINED];
+      if (join) join({ changeSnapshot, record });
+      else await record();
 
       // Dispatch change:updated event (informational)
       await dispatchEventAsync(
@@ -5175,7 +5181,8 @@ export async function createJJ(options) {
           await recordFiles(currentChange, fileSnapshot);
           await graph.updateChange(currentChange);
           // The edit goes with the change that abandon() abandons.
-          if (!(/** @type {any} */ (args)[JOINED])) {
+          const joinedTo = /** @type {any} */ (args)[JOINED];
+          if (!joinedTo || joinedTo.isCarriedUp) {
             await carryUp(currentChangeId, changeSnapshot);
           }
         }
@@ -5680,16 +5687,37 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} The newly created change
      */
     async commit(args = {}) {
-      await this.describe({
-        message: args.message,
-        author: args.author,
-        metadata: args.metadata,
-        preserveSnapshot: args.preserveSnapshot,
-      });
-      return await this.new({
-        message: args.nextMessage ?? args.newMessage,
-        preserveSnapshot: args.preserveSnapshot,
-      });
+      // One operation, so that one undo() takes it back (issue #80).
+      /** @type {{ changeSnapshot: Record<string, any>, record: () => Promise<void> }} */
+      let described = /** @type {any} */ (null);
+      const change = /** @type {any} */ (
+        await this.describe({
+          message: args.message,
+          author: args.author,
+          metadata: args.metadata,
+          preserveSnapshot: args.preserveSnapshot,
+          [JOINED]: (/** @type {any} */ given) => (described = given),
+        })
+      );
+      let isRecorded = false;
+      try {
+        return await this.new({
+          message: args.nextMessage ?? args.newMessage,
+          preserveSnapshot: args.preserveSnapshot,
+          [JOINED]: {
+            description: `commit change ${change.changeId.slice(0, 8)}`,
+            isCarriedUp: true,
+            apply: async (/** @type {Record<string, any>} */ changeSnapshot) => {
+              Object.assign(changeSnapshot, described.changeSnapshot);
+              isRecorded = true;
+            },
+          },
+        });
+      } catch (error) {
+        // For example, a listener of change:creating refused the new change.
+        if (!isRecorded) await described.record();
+        throw error;
+      }
     },
 
     /**

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `commit()` is one operation, so one `undo()` takes it back: the description, the new change and the
+  working copy. It took two, and after the first one the change still had the new description
+  ([#80](https://github.com/johnhenry/isomorphic-jj/issues/80)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed
