@@ -976,10 +976,12 @@ Restore paths from another revision.
 {
   from?: string;         // Source revision (default: "@-")
   to?: string;           // Target revision (default: "@")
-  paths?: string[];      // Specific paths (default: all files of `from`)
+  paths?: string[];      // Specific files (default: all files of `from`)
   removeExtra?: boolean; // Also remove the files that `from` does not have (default: false)
 }
 ```
+
+`paths` takes the names of files. A directory in it restores nothing, unlike with `jj restore`, and there is no error: `restoredPaths` has what was restored.
 
 Files that `from` does not have stay as they are, unlike with `jj restore`. With `removeExtra: true` they are removed as there: all of them, or only those in `paths`. Ignored files stay, and so does a new file that no command has recorded yet. `undo()` brings the removed files back, with the edits that they had. With `to`, the changes above that one follow.
 
