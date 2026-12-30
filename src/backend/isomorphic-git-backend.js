@@ -296,7 +296,8 @@ export class IsomorphicGitBackend {
    * @param {string} opts.author.name - Author name
    * @param {string} opts.author.email - Author email
    * @param {number} [opts.author.timestamp] - Author timestamp (milliseconds since epoch)
-   * @param {{name: string, email: string, timestamp?: number}} [opts.committer] - Committer info (defaults to author)
+   * @param {number} [opts.author.timezoneOffset] - In minutes, as Date.getTimezoneOffset() has it
+   * @param {{name: string, email: string, timestamp?: number, timezoneOffset?: number}} [opts.committer] - Committer info (defaults to author)
    * @param {string[]} [opts.parents=[]] - Parent commit SHAs
    * @param {string} [opts.tree] - Tree to commit, see writeTree(). Without it, the
    *   index is committed and the current branch moves to the new commit
@@ -310,7 +311,7 @@ export class IsomorphicGitBackend {
         timestamp: opts.author.timestamp
           ? Math.floor(opts.author.timestamp / 1000)
           : Math.floor(Date.now() / 1000),
-        timezoneOffset: 0,
+        timezoneOffset: opts.author.timezoneOffset || 0,
       };
 
       const committer = opts.committer
@@ -320,7 +321,7 @@ export class IsomorphicGitBackend {
             timestamp: opts.committer.timestamp
               ? Math.floor(opts.committer.timestamp / 1000)
               : author.timestamp,
-            timezoneOffset: 0,
+            timezoneOffset: opts.committer.timezoneOffset || 0,
           }
         : author;
 

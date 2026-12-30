@@ -50,6 +50,8 @@ export interface User {
  */
 export interface Author extends User {
   timestamp: Date;
+  /** Of an imported commit, in minutes, as `Date.getTimezoneOffset()` has it. Absent for UTC */
+  timezoneOffset?: number;
 }
 
 /**

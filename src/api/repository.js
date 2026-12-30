@@ -3280,6 +3280,7 @@ export async function createJJ(options) {
    * @returns {Promise<void>}
    */
   const commitChange = async (change, tree) => {
+    await takeMessage(change);
     for (const id of change.parents) await ensureCommit(id);
     /** @type {string[]} */
     let uncertain = [];
@@ -3293,10 +3294,11 @@ export async function createJJ(options) {
     }
 
     let parents = commitParents(change);
-    const person = (/** @type {any} */ { name, email, timestamp }) => ({
+    const person = (/** @type {any} */ { name, email, timestamp, timezoneOffset }) => ({
       name,
       email,
       timestamp: new Date(timestamp).getTime(),
+      timezoneOffset,
     });
     // One that says the same already stays: it may be pushed, signed, or made by Git.
     const isSame = tree && (await commitFiles.isCommitOf(change, tree, parents));
@@ -3367,30 +3369,51 @@ export async function createJJ(options) {
    * @param {string} commitId
    * @returns {Promise<any>} A change for a commit that was made with Git
    */
-  const readGitCommit = async (commitId) => {
-    const { commit } = await (
-      await import('isomorphic-git')
-    ).default.readCommit({
-      fs,
-      dir,
-      oid: commitId,
-    });
-    const signature = (/** @type {any} */ { name, email, timestamp }) => ({
+  const readGitCommit = async (commitId) => ({
+    changeId: generateChangeId(),
+    commitId,
+    parents: [],
+    tree: commitId,
+    ...(await readMessage(commitId)),
+    ...(await commitFiles.read(commitId)),
+  });
+
+  /**
+   * @param {string} commitId
+   * @returns {Promise<any>} The description, the author and the dates of a commit
+   */
+  const readMessage = async (commitId) => {
+    const { default: isomorphicGit } = await import('isomorphic-git');
+    const { commit } = await isomorphicGit.readCommit({ fs, dir, oid: commitId });
+    const signature = (/** @type {any} */ { name, email, timestamp, timezoneOffset }) => ({
       name,
       email,
       timestamp: new Date(timestamp * 1000).toISOString(),
+      ...(timezoneOffset && { timezoneOffset }),
     });
     return {
-      changeId: generateChangeId(),
-      commitId,
-      parents: [],
-      tree: commitId,
       author: signature(commit.author),
       committer: signature(commit.committer),
       description: commit.message.trimEnd(),
       timestamp: signature(commit.committer).timestamp,
-      ...(await commitFiles.read(commitId)),
     };
+  };
+
+  /**
+   * Up to 2.2.0, git.import() put a text of its own and the configured user in the place of
+   * the message and the author. They are still in the commit, until it is made again.
+   *
+   * @param {any} change - Is changed, not saved
+   * @returns {Promise<boolean>} Whether it was
+   */
+  const takeMessage = async (change) => {
+    const isImported =
+      /^Imported from Git ref refs\/heads\/\S+$/.test(change.description) &&
+      isCommitId(change.commitId) &&
+      change.importedCommit === change.commitId;
+    if (!isImported || !(await commitFiles.isThere(change.commitId))) return false;
+    Object.assign(change, await readMessage(change.commitId));
+    return true;
   };
 
   /**
@@ -9043,8 +9066,11 @@ export async function createJJ(options) {
 
           // Find or create change for this commit
           let change = /** @type {any} */ (await graph.findChangeByCommitId(ref.oid));
-          if (!change) {
-            // Create a new change for this commit
+          if (!change && gitBackend.readCommitFiles) {
+            change = await readGitCommit(ref.oid);
+            await graph.addChange(change);
+          } else if (!change) {
+            // A custom backend that does not give what is in a commit.
             const changeId = generateChangeId();
             const user = /** @type {any} */ (userConfig.getUser());
             change = {
@@ -9060,9 +9086,10 @@ export async function createJJ(options) {
               },
               description: `Imported from Git ref ${ref.name}`,
               timestamp: new Date().toISOString(),
-              ...(gitBackend.readCommitFiles && (await commitFiles.read(ref.oid))),
             };
             await graph.addChange(change);
+          } else if (gitBackend.readCommitFiles && (await takeMessage(change))) {
+            await graph.updateChange(change);
           }
 
           // Create or update bookmark pointing to this change
