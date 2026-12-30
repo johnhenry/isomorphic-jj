@@ -43,6 +43,12 @@
 - `undo()` warns when it removes a file that nothing tracks, as after a `write()` to an ignored file
   that was edited since then. `redo()` brings it back, as before
   ([#150](https://github.com/johnhenry/isomorphic-jj/issues/150)).
+### Fixed
+
+- Data loss: files that Git leaves out of the directory were deleted by the next commit when the
+  configuration does not say so in a usual way, for example after
+  `git update-index --skip-worktree`. The methods that make commits throw `GIT_SPARSE_CHECKOUT` then,
+  with the names in `context.files` ([#126](https://github.com/johnhenry/isomorphic-jj/issues/126)).
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
