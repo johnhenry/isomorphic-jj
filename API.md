@@ -2550,13 +2550,27 @@ Revsets are powerful query expressions for selecting changes. All methods that a
 |----------|-------------|---------|
 | `\|` | Union | `mine() \| author("bob")` |
 | `&` | Intersection | `merge() & mine()` |
-| `~` | Difference | `all() ~ empty()` |
+| `~` | Difference, or with one side all changes but these | `all() ~ empty()`, `~empty()` |
+
+### Ranges
+
+A side can be any revset without `&`, `|` and `~`, or one in parentheses.
+
+| Revset | Description | Example |
+|--------|-------------|---------|
+| `x..y` | `y` and all below it, without `x` and all below `x` | `main..@` |
+| `..y` | `y` and all below it | `..main-` |
+| `x..` | All visible changes, without `x` and all below `x` | `main..` |
+| `x::y` | `x`, `y` and all changes on a way from `x` up to `y` | `main::@` |
+| `::y` | The same as `..y` | `::@` |
+| `x::` | `x` and all above it | `main::` |
 
 ### Bookmarks and Tags
 
 | Revset | Description | Example |
 |--------|-------------|---------|
 | `name` | A tag, a bookmark, or the beginning of a change or commit ID, in this order | `main`, `main-` |
+| `"name"` | The same, for a name with characters that have a meaning in a revset | `"a & b"`, `"a & b"-` |
 | `bookmarks()` | All bookmarked changes | `bookmarks()` |
 | `bookmark(name)` | Specific bookmark | `bookmark("main")` |
 | `tags()` | All tagged changes | `tags()` |
@@ -2568,7 +2582,7 @@ Revsets are powerful query expressions for selecting changes. All methods that a
 | Revset | Description | Example |
 |--------|-------------|---------|
 | `common_ancestor(a, b)` | Latest common ancestor | `common_ancestor(main, feature)` |
-| `range(from, to)` | All changes between | `range(main, @)` |
+| `range(from..to)` | The same as `from..to` | `range(main..@)` |
 | `diverge_point(a, b)` | Where changes diverged | `diverge_point(main, feature)` |
 | `connected(set)` | The set, and all changes between its members | `connected(heads(all()) \| root())` |
 
@@ -2584,7 +2598,7 @@ await jj.log({
 
 // Changes between main and working copy
 await jj.log({
-  revset: 'range(main, @)'
+  revset: 'main..@'
 });
 
 // All merge conflicts
