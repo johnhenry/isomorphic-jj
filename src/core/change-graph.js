@@ -95,6 +95,15 @@ export class ChangeGraph {
     });
   }
 
+  /** @returns {Promise<boolean>} Whether the operation log has any, readable or not */
+  async hasOperations() {
+    try {
+      return (await this.storage.readLines('repo/op_log/oplog.jsonl')).length > 0;
+    } catch {
+      return true;
+    }
+  }
+
   /**
    * Load graph from storage
    */
@@ -103,7 +112,10 @@ export class ChangeGraph {
 
     if (!data) {
       throw new JJError('STORAGE_CORRUPT', 'repo/store/graph.json not found', {
-        suggestion: 'Initialize repository with init() or check .jj directory',
+        suggestion: (await this.hasOperations())
+          ? 'There was a repository, and its operation log is still there. Put .jj back from a ' +
+            'backup. init() does not start over as long as the log has operations'
+          : 'Initialize repository with init() or check .jj directory',
       });
     }
 

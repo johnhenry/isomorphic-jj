@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `init()` and `git.init()` do not start over when only `graph.json` is missing: they emptied the
+  operation log, from which the changes could still be brought back. They throw
+  `ALREADY_INITIALIZED`, and `STORAGE_CORRUPT` does not suggest `init()` any more then
+  ([#111](https://github.com/johnhenry/isomorphic-jj/issues/111)).
+- `git.init()` throws `GIT_OBJECT_MISSING`, with the ID, when the commit at `HEAD` is not in the Git
+  repository. It passed on the error of isomorphic-git, and left half a `.jj`
+  ([#112](https://github.com/johnhenry/isomorphic-jj/issues/112)).
+- `init()` in a second workspace that `jj` made throws `ALREADY_INITIALIZED`, and not `ENOTDIR`
+  ([#113](https://github.com/johnhenry/isomorphic-jj/issues/113)).
+- In the directory of a second workspace, every method throws `NOT_MAIN_WORKSPACE` and says which
+  repository to open. It was `STORAGE_READ_FAILED` with `ENOTDIR`, or on Windows a `STORAGE_CORRUPT`
+  that suggested `init()` ([#152](https://github.com/johnhenry/isomorphic-jj/issues/152)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed
