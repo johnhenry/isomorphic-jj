@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A repository of 1.15.0 or earlier without Git keeps a file in its changes when a parent has it. Such
+  a file was tracked before a `.gitignore` named it, and it was taken out of the changes after that
+  ([#148](https://github.com/johnhenry/isomorphic-jj/issues/148)).
+- `log()`, `show()` and other methods that only read work in a repository of 1.15.0 or earlier that
+  cannot be written. They threw `STORAGE_WRITE_FAILED`
+  ([#147](https://github.com/johnhenry/isomorphic-jj/issues/147)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed
