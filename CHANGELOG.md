@@ -140,6 +140,10 @@
   and `(a | b)..`, the operator `::`, such as `main::`, `::main` and `main::@`, a name in quotes, such as
   `"my name"-`, and `~x` for all changes but `x`, all as in `jj`
   ([#165](https://github.com/johnhenry/isomorphic-jj/issues/165)).
+### Fixed
+
+- `git.import()` finds the branches that `git gc` packed, branches with a `/` in the name on Windows,
+  and both on a filesystem whose `readdir()` does not know `recursive` ([#192](https://github.com/johnhenry/isomorphic-jj/issues/192)).
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
