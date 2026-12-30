@@ -176,7 +176,6 @@ isomorphic-jj v1.0 achieves **complete JJ CLI semantic compatibility** while mai
 - **`new()`** - Added `insertAfter`/`insertBefore` for precise change placement
 - **`squash()`** - Added `into` parameter, smart defaults (source=@, dest=parent)
 - **`abandon()`** - Now defaults to `@` (working copy) when no changeId specified
-- **`split()`** - Added `paths` parameter for selective file splitting
 
 ### Renamed for Correctness
 - **`unabandon()`** - Renamed from `restore()` to match JJ CLI semantics
@@ -450,12 +449,11 @@ await jj.new({
   insertBefore: 'def456'  // Or insert before specific change
 });
 
-// ✨ NEW in v1.0: Split with paths parameter
+// Split into two changes. Both have all the files for now (issue #160)
 await jj.split({
   changeId: 'abc123',
   description1: 'Part 1: Docs',
-  description2: 'Part 2: Tests',
-  paths: ['docs/*.md']  // Files for first split
+  description2: 'Part 2: Tests'
 });
 
 // ✨ NEW in v1.0: abandon() defaults to working copy
@@ -522,7 +520,7 @@ await jj.log({ revset: 'descendants(abc123, 2)' }); // max 2 levels deep
 await jj.log({ revset: 'common_ancestor(rev1, rev2)' }); // merge base
 await jj.log({ revset: 'range(base..tip)' });      // commits in range
 await jj.log({ revset: 'diverge_point(rev1, rev2)' }); // where branches split
-await jj.revset.evaluate('connected(rev1, rev2)'); // [true] or [false]: does a path exist?
+await jj.log({ revset: 'connected(rev1 | rev2)' }); // both, and all changes between them
 
 // ✨ NEW in v0.5: Set operations
 await jj.log({ revset: 'last(7d) & file(*.js)' }); // recent JS changes

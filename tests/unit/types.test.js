@@ -12,14 +12,16 @@ describe('shipped types', () => {
   test.each([
     ['consumer.ts', []],
     ['consumer-node.ts', ['node']],
+    // The types of isomorphic-git need a newer TypeScript, which is not ours to check.
+    ['consumer-git.ts', ['node'], true],
   ])(
     'compile for a consumer (%s)',
-    (name, types) => {
+    (name, types, skipLibCheck = false) => {
       const file = fileURLToPath(new URL(`../types/${name}`, import.meta.url));
       const program = ts.createProgram([file], {
         strict: true,
         noEmit: true,
-        skipLibCheck: false,
+        skipLibCheck,
         target: ts.ScriptTarget.ES2022,
         module: ts.ModuleKind.ESNext,
         moduleResolution: ts.ModuleResolutionKind.NodeJs,
@@ -67,5 +69,27 @@ describe('shipped types', () => {
     const jj = await createJJ({ fs: new MockFS(), dir: '/test/repo', backend: 'mock' });
     expect(names(live).filter((name) => !(name in jj))).toEqual([]);
     expect('gitBackend' in jj).toBe(false);
+
+    // Both ways, also for the namespaces. Names with `_` and these two are internal.
+    const notDeclared = ['storage', 'tags', 'addEventListener', 'removeEventListener'];
+    notDeclared.push('dispatchEvent');
+    const differences = [];
+    const compare = (above, holder, members) => {
+      const declared = new Set(members.map((member) => member.name?.text));
+      for (const name of Object.keys(holder)) {
+        if (declared.has(name) || name.startsWith('_') || notDeclared.includes(name)) continue;
+        differences.push(`${above}${name} is not in the types`);
+      }
+      for (const member of members) {
+        const name = member.name.text;
+        if (hasTag(member, 'internal')) continue;
+        if (!(name in holder)) differences.push(`${above}${name} is only in the types`);
+        else if (member.type && ts.isTypeLiteralNode(member.type)) {
+          compare(`${name}.`, holder[name], [...member.type.members]);
+        }
+      }
+    };
+    compare('', jj, [...jjInterface.members]);
+    expect(differences).toEqual([]);
   });
 });

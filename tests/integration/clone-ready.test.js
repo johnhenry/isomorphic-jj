@@ -148,6 +148,60 @@ it('of an empty repository', async () => {
   expect(subjects()[0]).toBe('first');
 });
 
+it('is not begun in a directory that has a .jj', async () => {
+  publish('main');
+  fs.mkdirSync(path.join(copy, '.jj'), { recursive: true });
+  fs.writeFileSync(path.join(copy, '.jj/own'), 'own');
+  await expect((await open()).git.clone({ url, dir: 'copy' })).rejects.toMatchObject({
+    code: 'ALREADY_INITIALIZED',
+  });
+  expect(fs.readdirSync(copy, { recursive: true }).sort()).toEqual([
+    '.jj',
+    path.join('.jj', 'own'),
+  ]);
+});
+
+/** An fs that cannot write the files whose name has `part`. */
+const failing = (part) => {
+  const refuse =
+    (name) =>
+    (file, ...rest) =>
+      String(file).replaceAll('\\', '/').includes(part)
+        ? Promise.reject(Object.assign(new Error('disk full'), { code: 'ENOSPC' }))
+        : fs.promises[name](file, ...rest);
+  const promises = { ...fs.promises, writeFile: refuse('writeFile') };
+  promises.appendFile = refuse('appendFile');
+  return { ...fs, promises };
+};
+
+it.each([
+  'repo/op_store/views',
+  'repo/store/graph.json',
+  'repo/op_log',
+  'working_copy/default/state.json',
+])(
+  'names the clone that stays when %s cannot be written, and init() completes it',
+  async (part) => {
+    publish('main');
+    const jj = await open({ fs: failing(`copy/.jj/${part}`) });
+    await expect(jj.git.clone({ url, dir: 'copy' })).rejects.toMatchObject({
+      context: { left: expect.stringMatching(/copy$/) },
+    });
+    await (await openCopy()).git.init({ userName: 'T', userEmail: 't@example.com' });
+    await work('c3', 'c2', 'c1');
+  }
+);
+
+it('names the clone when only the operation cannot be recorded', async () => {
+  publish('main');
+  await (await open()).git.init({ userName: 'T', userEmail: 't@example.com' });
+  const jj = await open({ fs: failing('work/.jj/repo/op_log') });
+  await expect(jj.git.clone({ url, dir: 'copy' })).rejects.toMatchObject({
+    context: { left: expect.stringMatching(/copy$/) },
+  });
+  await work('c3', 'c2', 'c1');
+});
+
 describe('a clone made by an earlier version', () => {
   const stateFile = () => path.join(copy, '.jj/working_copy/default/state.json');
 
@@ -167,6 +221,7 @@ describe('a clone made by an earlier version', () => {
   });
 
   it.each([
+    ['has a workspace', () => fs.mkdirSync(path.join(copy, '.jj/repo/workspace_store'))],
     ['has an index', () => fs.mkdirSync(path.join(copy, '.jj/repo/index/op_links'))],
     [
       'has an operation',

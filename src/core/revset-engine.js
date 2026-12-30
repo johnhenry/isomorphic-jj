@@ -425,7 +425,7 @@ export class RevsetEngine {
    * @returns {string}
    */
   _suggestion() {
-    return 'Use @, @-, @+, bookmark(name), all(), builtin_log(), none(), root(), visible_heads(), ancestors(revset[, depth]), author(name), author_name(x), author_email(x), committer(x), committer_name(x), committer_email(x), subject(pattern), description(text), change_id(prefix), commit_id(prefix), empty(), mine(), merge(), merges(), forks(), signed(), divergent(), file(pattern), roots(revset), heads(revset), parents(revset), children(revset), first_parent(revset), first_ancestors(revset), fork_point(revset), merge_point(revset), exactly(revset, n), present(revset), coalesce(a, b, ...), latest(revset, [count]), tags([pattern]), remote_tags([pattern]), bookmarks([pattern]), last(N[dh]), since(date), between(start, end), descendants(rev[, depth]), common_ancestor(rev1, rev2), range(base..tip), diverge_point(rev1, rev2), connected(rev1, rev2), operators (x-, x+), set operations (& | ~), or a direct change ID (git_refs()/git_head() still work but are deprecated — jj removed them in v0.43; use bookmarks()/tags()/@ instead)';
+    return 'Use @, @-, @+, bookmark(name), all(), builtin_log(), none(), root(), visible_heads(), ancestors(revset[, depth]), author(name), author_name(x), author_email(x), committer(x), committer_name(x), committer_email(x), subject(pattern), description(text), change_id(prefix), commit_id(prefix), empty(), mine(), merge(), merges(), forks(), signed(), divergent(), file(pattern), roots(revset), heads(revset), parents(revset), children(revset), first_parent(revset), first_ancestors(revset), fork_point(revset), merge_point(revset), exactly(revset, n), present(revset), coalesce(a, b, ...), latest(revset, [count]), tags([pattern]), remote_tags([pattern]), bookmarks([pattern]), last(N[dh]), since(date), between(start, end), descendants(rev[, depth]), common_ancestor(rev1, rev2), range(base..tip), diverge_point(rev1, rev2), connected(revset), operators (x-, x+), set operations (& | ~), or a direct change ID (git_refs()/git_head() still work but are deprecated — jj removed them in v0.43; use bookmarks()/tags()/@ instead)';
   }
 
   /**
@@ -916,6 +916,10 @@ export class RevsetEngine {
       }
 
       case 'connected': {
+        if (this.splitTopLevelArgs(raw).length === 1) {
+          return await this.getConnected(await this.evaluate(raw));
+        }
+        // An older form, not in jj. It goes with the next major version.
         const [rev1, rev2] = await this._twoRevisionArgs(name, raw);
         return /** @type {any} */ (await this.checkConnected(rev1, rev2));
       }
@@ -1886,6 +1890,30 @@ export class RevsetEngine {
   async findDivergePoint(rev1, rev2) {
     // Divergence point is the same as common ancestor
     return await this.findCommonAncestor(rev1, rev2);
+  }
+
+  /**
+   * `connected(x)` of jj, which is `x::x`: the changes of a set, and those between them.
+   *
+   * @param {Array<string>} changeIds
+   * @returns {Promise<Array<string>>}
+   */
+  async getConnected(changeIds) {
+    await this.graph.load();
+    /** @type {Map<string, string[]>} */
+    const children = new Map(changeIds.map((id) => [id, []]));
+    // What is above a member, and below another one.
+    for (const [id] of children) {
+      for (const parent of this.graph.getParents(id)) {
+        if (!children.has(parent)) children.set(parent, []);
+        children.get(parent)?.push(id);
+      }
+    }
+    const connected = new Set(changeIds);
+    for (const id of connected) {
+      for (const child of children.get(id) || []) connected.add(child);
+    }
+    return [...connected];
   }
 
   /**

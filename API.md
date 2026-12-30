@@ -814,25 +814,29 @@ await jj.squash({
 ---
 
 ### `jj.split(options)`
-Split a change into multiple changes.
+Make two changes of one. The change keeps its ID and gets `description1`, and a new change on top of it gets `description2`.
 
 **CLI equivalent**: `jj split`
 
 **Parameters**:
 ```typescript
 {
-  changeId?: string;     // Change to split (default: "@")
-  paths?: string[];      // Files for first split
+  changeId: string;      // Change to split
+  description1: string;  // Description of the first part
+  description2: string;  // Description of the second part, on top
 }
 ```
 
-**Returns**: `Promise<{ changeIds: string[] }>`
+Both changes have all the files for now. `paths` is accepted and has no effect yet ([#160](https://github.com/johnhenry/isomorphic-jj/issues/160)): take out by hand what does not belong into the first part, with `edit()`, `remove()` and `describe()`.
+
+**Returns**: `Promise<{ original: Change, new: Change }>`
 
 **Example**:
 ```javascript
-// Split by paths
-await jj.split({
-  paths: ['src/feature1.js', 'src/feature1.test.js']
+const { original, new: second } = await jj.split({
+  changeId: '@',
+  description1: 'Feature',
+  description2: 'Tests for the feature'
 });
 ```
 
@@ -2279,9 +2283,10 @@ Undo the last operation.
 **Parameters**:
 ```typescript
 {
-  steps?: number;        // Number of operations to undo (default: 1)
 }
 ```
+
+Takes no options: each call undoes one operation, and the next call the one before it.
 
 **Returns**: `Promise<{ operation: string }>`
 
@@ -2291,7 +2296,7 @@ Undo the last operation.
 await jj.undo();
 
 // Undo last 3 operations
-await jj.undo({ steps: 3 });
+for (let i = 0; i < 3; i++) await jj.undo();
 ```
 
 ---
@@ -2536,7 +2541,9 @@ Revsets are powerful query expressions for selecting changes. All methods that a
 | `common_ancestor(a, b)` | Latest common ancestor | `common_ancestor(main, feature)` |
 | `range(from, to)` | All changes between | `range(main, @)` |
 | `diverge_point(a, b)` | Where changes diverged | `diverge_point(main, feature)` |
-| `connected(set)` | Minimal connected graph | `connected(heads(all()))` |
+| `connected(set)` | The set, and all changes between its members | `connected(heads(all()) \| root())` |
+
+`connected(a, b)` with two changes is an older form that is not in `jj`: `jj.revset.evaluate()` answers `[true]` when `b` is above `a`. It is deprecated and goes with the next major version. Use `a & ancestors(b)`, which gives `a` or nothing.
 
 ### Complex Examples
 

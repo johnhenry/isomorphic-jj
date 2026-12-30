@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.1.0 — 2026-12-30 — Changes by name
+
+### Added
+
+- Methods that take a change take any name for one: `@-`, a bookmark, a tag, the beginning of a
+  change or commit ID, or a revset that gives one change. `tag.set()` and `tag.create()` stored
+  such a name as text, `tag.create()` tagged the working copy for
+  `{ revision }`, and most others threw `INVALID_CHANGE_ID`. A name for several changes, or
+  for none, throws. A tag wins over a bookmark with the same name, as in `jj`, now in `merge()`
+  too
+  ([#142](https://github.com/johnhenry/isomorphic-jj/issues/142)).
+- `connected(x)` in a revset gives the changes of `x` and those between them, as in `jj`.
+  `connected(a, b)`, which answers true or false, is deprecated
+  ([#141](https://github.com/johnhenry/isomorphic-jj/issues/141)).
+
+### Changed
+
+- `new()`, `tag.create()`, `tag.set()` and the `bookmark` methods throw `CHANGE_NOT_FOUND` for a
+  change that does not exist. They stored it.
+
+### Fixed
+
+- Types: `jj.new()` and the HTTP clients of isomorphic-git compile. `simplifyParents()`,
+  `template`, `branch`, `bisect.skip()`, `background.listOperations()`, `force` of
+  `workspace.remove()` and the methods that only throw are declared.
+  `background.disableAutoSnapshot()` never existed and is gone
+  ([#140](https://github.com/johnhenry/isomorphic-jj/issues/140)).
+- `git.clone()` into a directory that has a `.jj` throws before the download and leaves nothing
+  there. When only the operation of the calling repository cannot be recorded, the error names
+  the clone in `context.left`.
+- Windows: `workspace.remove()` never deletes the top of a drive or a share, also with `force`.
+- Windows: a link to a directory works when both come back in one step. It was made before the
+  directory, and Windows then takes it for a link to a file.
+- Windows: `createJJ({ dir: 'C:' })` is the top of the drive.
+- README and API.md no longer describe `undo({ steps })` and `split({ paths })`, which have no
+  effect.
+
 ## 2.0.1 — 2026-12-30 — A clone can be used
 
 ### Fixed

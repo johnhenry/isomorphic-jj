@@ -19,6 +19,7 @@ import {
   isInlineText,
   isUnreadable,
   linkTarget,
+  linksLast,
   withoutLeadingSlash,
 } from '../core/file-contents.js';
 import { CommitFiles, isCommitId } from '../core/commit-files.js';
@@ -1318,7 +1319,7 @@ export async function createJJ(options) {
       } else blocked.push(other);
     }
 
-    for (const filePath of writes) {
+    for (const filePath of linksLast(writes, snapshot)) {
       if (blocked.includes(filePath)) continue;
       const link = await contents.linkAbove(filePath);
       if (link && deletes.includes(link)) {
@@ -1343,7 +1344,7 @@ export async function createJJ(options) {
       }
       await workingCopy.untrackFile(filePath);
     }
-    for (const filePath of blocked) {
+    for (const filePath of linksLast(blocked, snapshot)) {
       await contents.removeEmptyDirectories(path.join(dir, filePath));
       if ((await contents.lstat(path.join(dir, filePath)))?.isDirectory()) {
         kept.push({ path: filePath, reason: 'untracked' }); // files that nothing else holds
@@ -3282,7 +3283,8 @@ export async function createJJ(options) {
         // `index`, and an operation of its own as soon as it does anything there.
         const index = await list(path.join(dir, '.jj/repo/index'));
         const operations = await list(path.join(dir, '.jj/repo/op_store/operations'));
-        if (index.join() === 'type' && operations.length === 1) return;
+        const isUsed = await has('repo/workspace_store'); // Only jj makes it
+        if (index.join() === 'type' && operations.length === 1 && !isUsed) return;
         throw new JJError('ALREADY_INITIALIZED', `There is a repository made by jj in ${dir}`, {
           dir,
           suggestion:
@@ -3716,25 +3718,54 @@ export async function createJJ(options) {
   const revset = new RevsetEngine(graph, workingCopy, userConfig, bookmarks, tags, oplog);
 
   /**
-   * The one change a caller named: a change ID, a bookmark name, or a revset
-   * with a single result. A bookmark wins over a revset of the same text
-   * (`a-b` is a valid bookmark name).
+   * The one change a caller named: a change ID, a tag or bookmark name, the beginning of a
+   * change or commit ID, or a revset with a single result. A name wins over a revset of the
+   * same text (`a-b` is a valid bookmark name).
    *
    * @param {string} name
    * @returns {Promise<string>} Change ID
    */
   async function resolveOneChange(name) {
     if (/^[0-9a-f]{32}$/.test(name)) return name;
-    await bookmarks.load();
-    const bookmarked = await bookmarks.get(name);
-    if (bookmarked) return bookmarked;
-    const ids = await revset.evaluate(name);
+    const ids = await resolveChanges(name);
     if (ids.length !== 1) {
       throw new JJError('INVALID_REVSET', `"${name}" has to be one change, got ${ids.length}`, {
-        suggestion: 'Give a change ID, a bookmark name, or a revset for one change',
+        expression: name,
+        matches: ids,
+        suggestion: 'Give a change ID, a bookmark or tag name, or a revset for one change',
       });
     }
     return ids[0];
+  }
+
+  /**
+   * @param {string} name - As for resolveOneChange()
+   * @returns {Promise<string[]>} Change IDs, none or several when it is not the name of one
+   */
+  async function resolveChanges(name) {
+    // The order of jj, which has the tag first too.
+    const tagged = (await tags.list()).find((tag) => tag.name === name)?.changeId;
+    if (/^[0-9a-f]{32}$/.test(tagged)) return [tagged];
+    await bookmarks.load();
+    const bookmarked = await bookmarks.get(name);
+    if (bookmarked) return [bookmarked];
+    if (/^[0-9a-f]{1,40}$/.test(name)) {
+      for (const field of ['changeId', 'commitId']) {
+        const ids = await revset.filterByIdPrefix(name, field);
+        if (ids.length > 0) return [...new Set(ids)];
+      }
+    }
+    return [...new Set(await revset.evaluate(name))];
+  }
+
+  /**
+   * @param {string} changeId
+   * @returns {Promise<void>} Throws when there is no such change
+   */
+  async function assertChange(changeId) {
+    await graph.load();
+    if (await graph.getChange(changeId)) return;
+    throw new JJError('CHANGE_NOT_FOUND', `Change ${changeId} not found`, { changeId });
   }
 
   /**
@@ -5102,6 +5133,7 @@ export async function createJJ(options) {
       } else {
         parents = [workingCopy.getCurrentChangeId()];
       }
+      for (const id of parents || []) await assertChange(id);
 
       const first = parents?.length > 0 ? await graph.getChange(parents[0]) : null;
       /** @type {Record<string, string>} */
@@ -5554,7 +5586,7 @@ export async function createJJ(options) {
       } else {
         // Try to resolve as revset
         try {
-          const changes = await revset.evaluate(args.change);
+          const changes = await resolveChanges(args.change);
           if (changes.length > 1) {
             // An id-prefix (or other) revset that matches more than one
             // change must not silently pick a "winner" — see issue #13.
@@ -8571,7 +8603,20 @@ export async function createJJ(options) {
             suggestion: 'Clone into another directory. To update this repository, use git.fetch()',
           });
         }
+        // Before the download, as git.init() would refuse it after that.
+        if (await contents.lstat(path.join(fullCloneDir, '.jj'))) {
+          throw new JJError('ALREADY_INITIALIZED', `There is a .jj in ${fullCloneDir} already`, {
+            path: fullCloneDir,
+            suggestion: 'Clone into another directory',
+          });
+        }
         const wasThere = Boolean(await contents.lstat(fullCloneDir));
+
+        // The directory that it is called from need not be a repository.
+        const state = path.join(dir, `.jj/working_copy/${workingCopy.workspaceId}/state.json`);
+        const isRepository = Boolean(await contents.lstat(state));
+        const user = isRepository ? await getUserOplogInfo() : null;
+        if (isRepository) await workingCopy.load();
 
         // Clone using isomorphic-git
         try {
@@ -8608,11 +8653,6 @@ export async function createJJ(options) {
           });
         }
 
-        // The directory that it is called from need not be a repository.
-        const state = path.join(dir, `.jj/working_copy/${workingCopy.workspaceId}/state.json`);
-        const isRepository = Boolean(await contents.lstat(state));
-        const user = isRepository ? await getUserOplogInfo() : null;
-
         // Make a repository of it, on top of the commit that is checked out
         try {
           // A backend that was passed in belongs to this directory.
@@ -8628,8 +8668,7 @@ export async function createJJ(options) {
 
         // Record operation
         if (user) {
-          await workingCopy.load();
-          await oplog.recordOperation({
+          const operation = {
             timestamp: new Date().toISOString(),
             user,
             description: `git clone from ${args.url}`,
@@ -8641,6 +8680,13 @@ export async function createJJ(options) {
               heads: [],
               workingCopy: workingCopy.getCurrentChangeId(),
             },
+          };
+          await oplog.recordOperation(operation).catch((/** @type {any} */ error) => {
+            throw new JJError(
+              error.code ?? 'STORAGE_WRITE_FAILED',
+              `Cloned into ${fullCloneDir}, but not recorded in ${dir}: ${error.message}`,
+              { left: fullCloneDir, originalError: error }
+            );
           });
         }
 
@@ -9976,7 +10022,8 @@ export async function createJJ(options) {
           // Restore files from change snapshot to the new workspace
           if (change.fileSnapshot) {
             const { files } = checkPaths(change.fileSnapshot);
-            for (const [filePath, content] of Object.entries(files)) {
+            for (const filePath of linksLast(Object.keys(files), files)) {
+              const content = files[filePath];
               try {
                 if (await contents.linkAbove(filePath, workspace.path)) continue;
                 const fullPath = path.join(workspace.path, filePath);
@@ -10373,6 +10420,7 @@ export async function createJJ(options) {
           });
         }
 
+        await assertChange(args.changeId);
         await bookmarks.load();
         await bookmarks.set(args.name, args.changeId);
         await bookmarks.save();
@@ -10439,6 +10487,7 @@ export async function createJJ(options) {
           });
         }
 
+        await assertChange(changeId);
         await bookmarks.set(args.name, changeId);
         await bookmarks.save();
 
@@ -10493,6 +10542,7 @@ export async function createJJ(options) {
           throw new JJError('NOT_FOUND', `Bookmark ${args.name} not found`);
         }
 
+        await assertChange(args.to);
         await bookmarks.move(args.name, args.to);
 
         // Record operation
@@ -10806,13 +10856,14 @@ export async function createJJ(options) {
           });
         }
 
-        // Default to working copy if no changeId provided
-        let changeId = args.changeId;
+        // Default to working copy if no change is given
+        let changeId = args.changeId || args.change || args.revision || args.target;
         if (!changeId) {
           await workingCopy.load();
           changeId = workingCopy.getCurrentChangeId();
         }
 
+        await assertChange(changeId);
         // TagStore.create() will validate the name format
         const result = await tags.create(args.name, changeId);
 
@@ -10853,12 +10904,13 @@ export async function createJJ(options) {
           });
         }
 
-        let changeId = args.changeId || args.change || args.revision;
+        let changeId = args.changeId || args.change || args.revision || args.target;
         if (!changeId || changeId === '@') {
           await workingCopy.load();
           changeId = workingCopy.getCurrentChangeId();
         }
 
+        await assertChange(changeId);
         await tags.load();
         const existed = await tags.exists(args.name);
         if (existed) {
@@ -11170,7 +11222,7 @@ export async function createJJ(options) {
        */
       async files(changeId) {
         await graph.load();
-        const change = await graph.getChange(changeId);
+        const change = await graph.getChange(await nameOne(changeId));
         if (!change || !change.fileSnapshot) {
           return [];
         }
@@ -11962,7 +12014,7 @@ export async function createJJ(options) {
         await fs.promises.unlink(path.join(dir, name));
         await workingCopy.untrackFile(name);
       }
-      for (const filePath of restoredPaths) {
+      for (const filePath of linksLast(restoredPaths, fromFiles)) {
         // Not through a link that has the name now, but in its place.
         const fullPath = path.join(dir, filePath);
         await contents.write(fullPath, fromFiles[filePath], workingCopy.modeOf(filePath));
@@ -12401,6 +12453,78 @@ export async function createJJ(options) {
       } finally {
         checkedHead = outer;
       }
+    };
+  }
+
+  // Where a method takes a change. It can be given by any name that resolveOneChange() knows.
+  const alias = ['changeId', 'change', 'revision'];
+  /** @type {Record<string, string[]>} */
+  const changeArguments = {
+    abandon: alias,
+    backout: [...alias, 'target'], // and revert(), which calls it
+    'bisect.start': ['good', 'bad'],
+    'bookmark.advance': [...alias, 'target', 'to'],
+    'bookmark.create': [...alias, 'target'],
+    'bookmark.move': [...alias, 'target', 'to'],
+    'bookmark.set': [...alias, 'target'],
+    converge: alias,
+    describe: alias,
+    diff: ['from', 'to'],
+    duplicate: ['changeId', 'changes'],
+    edit: alias,
+    'file.annotate': alias,
+    'file.search': alias,
+    listFiles: ['changeId'],
+    metaedit: alias,
+    moveChange: ['changeId', 'from', 'source', 'newParent', 'to', 'destination'],
+    new: ['parents', 'from', 'insertAfter', 'insertBefore'],
+    obslog: alias,
+    parallelize: ['changes', 'parent'],
+    read: ['changeId'],
+    readStream: ['changeId'],
+    restore: ['from', 'to'],
+    sign: alias,
+    simplifyParents: ['revision'],
+    split: [...alias, 'target'],
+    squash: ['source', 'dest', 'into'],
+    'tag.create': [...alias, 'target'],
+    'tag.set': [...alias, 'target'],
+    unabandon: alias,
+    unsign: alias,
+    'workspace.add': ['changeId'],
+  };
+  // These read the disk, and not what is recorded, when they get no change.
+  const readsDisk = ['diff.to', 'file.search.changeId', 'file.search.change'];
+  readsDisk.push('listFiles.changeId', 'read.changeId', 'readStream.changeId');
+
+  const nameOne = async (/** @type {any} */ given) => {
+    if (typeof given !== 'string' || given === '' || /^[0-9a-f]{32}$/.test(given)) return given;
+    await graph.load();
+    await workingCopy.load();
+    return await resolveOneChange(given).catch((error) => {
+      // Not the name of anything: the method says so.
+      if (error.code === 'INVALID_REVSET' && !error.context?.matches) return given;
+      throw error;
+    });
+  };
+  for (const [name, keys] of Object.entries(changeArguments)) {
+    const [key, space] = name.split('.').reverse();
+    const holder = space ? jj[space] : jj;
+    const method = holder[key];
+    holder[key] = async function (/** @type {any} */ given, /** @type {any[]} */ ...rest) {
+      if (name === 'converge' && typeof given === 'string') given = { changeId: given };
+      if (Object(given) !== given) return method.call(this, given, ...rest);
+      const args = { ...given };
+      for (const at of keys) {
+        if (args[at] === undefined) continue;
+        if (args[at] === '@' && readsDisk.includes(`${name}.${at}`)) delete args[at];
+        else if (!Array.isArray(args[at])) args[at] = await nameOne(args[at]);
+        else {
+          args[at] = [...args[at]];
+          for (const i of args[at].keys()) args[at][i] = await nameOne(args[at][i]);
+        }
+      }
+      return method.call(this, args, ...rest);
     };
   }
 

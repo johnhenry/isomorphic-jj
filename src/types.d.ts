@@ -302,10 +302,10 @@ export interface FileSystem {
 }
 
 /**
- * HTTP client interface for network operations
+ * HTTP client for network operations, as in `isomorphic-git/http/node` and `/http/web`
  */
 export interface HttpClient {
-  (args: any): Promise<any>;
+  request(args: any): Promise<any>;
 }
 
 /**
@@ -524,6 +524,7 @@ export interface SplitArgs {
   changeId: ChangeID;
   description1: string;
   description2: string;
+  /** Has no effect yet: both changes get all files (issue #160). */
   paths?: string[];
 }
 
@@ -609,6 +610,7 @@ export interface ObslogOptions {
  * Undo options
  */
 export interface UndoOptions {
+  /** @deprecated Has no effect: each call undoes one operation. */
   count?: number;
 }
 
@@ -884,6 +886,8 @@ export interface WorkspaceAddArgs {
  */
 export interface WorkspaceRemoveArgs {
   id: string;
+  /** Also when files there are not in the change (default: false). */
+  force?: boolean;
 }
 
 /**
@@ -1224,7 +1228,9 @@ export interface JJ extends EventTarget {
     resetChangeId?: boolean;
   }): Promise<Change>;
   /** `conflicts` is there when several parents differ. */
-  new (args?: NewArgs): Promise<Change & { conflicts?: Conflict[] }>;
+  // With quotes, as TypeScript reads `new (...)` here as a constructor.
+  // prettier-ignore
+  'new'(args?: NewArgs): Promise<Change & { conflicts?: Conflict[] }>;
   amend(args?: AmendArgs): Promise<Change>;
   commit(args?: CommitArgs): Promise<Change>;
   edit(args: EditArgs): Promise<void>;
@@ -1417,6 +1423,20 @@ export interface JJ extends EventTarget {
     forget(args: BookmarkForgetArgs): Promise<{ name: string; remote: string; forgotten: boolean }>;
   };
 
+  /** @deprecated Use {@link JJ.bookmark}, which it is another name of. */
+  branch: JJ['bookmark'];
+
+  // Not available outside the command line of jj. Each throws UNSUPPORTED_OPERATION.
+  diffedit(args?: any): Promise<never>;
+  fix(args?: any): Promise<never>;
+  util: {
+    completion(): Promise<never>;
+    gc(): Promise<never>;
+    exec(args?: any): Promise<never>;
+    configSchema(): Promise<never>;
+  };
+  gerrit: { upload(args?: any): Promise<never> };
+
   // Git operations (only available with Git backend)
   git?: {
     /** Rejects as {@link JJ.init} does. */
@@ -1527,10 +1547,10 @@ export interface JJ extends EventTarget {
     start(): Promise<{ started: boolean }>;
     stop(): Promise<{ stopped: boolean }>;
     enableAutoSnapshot(opts?: BackgroundOptions): Promise<void>;
-    disableAutoSnapshot(): Promise<void>;
     queue<T>(fn: () => Promise<T>): Promise<{ promise: Promise<T>; id: string }>;
     watch(path: string, callback: (event: string, filename: string) => void): Promise<string>;
     unwatch(id: string): Promise<void>;
+    listOperations(opts?: { status?: string }): any[];
   };
 
   // Configuration management
@@ -1555,6 +1575,13 @@ export interface JJ extends EventTarget {
       binary?: boolean;
     }>;
   }>;
+
+  // Helpers to show a change
+  template: {
+    files(changeId: ChangeID): Promise<string[]>;
+    join(array: string[], separator: string): string;
+    format_path(path: string): string;
+  };
 
   // Navigation operations
   next(args?: NextArgs): Promise<{ from: ChangeID; to: ChangeID; offset: number }>;
@@ -1583,11 +1610,19 @@ export interface JJ extends EventTarget {
     conflicts?: Conflict[];
   }>;
 
+  /** Take out parents that are ancestors of another parent (matches `jj simplify-parents`). */
+  simplifyParents(args: { revision: ChangeID }): Promise<{
+    changeId: ChangeID;
+    simplified: boolean;
+    removedParents?: ChangeID[];
+  }>;
+
   // Bisect operations
   bisect: {
     start(args: BisectStartArgs): Promise<void>;
     good(): Promise<void>;
     bad(): Promise<void>;
+    skip(): Promise<BisectState>;
     status(): Promise<BisectState>;
     reset(): Promise<void>;
   };
@@ -1607,6 +1642,9 @@ export interface JJ extends EventTarget {
     create(args: {
       name: string;
       changeId?: ChangeID;
+      change?: ChangeID;
+      revision?: ChangeID;
+      target?: ChangeID;
     }): Promise<{ name: string; changeId: ChangeID }>;
     /** Create or move a tag (matches `jj tag set`, v1.5). */
     set(args: {
@@ -1614,6 +1652,7 @@ export interface JJ extends EventTarget {
       changeId?: ChangeID;
       change?: ChangeID;
       revision?: ChangeID;
+      target?: ChangeID;
     }): Promise<{ name: string; changeId: ChangeID; updated: boolean }>;
     list(args?: { pattern?: string }): Promise<Array<{ name: string; changeId: ChangeID }>>;
     delete(args: { name: string }): Promise<{ deleted: string }>;
