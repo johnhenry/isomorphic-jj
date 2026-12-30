@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- The README says that a bare Git repository in the working copy, which was replaced by a file, can
+  come back without its empty directories
+  ([#132](https://github.com/johnhenry/isomorphic-jj/issues/132)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed
