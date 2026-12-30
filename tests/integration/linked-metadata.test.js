@@ -11,13 +11,12 @@ import git from 'isomorphic-git';
 import os from 'os';
 import path from 'path';
 import { createJJ } from '../../src/index.js';
-import { FileContents } from '../../src/core/file-contents.js';
+import { FileContents, linkTarget } from '../../src/core/file-contents.js';
 import { findMetadata } from '../../src/utils/git-index.js';
 import { isWorkingCopyPath } from '../../src/utils/validation.js';
 
 const user = { userName: 'T', userEmail: 't@example.com' };
 const onWindows = process.platform === 'win32';
-const itPosix = onWindows ? it.skip : it;
 
 let base;
 let dir;
@@ -95,7 +94,7 @@ const linkInMetadata = (place, target = 'out/sub') => {
 describe('a link in .jj', () => {
   const refused = { code: 'LINKED_METADATA' };
 
-  itPosix.each(PLACES)('.jj/%s: the repository is not opened', async (place) => {
+  it.each(PLACES)('.jj/%s: the repository is not opened', async (place) => {
     for (const target of ['out/sub', 'out/f', 'out/new']) {
       linkInMetadata(place, target);
       await expect(createJJ({ fs, dir })).rejects.toMatchObject(refused);
@@ -103,7 +102,7 @@ describe('a link in .jj', () => {
     }
   });
 
-  itPosix.each(PLACES)('.jj/%s: init() and git.init() write nothing', async (place) => {
+  it.each(PLACES)('.jj/%s: init() and git.init() write nothing', async (place) => {
     const plain = await createJJ({ fs, dir });
     const withGit = await createJJ({ fs, dir, git, http });
     linkInMetadata(place);
@@ -114,7 +113,7 @@ describe('a link in .jj', () => {
     expect(fs.readdirSync(dir, { recursive: true })).toEqual(files);
   });
 
-  itPosix.each([
+  it.each([
     '',
     'repo',
     'repo/store',
@@ -198,13 +197,13 @@ describe('a link in .jj', () => {
       expect(fs.existsSync(own)).toBe(true);
     };
 
-    itPosix('through a link and back', async () => {
+    it('through a link and back', async () => {
       fs.mkdirSync(at('x'));
       await link('../../out/sub', 'x/lnk');
       await removeAt(`${dir}/x/lnk/../sub`);
     });
 
-    itPosix('through a link in the repository', async () => {
+    it('through a link in the repository', async () => {
       fs.mkdirSync(at('x'));
       await link('x', 'lnk');
       await removeAt(`${dir}/lnk/sub`);
@@ -227,8 +226,8 @@ describe('a link in .jj', () => {
       ['a relative directory', () => path.relative('.', dir)],
       ['another name', () => at('../alias')],
     ])('and knows its own with %s', async (_, name) => {
-      if (!onWindows) fs.symlinkSync(dir, path.join(base, 'server'));
-      const opened = name().replace('alias', onWindows ? 'repo' : 'server');
+      fs.symlinkSync(dir, path.join(base, 'server'));
+      const opened = name().replace('alias', 'server');
       for (const [first, second] of [
         [opened, dir],
         [dir, opened],
@@ -251,10 +250,10 @@ describe('a link in .jj', () => {
           expect(fs.existsSync(path.join(base, 'new'))).toBe(false);
         }
       }
-      if (!onWindows) fs.unlinkSync(path.join(base, 'server'));
+      fs.unlinkSync(path.join(base, 'server'));
     });
 
-    itPosix('a new one with a link and `..` in its path is made in one place', async () => {
+    it('a new one with a link and `..` in its path is made in one place', async () => {
       fs.mkdirSync(at('x'));
       fs.mkdirSync(path.join(base, 'server/deep'), { recursive: true });
       await link('../../server/deep', 'x/lnk');
@@ -263,14 +262,17 @@ describe('a link in .jj', () => {
       await jj.write({ path: 'a.txt', data: 'a' });
       await jj.describe({ message: 'm' });
       const { id } = await jj.workspace.add({ path: `${dir}/x/lnk/../w` });
-      expect(fs.existsSync(at('x/w'))).toBe(false);
-      expect(fs.readdirSync(path.join(base, 'server/w')).sort()).toContain('a.txt');
+      // On Windows `a/..` is always the directory of `a`.
+      const [place, other] = [path.join(base, 'server/w'), at('x/w')];
+      expect(fs.existsSync(onWindows ? place : other)).toBe(false);
+      expect(fs.readdirSync(onWindows ? other : place)).toContain('a.txt');
       await jj.workspace.remove({ id });
       expect(fs.readdirSync(path.join(base, 'server'))).toEqual(['deep']);
+      expect(fs.readdirSync(at('x'))).toEqual(['lnk']);
     });
   });
 
-  itPosix('at the place of a new workspace is refused', async () => {
+  it('at the place of a new workspace is refused', async () => {
     const jj = await createJJ({ fs, dir });
     await jj.init(user);
     for (const name of ['.jj', '.git']) {
@@ -280,7 +282,7 @@ describe('a link in .jj', () => {
     }
   });
 
-  itPosix('is found under any spelling of the directory', async () => {
+  it('is found under any spelling of the directory', async () => {
     linkInMetadata('config.json');
     for (const spelling of [`${dir}/`, `${base}//repo`, `${dir}/./`, path.relative('.', dir)]) {
       await expect(createJJ({ fs, dir: spelling })).rejects.toMatchObject(refused);
@@ -386,7 +388,7 @@ describe('a .jj that Git tracks', () => {
     await expect(jj.describe({ message: 'one' })).rejects.toMatchObject(refused);
   });
 
-  itPosix('is refused when a directory above becomes a link after opening', async () => {
+  it('is refused when a directory above becomes a link after opening', async () => {
     put('sub/own/a.txt', 'a');
     const jj = await createJJ({ fs, dir: at('sub/own') });
     await jj.init(user);
@@ -609,7 +611,7 @@ describe('git.clone()', () => {
       return fs.promises.rmdir(name);
     };
     jj = await createJJ({ fs: { ...fs, promises }, dir, git, http });
-    const left = at('copy').replaceAll('\\', '/');
+    const left = `${dir}/copy`;
     await expect(clone()).rejects.toMatchObject({
       message: expect.stringContaining(`${left} could not be removed: it is in use`),
       context: { files: ['.jj'], left },
@@ -640,7 +642,7 @@ describe('git.clone()', () => {
     jj = await createJJ({ fs: { ...fs, promises }, dir, git, http });
     fs.mkdirSync(at('copy'));
     fs.writeFileSync(at('copy/mine'), 'mine');
-    const left = at('copy').replaceAll('\\', '/');
+    const left = `${dir}/copy`;
     await expect(clone()).rejects.toMatchObject({
       message: expect.stringContaining('already checked out'),
       context: { left },
@@ -658,7 +660,7 @@ describe('git.clone()', () => {
     expect(fs.readdirSync(at('copy'))).toEqual(['a']);
   });
 
-  itPosix('refuses a directory that has a linked .jj', async () => {
+  it('refuses a directory that has a linked .jj', async () => {
     commit(tree([['100644', 'a', blob('a')]]));
     fs.mkdirSync(at('copy'));
     await link(path.join(base, 'out/sub'), 'copy/.jj');
@@ -735,11 +737,15 @@ describe('a link that leads out', () => {
     await jj.init(user);
   });
 
+  const ABSOLUTE = [
+    ['the same, absolute', ['../out/sub', () => `${dir}/d/../f`]],
+    ['the same, absolute and not there', ['../out/sub', () => `${dir}/d/../new`]],
+  ];
   const CASES = [
     ['through a linked directory and back', ['../out/sub', 'd/../f']],
     ['the same, to a file that is not there', ['../out/sub', 'd/../new']],
-    ['the same, absolute', ['../out/sub', () => `${dir}/d/../f`]],
-    ['the same, absolute and not there', ['../out/sub', () => `${dir}/d/../new`]],
+    // Windows has no such links: `..` goes before one is made.
+    ...(onWindows ? [] : ABSOLUTE),
     ['by a chain', ['../out', 'd/f']],
   ];
   const WRITERS = [
@@ -749,24 +755,27 @@ describe('a link that leads out', () => {
   ];
 
   describe.each(WRITERS)('%s', (_, write) => {
-    itPosix.each(CASES)('%s', async (_name, [directory, target]) => {
+    it.each(CASES)('%s', async (_name, [directory, target]) => {
       await link(directory, 'd');
       await link(typeof target === 'function' ? target() : target, 'l');
       await expect(write()).rejects.toMatchObject({ code: 'INVALID_PATH' });
     });
 
-    itPosix('a name with a backslash', async () => {
+    // Not a character of a name on Windows.
+    (onWindows ? it.skip : it)('a name with a backslash', async () => {
       await link('../out/f', 'a\\b');
       await link('a\\b', 'l');
       await expect(write()).rejects.toMatchObject({ code: 'INVALID_PATH' });
     });
 
-    itPosix('without realpath()', async () => {
+    it('without realpath()', async () => {
       const promises = { ...fs.promises };
       delete promises.realpath;
       jj = await createJJ({ fs: { ...fs, promises }, dir });
       await link('../out/sub', 'd');
-      for (const target of ['d/../f', 'd/../new', `${dir}/d/../f`, './/../out/f']) {
+      const targets = ['d/../f', 'd/../new', './/../out/f'];
+      if (!onWindows) targets.push(`${dir}/d/../f`);
+      for (const target of targets) {
         await link(target, 'l');
         await expect(write()).rejects.toMatchObject({ code: 'INVALID_PATH' });
         fs.unlinkSync(at('l'));
@@ -774,18 +783,19 @@ describe('a link that leads out', () => {
     });
   });
 
-  itPosix('one that stays inside is followed, also through a linked directory', async () => {
+  it('one that stays inside is followed, also through a linked directory', async () => {
     fs.mkdirSync(at('real/sub'), { recursive: true });
-    fs.writeFileSync(at('real/f'), 'f');
+    const [target, name] = onWindows ? ['d/f', 'real/sub/f'] : ['d/../f', 'real/f'];
+    fs.writeFileSync(at(name), 'f');
     await link('real/sub', 'd');
-    await link('d/../f', 'l');
+    await link(target, 'l');
     await jj.write({ path: 'l', data: 'new' });
-    expect(fs.readFileSync(at('real/f'), 'utf8')).toBe('new');
+    expect(fs.readFileSync(at(name), 'utf8')).toBe('new');
     await jj.undo();
-    expect(fs.readFileSync(at('real/f'), 'utf8')).toBe('f');
+    expect(fs.readFileSync(at(name), 'utf8')).toBe('f');
   });
 
-  itPosix('the error names the file itself when that is inside', async () => {
+  it('the error names the file itself when that is inside', async () => {
     fs.mkdirSync(at('packages/b'), { recursive: true });
     await link('packages/b', 'cur');
     await expect(jj.write({ path: 'cur/i.js', data: 'x' })).rejects.toMatchObject({
@@ -799,7 +809,7 @@ describe('a link that leads out', () => {
     });
   });
 
-  itPosix.each(['d/', 'd//', 'd/.', 'd/./'])('with a slash at the end: %s', async (name) => {
+  it.each(['d/', 'd//', 'd/.', 'd/./'])('with a slash at the end: %s', async (name) => {
     await link('../out', 'd');
     const mode = fs.statSync(path.join(base, 'out')).mode;
     await expect(jj.write({ path: name, data: 'x' })).rejects.toMatchObject({});
@@ -809,7 +819,7 @@ describe('a link that leads out', () => {
     });
     expect(fs.statSync(path.join(base, 'out')).mode).toBe(mode);
     await jj.moveFile({ from: name, to: `moved${name.slice(1)}` });
-    expect(fs.readlinkSync(at('moved'))).toBe('../out');
+    expect(fs.readlinkSync(at('moved')).replaceAll('\\', '/')).toBe('../out');
     await jj.remove({ path: `moved${name.slice(1)}` });
     expect(fs.readdirSync(dir)).toEqual(['.jj']);
   });
@@ -819,7 +829,8 @@ describe('a link that leads out', () => {
     expect(isWorkingCopyPath('d/.x')).toBe(true);
   });
 
-  itPosix('on Windows a backslash separates directories', async () => {
+  // The next block has what a real one does.
+  (onWindows ? it.skip : it)('on Windows a backslash separates directories', async () => {
     await link('../out', 'd');
     const contents = new FileContents(fs, dir);
     const platform = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -830,5 +841,196 @@ describe('a link that leads out', () => {
       Object.defineProperty(process, 'platform', platform);
     }
     expect(await contents.linkAbove('d\\f')).toBe(null);
+  });
+});
+
+// The same place has many names there, and a junction needs no special right.
+(onWindows ? describe : describe.skip)('on Windows', () => {
+  const share = (place) => `\\\\localhost\\${place[0]}$${place.slice(2)}`;
+  const slashed = (place) => place.replaceAll('\\', '/');
+  const refused = { code: 'INVALID_PATH' };
+  const out = (name = '') => path.join(base, 'out', name);
+  const recorded = async (jj, name) => {
+    const { fileSnapshot } = await jj.graph.getChange(jj.workingCopy.getCurrentChangeId());
+    return linkTarget(fileSnapshot[name]);
+  };
+  const start = async (options) => {
+    const jj = await createJJ({ fs, dir, ...options });
+    await jj.init(user);
+    return jj;
+  };
+  const DIRECTORIES = [
+    ['a relative link', () => fs.symlinkSync('..\\out', at('d'), 'dir'), () => '../out'],
+    ['a relative link with /', () => fs.symlinkSync('../out', at('d'), 'dir'), () => '../out'],
+    ['a link with a drive', () => fs.symlinkSync(out(), at('d'), 'dir'), () => slashed(out())],
+    ['a junction', () => fs.symlinkSync(out(), at('d'), 'junction'), () => slashed(out())],
+    [
+      'a link with \\\\?\\',
+      () => fs.symlinkSync(`\\\\?\\${out()}`, at('d'), 'dir'),
+      () => slashed(out()),
+    ],
+    [
+      'a link to a share',
+      () => fs.symlinkSync(share(out()), at('d'), 'dir'),
+      () => slashed(share(out())),
+    ],
+  ];
+
+  describe.each(DIRECTORIES)('%s to a directory outside', (_, make, target) => {
+    it.each([
+      ['with realpath()', undefined],
+      ['without realpath()', 'realpath'],
+      ['without lstat()', 'lstat'],
+    ])('is recorded, comes back, and is no way out: %s', async (_name, missing) => {
+      const promises = { ...fs.promises };
+      delete promises[missing];
+      const inside = fs.readdirSync(out()).sort();
+      const jj = await start({ fs: { ...fs, promises } });
+      const first = jj.workingCopy.getCurrentChangeId();
+      await jj.new({ message: 'link' });
+      const second = jj.workingCopy.getCurrentChangeId();
+      make();
+      await jj.write({ path: 'a', data: 'a' });
+      await jj.describe({ message: 'link' });
+      expect(await recorded(jj, 'd')).toBe(target());
+      const names = Object.keys((await jj.graph.getChange(second)).fileSnapshot);
+      expect(names.filter((name) => /^d[\\/]/.test(name))).toEqual([]);
+
+      for (const name of ['d/f', 'd\\f', 'd/new', 'd\\sub\\new', 'D/f']) {
+        await expect(jj.write({ path: name, data: 'x' })).rejects.toMatchObject(refused);
+        await expect(jj.writeStream({ path: name })).rejects.toMatchObject(refused);
+        await expect(jj.moveFile({ from: 'a', to: name })).rejects.toMatchObject(refused);
+        await expect(jj.remove({ path: name })).rejects.toMatchObject(refused);
+      }
+      // Another name there: Node does not leave out the dot.
+      await jj.write({ path: 'd./f', data: 'x' });
+      await jj.remove({ path: 'd./f' });
+      expect(fs.readdirSync(out()).sort()).toEqual(inside);
+      await jj.edit({ changeId: first });
+      expect(fs.existsSync(at('d'))).toBe(false);
+      await jj.edit({ changeId: second });
+      expect(fs.readFileSync(at('d/f'), 'utf8')).toBe('outside');
+      await jj.describe({ message: 'again' });
+      expect(await recorded(jj, 'd')).toBe(target());
+      await jj.undo();
+      await jj.undo();
+      expect(fs.existsSync(at('d'))).toBe(false);
+      await jj.redo();
+      expect(fs.readFileSync(at('d/f'), 'utf8')).toBe('outside');
+      await jj.remove({ path: 'd' });
+      expect(fs.existsSync(at('d'))).toBe(false);
+    });
+  });
+
+  it.each([
+    ['relative', () => '..\\out\\f'],
+    ['relative with /', () => '../out/f'],
+    ['relative, not there', () => '..\\out\\new'],
+    ['relative, by a directory that is there', () => 'x\\..\\..\\out\\new'],
+    // Back from where the link is, not from where it leads to.
+    ['relative, through a linked directory', () => 'd\\..\\..\\out\\f'],
+    ['relative, through a linked directory, not there', () => 'd\\..\\..\\out\\new'],
+    ['with a drive', () => out('f')],
+    ['with a drive, not there', () => out('new')],
+    ['with a drive and /', () => slashed(out('f'))],
+    ['from the top of the drive', () => out('f').slice(2)],
+    ['with \\\\?\\', () => `\\\\?\\${out('f')}`],
+    ['with \\\\?\\, not there', () => `\\\\?\\${out('new')}`],
+    ['to a share', () => share(out('f'))],
+    ['to a share, not there', () => share(out('new'))],
+    ['with \\\\?\\UNC', () => `\\\\?\\UNC\\${share(out('f')).slice(2)}`],
+  ])('a link to a file outside is not followed: %s', async (_, target) => {
+    for (const missing of [undefined, 'realpath']) {
+      const promises = { ...fs.promises };
+      delete promises[missing];
+      const jj = await start({ fs: { ...fs, promises } });
+      fs.mkdirSync(at('x/y'), { recursive: true });
+      fs.rmSync(at('d'), { force: true });
+      fs.symlinkSync('x\\y', at('d'), 'dir');
+      fs.symlinkSync(target(), at('l'), 'file');
+      await expect(jj.write({ path: 'l', data: 'x' })).rejects.toMatchObject(refused);
+      await expect(jj.writeStream({ path: 'l' })).rejects.toMatchObject(refused);
+      await expect(jj.file.chmod({ path: 'l', mode: 0o600 })).rejects.toMatchObject(refused);
+      fs.unlinkSync(at('l'));
+      fs.rmSync(at('.jj'), { recursive: true });
+    }
+  });
+
+  it.each([
+    ['relative', () => 'x\\f'],
+    ['with a drive', () => at('x\\f')],
+    ['with \\\\?\\', () => `\\\\?\\${at('x\\f')}`],
+  ])('a link to a file inside is followed: %s', async (_, target) => {
+    const jj = await start();
+    await jj.write({ path: 'x/f', data: 'one' });
+    fs.symlinkSync(target(), at('l'), 'file');
+    await jj.write({ path: 'l', data: 'two' });
+    expect(fs.readFileSync(at('x/f'), 'utf8')).toBe('two');
+    await jj.undo();
+    expect(fs.readFileSync(at('x/f'), 'utf8')).toBe('one');
+  });
+
+  it.each(['repo', 'repo/store', 'repo/store/files', 'working_copy/default', ''])(
+    'a junction at .jj/%s is refused',
+    async (place) => {
+      const jj = await start();
+      const inside = fs.readdirSync(out('sub'));
+      const full = at(path.join('.jj', place));
+      fs.rmSync(full, { recursive: true, force: true });
+      fs.symlinkSync(out('sub'), full, 'junction');
+      const linked = { code: 'LINKED_METADATA' };
+      await expect(createJJ({ fs, dir })).rejects.toMatchObject(linked);
+      await jj.write({ path: 'big', data: 'z'.repeat(1.1 * 1024 * 1024) }).catch(() => {});
+      await expect(jj.describe({ message: 'm' })).rejects.toMatchObject({
+        message: expect.stringContaining('is a symbolic link, which is not allowed in .jj'),
+      });
+      expect(fs.readdirSync(out('sub'))).toEqual(inside);
+    }
+  );
+
+  describe.each([
+    ['a share', share],
+    ['a share, with /', (place) => slashed(share(place))],
+    ['a drive, with /', slashed],
+    ['\\\\?\\', (place) => `\\\\?\\${place}`],
+  ])('a repository that is opened by %s', (_, named) => {
+    it('works, and has the same checks', async () => {
+      const jj = await start({ dir: named(dir), git, http });
+      await jj.write({ path: 'x/f', data: 'one' });
+      await jj.describe({ message: 'one' });
+      expect(fs.readFileSync(at('x/f'), 'utf8')).toBe('one');
+      fs.symlinkSync(out(), at('d'), 'junction');
+      await expect(jj.write({ path: 'd/f', data: 'x' })).rejects.toMatchObject(refused);
+      await jj.describe({ message: 'two' });
+      expect(await recorded(jj, 'd')).toBe(slashed(out()));
+
+      const { id, path: own } = await jj.workspace.add({ path: named(path.join(base, 'new')) });
+      expect(fs.existsSync(path.join(base, 'new/x/f'))).toBe(true);
+      await jj.workspace.remove({ id });
+      expect(fs.existsSync(own)).toBe(false);
+
+      fs.rmSync(at('.jj/repo/store'), { recursive: true });
+      fs.symlinkSync(out('sub'), at('.jj/repo/store'), 'junction');
+      await expect(jj.describe({ message: 'three' })).rejects.toMatchObject({
+        code: 'LINKED_METADATA',
+      });
+      await expect(createJJ({ fs, dir: named(dir) })).rejects.toMatchObject({
+        code: 'LINKED_METADATA',
+      });
+    });
+
+    it('is refused when Git tracks its .jj, also from further up', async () => {
+      const run = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+      fs.mkdirSync(at('sub/.jj'), { recursive: true });
+      fs.mkdirSync(at('.jj'));
+      for (const name of ['.jj/x', 'sub/.jj/x']) fs.writeFileSync(at(name), 'x');
+      run('init', '-q');
+      run('add', '-f', '.');
+      for (const place of [dir, at('sub')]) {
+        await expect(createJJ({ fs, dir: named(place) })).rejects.toMatchObject({
+          code: 'TRACKED_METADATA',
+        });
+      }
+    });
   });
 });

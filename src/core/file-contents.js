@@ -18,7 +18,7 @@
 import * as path from '../utils/posix-path.js';
 import { JJError } from '../utils/errors.js';
 import { bytesToHex, utf8Encode } from '../utils/bytes.js';
-import { lstat } from '../utils/lstat.js';
+import { lstat, readLink } from '../utils/lstat.js';
 import { mkdirp } from '../utils/mkdirp.js';
 import { isWorkingCopyPath, withSlashes } from '../utils/validation.js';
 
@@ -251,7 +251,6 @@ export class FileContents {
    *   stored: going on would lose what it holds
    */
   async capture(filePath, { like, inline = true } = {}) {
-    const { promises } = this.fs;
     const fullPath = path.join(this.dir, filePath);
     let stats = null;
     try {
@@ -261,7 +260,7 @@ export class FileContents {
       if (!stats || isSpecial(stats) || stats.isDirectory()) return null;
       if (stats.isSymbolicLink?.()) {
         this.madeReference = true;
-        return { entry: linkEntry(await promises.readlink(fullPath)), stats };
+        return { entry: linkEntry(await readLink(this.fs, fullPath)), stats };
       }
 
       const known = this.known.get(filePath);
@@ -456,9 +455,10 @@ export class FileContents {
       paths.push(at);
       const fullPath = path.join(this.dir, at);
       if (!(await this.lstat(fullPath))?.isSymbolicLink?.()) return paths;
-      let target = withSlashes(await this.fs.promises.readlink(fullPath));
-      const inside = target.startsWith(`${this.dir}/`);
-      if (inside) target = target.slice(this.dir.length + 1);
+      let target = await readLink(this.fs, fullPath);
+      const dir = withSlashes(this.dir);
+      const inside = target.startsWith(`${dir}/`);
+      if (inside) target = target.slice(dir.length + 1);
       else if (target.startsWith('/')) return null;
       const names = target.split('/').filter((name) => name !== '' && name !== '.');
       const goesBack = names.some((name, i) => i > 0 && name === '..' && names[i - 1] !== '..');
@@ -542,7 +542,7 @@ export class FileContents {
       if (there) await promises.unlink(fullPath);
       await promises.symlink(target, fullPath).catch(async (/** @type {any} */ error) => {
         // Windows: a junction needs no special right, and is what this one may be.
-        if (error.code !== 'EPERM' || !/^[a-z]:|^\\\\/i.test(target)) throw error;
+        if (error.code !== 'EPERM' || !/^[a-z]:[\\/]/i.test(target)) throw error;
         await promises.symlink(target, fullPath, 'junction');
       });
       return;

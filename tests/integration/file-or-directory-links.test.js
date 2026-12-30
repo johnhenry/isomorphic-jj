@@ -29,6 +29,9 @@ const open = async () => {
 const checkedOut = () => jj.workingCopy.getCurrentChangeId();
 const live = () => jj.graph.getAll().filter((change) => !change.abandoned);
 const isLink = () => Boolean(fs.lstatSync(at('d'), { throwIfNoEntry: false })?.isSymbolicLink());
+// Windows has `\\` in it on disk. What is recorded has `/`, as in Git.
+const slashed = (target) => (path.sep === '/' ? target : target.replaceAll('\\', '/'));
+const targetOf = () => slashed(fs.readlinkSync(at('d')));
 const toLink = () => {
   fs.rmSync(at('d'), { recursive: true, force: true });
   fs.symlinkSync('../outside', at('d'), 'dir');
@@ -221,7 +224,7 @@ describe.each([['../outside'], ['nowhere'], ['other'], ['work.txt']])(
       await expectSound();
       expectUntouched();
       while (!isLink()) await jj.undo();
-      expect(fs.readlinkSync(at('d'))).toBe(target);
+      expect(targetOf()).toBe(slashed(target));
       expect(checkedOut()).toBe(mine);
       expect(await shapeOf(source)).toEqual(files);
       expectUntouched();
@@ -247,7 +250,7 @@ describe.each([['../outside'], ['nowhere'], ['other'], ['work.txt']])(
       expectUntouched();
       await jj.undo();
       await jj.undo();
-      expect(fs.readlinkSync(at('d'))).toBe(target);
+      expect(targetOf()).toBe(slashed(target));
       await jj.redo();
       expect(fs.readFileSync(at('d/g'), 'utf8')).toBe('more');
       expectUntouched();
@@ -259,7 +262,7 @@ describe.each([['../outside'], ['nowhere'], ['other'], ['work.txt']])(
       await jj.undo();
       expect(fs.readFileSync(at('d/g'), 'utf8')).toBe('more');
       await jj.redo();
-      expect(fs.readlinkSync(at('d'))).toBe(target);
+      expect(targetOf()).toBe(slashed(target));
       expectUntouched();
     });
   }

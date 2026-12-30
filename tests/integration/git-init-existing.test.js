@@ -280,8 +280,7 @@ describe('git.init() and what comes after it', () => {
     expect(gitState()).toEqual(before);
   });
 
-  const itWithLinks = process.platform === 'win32' ? it.skip : it;
-  itWithLinks.each([['as committed'], ['with another target']])(
+  it.each([['as committed'], ['with another target']])(
     'keeps links to a directory and to nothing, %s',
     async (how) => {
       fs.mkdirSync(at('dir'));
@@ -292,7 +291,8 @@ describe('git.init() and what comes after it', () => {
           fs.symlinkSync(target, at(name));
         }
       };
-      const targets = () => ['first', 'second'].map((name) => fs.readlinkSync(at(name)));
+      const targets = () =>
+        ['first', 'second'].map((name) => fs.readlinkSync(at(name)).replaceAll(path.sep, '/'));
       link('dir', 'nowhere');
       run('add', '-A');
       commit('links', { 'dir/c.txt': 'c', 'dir2/c.txt': 'c' });

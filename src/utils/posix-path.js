@@ -11,8 +11,34 @@
  * not what git/jj object storage or working-copy paths want.
  *
  * These implement the same normalization rules as Node's `path.posix` for
- * the operations this codebase actually uses.
+ * the operations this codebase actually uses. On Windows, a drive (`C:/`) and a
+ * share (`//server/share/`) are roots as `/` is: nothing goes above one, and `C:`
+ * without the slash would be the current directory of that drive.
  */
+
+import { isWindows } from './validation.js';
+
+/**
+ * @param {string} path
+ * @returns {string} `C:` or `//server/share` on Windows, when an absolute path begins
+ *   with it. Empty for all others
+ */
+export function volumeOf(path) {
+  if (!isWindows()) return '';
+  return /^(?:[a-z]:|\/\/[^/]+\/[^/]+)(?=\/|$)/i.exec(path)?.[0] ?? '';
+}
+
+/**
+ * @param {string} path
+ * @returns {string} On Windows without the `\\?\` that can be before a drive or a share.
+ *   It stays before anything else: `\\?\Volume{...}\x` has no shorter name
+ */
+export function withoutPrefix(path) {
+  if (!isWindows() || typeof path !== 'string') return path;
+  return path
+    .replace(/^[\\/](?:\?\?|[\\/][?.])[\\/]UNC[\\/]/i, '//')
+    .replace(/^[\\/](?:\?\?|[\\/][?.])[\\/](?=[a-z]:(?:[\\/]|$))/i, '');
+}
 
 /**
  * @param {string} path
@@ -22,6 +48,8 @@
  */
 function normalize(path) {
   if (path === '') return '.';
+  const volume = volumeOf(path);
+  if (volume) return volume + normalize(path.slice(volume.length) || '/');
 
   const isAbsolute = path.charCodeAt(0) === 47; // '/'
   const trailingSlash = path.charCodeAt(path.length - 1) === 47;
@@ -55,7 +83,10 @@ function normalize(path) {
  */
 export function join(...parts) {
   if (parts.length === 0) return '.';
-  const joined = parts.filter((p) => p !== '').join('/');
+  const given = parts.filter((p) => p !== '');
+  let joined = given.join('/');
+  // `/` and `/a/b` are not the share `//a/b`.
+  if (!given[0]?.startsWith('//')) joined = joined.replace(/^\/+/, '/');
   return joined === '' ? '.' : normalize(joined);
 }
 
@@ -65,6 +96,8 @@ export function join(...parts) {
  */
 export function dirname(path) {
   if (path.length === 0) return '.';
+  const volume = volumeOf(path);
+  if (volume) return volume + dirname(path.slice(volume.length) || '/');
   const isAbsolute = path.charCodeAt(0) === 47;
   let end = -1;
   let matchedSlash = true;
@@ -103,8 +136,8 @@ export function resolve(...parts) {
   for (let i = parts.length - 1; i >= -1 && !isAbsolute; i--) {
     const path = i >= 0 ? parts[i] : '/';
     if (path.length === 0) continue;
-    resolved = path + '/' + resolved;
-    isAbsolute = path.charCodeAt(0) === 47;
+    resolved = (path.endsWith('/') ? path : `${path}/`) + resolved;
+    isAbsolute = path.charCodeAt(0) === 47 || volumeOf(path) !== '';
   }
 
   resolved = normalize(resolved);

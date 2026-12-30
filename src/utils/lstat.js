@@ -1,3 +1,6 @@
+import { withoutPrefix } from './posix-path.js';
+import { isWindows, withSlashes } from './validation.js';
+
 /**
  * stat() of a path itself, also when it is a symbolic link. Windows reports a
  * junction as one.
@@ -22,4 +25,18 @@ export async function lstat({ promises }, fullPath) {
     isDirectory: () => false,
     isSymbolicLink: () => true,
   };
+}
+
+/**
+ * What a symbolic link says, as Git records it. On Windows that is with `/`, without the
+ * `\\?\` that can be before a drive or a share, and without the slash that ends a junction.
+ *
+ * @param {any} fs - Filesystem implementation
+ * @param {string} fullPath
+ * @returns {Promise<string>} Throws what the filesystem throws when it is not a link
+ */
+export async function readLink({ promises }, fullPath) {
+  const target = await promises.readlink(fullPath);
+  if (!isWindows()) return target;
+  return withSlashes(withoutPrefix(target)).replace(/^([a-z]:\/.*[^/])\/+$/i, '$1');
 }

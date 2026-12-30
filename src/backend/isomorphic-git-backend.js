@@ -589,8 +589,16 @@ export class IsomorphicGitBackend {
    */
   async globalExcludes() {
     const env = typeof process === 'undefined' ? undefined : process.env;
-    const home = env?.HOME || env?.USERPROFILE;
     if (!env) return '';
+    // As Git for Windows: without HOME, a home directory on another drive goes first.
+    const onDrive = env.HOMEDRIVE && env.HOMEPATH && `${env.HOMEDRIVE}${env.HOMEPATH}`;
+    const isThere = async (/** @type {string} */ directory) =>
+      this.fs.promises.stat(directory).then(
+        (/** @type {any} */ stats) => stats.isDirectory(),
+        () => false
+      );
+    const home =
+      env.HOME || (onDrive && (await isThere(onDrive)) ? onDrive : undefined) || env.USERPROFILE;
     const configHome = env.XDG_CONFIG_HOME || (home && `${home}/.config`);
     /** @param {string} file @returns {Promise<string|null>} */
     const read = async (file) => {
@@ -641,6 +649,8 @@ export class IsomorphicGitBackend {
             '/usr/local/etc/gitconfig',
             '/opt/homebrew/etc/gitconfig',
             programs && `${programs}/Git/etc/gitconfig`,
+            // Git for Windows that is installed for one user.
+            env.LOCALAPPDATA && `${env.LOCALAPPDATA}/Programs/Git/etc/gitconfig`,
           ];
     const user =
       env.GIT_CONFIG_GLOBAL !== undefined
@@ -656,6 +666,17 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * @returns {Promise<string>} The `.git` directory, also when `.git` is a file that names it
+   */
+  async gitDirectory() {
+    const own = `${this.dir}/.git`;
+    const text = await this.fs.promises.readFile(own, 'utf8').catch(() => '');
+    const target = /^gitdir: (.*)/.exec(String(text))?.[1].trim();
+    if (!target) return own;
+    return /^([\\/]|[A-Za-z]:)/.test(target) ? target : `${this.dir}/${target}`;
+  }
+
+  /**
    * Which of these files Git ignores, by the `.gitignore` files given, `.git/info/exclude`
    * and the rules for all repositories of the user.
    *
@@ -668,12 +689,16 @@ export class IsomorphicGitBackend {
     const missing = async () => {
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     };
-    const gitdir = `${this.dir}/.git`;
+    // A name of the view below. isomorphic-git writes the real one in another way on Windows,
+    // with other slashes, so what is read there would not be found.
+    const gitdir = '/.git';
     /** @type {Map<string, Promise<string|null>>} */
-    const texts = new Map();
+    const texts = new Map([[gitdir, Promise.resolve(null)]]);
     // Before those of the repository, as a later rule wins.
     const excludes = (async () => {
-      const own = await this.fs.promises.readFile(`${gitdir}/info/exclude`, 'utf8').catch(() => '');
+      const own = await this.fs.promises
+        .readFile(`${await this.gitDirectory()}/info/exclude`, 'utf8')
+        .catch(() => '');
       return markDots(`${await this.globalExcludes()}\n${own}`);
     })();
     texts.set(`${gitdir}/info/exclude`, excludes);

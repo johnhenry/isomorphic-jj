@@ -99,7 +99,7 @@ export class WorkspaceManager {
 
     // `..` in it, or a start in the current directory of the process, would mean
     // another place later.
-    let place = args.path;
+    let place = path.withoutPrefix(args.path);
     if (goesUp(place) || !isAbsolute(place)) {
       await mkdirp(this.fs, place);
       place = (await this._realPath(place)) ?? place;
@@ -265,7 +265,8 @@ export class WorkspaceManager {
     if (typeof workspace.path !== 'string' || goesUp(workspace.path)) {
       throw refused('its path goes up with ".."');
     }
-    const given = withoutTrailingSlash(withSlashes(workspace.path)) || '/';
+    // Not `C:` for `C:/`: that is the current directory of the drive.
+    const given = withoutTrailingSlash(withSlashes(workspace.path)).replace(/^$|^[a-z]:$/i, '$&/');
     try {
       await lstat(this.fs, given);
     } catch (error) {

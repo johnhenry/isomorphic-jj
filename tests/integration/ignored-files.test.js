@@ -16,6 +16,8 @@ const variables = [
   'XDG_CONFIG_HOME',
   'HOME',
   'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
 ];
 const saved = Object.fromEntries(variables.map((name) => [name, process.env[name]]));
 const setEnv = (values) => {
@@ -82,6 +84,8 @@ beforeEach(() => {
     XDG_CONFIG_HOME: undefined,
     HOME: home,
     USERPROFILE: home,
+    HOMEDRIVE: undefined,
+    HOMEPATH: undefined,
   });
 });
 
@@ -115,6 +119,33 @@ describe('what ignores a file', () => {
       () => {
         home('xdg/git/ignore', 'cfg\n');
         setEnv({ XDG_CONFIG_HOME: path.join(base, 'home/xdg') });
+      },
+    ],
+    [
+      '~/.config/git/ignore, with USERPROFILE only',
+      () => {
+        home('.config/git/ignore', 'cfg\n');
+        // Git looks at it only on Windows.
+        if (process.platform !== 'win32') return;
+        setEnv({ HOME: undefined, HOMEDRIVE: base.slice(0, 2), HOMEPATH: '\\not-there' });
+      },
+    ],
+    [
+      '~/.config/git/ignore, with HOMEDRIVE and HOMEPATH',
+      () => {
+        home('.config/git/ignore', 'cfg\n');
+        if (process.platform !== 'win32') return;
+        const place = path.join(base, 'home');
+        setEnv({ HOME: undefined, USERPROFILE: base });
+        setEnv({ HOMEDRIVE: place.slice(0, 2), HOMEPATH: place.slice(2) });
+      },
+    ],
+    [
+      'core.excludesFile of the user, with \\ on Windows',
+      () => {
+        const file = path.join(base, 'home', 'excludes');
+        home('excludes', 'cfg\n');
+        home('.gitconfig', `[core]\n\texcludesFile = ${file.replaceAll('\\', '\\\\')}\n`);
       },
     ],
     [
@@ -164,6 +195,19 @@ describe('what ignores a file', () => {
         .toString()
         .trim()
     ).toBe(name);
+  });
+
+  test('also when .git is a file that names the directory', async () => {
+    home('.config/git/ignore', 'cfg\n');
+    execFileSync('git', ['init', '-q', '--separate-git-dir', path.join(base, 'git')], { cwd: dir });
+    fs.mkdirSync(path.join(base, 'git/info'), { recursive: true });
+    fs.writeFileSync(path.join(base, 'git/info/exclude'), 'own\n');
+    jj = await open();
+    await jj.init();
+    await change('one', { cfg: PRIVATE, own: PRIVATE, other: 'other\n' });
+    expect(await recorded('other')).toBe('other\n');
+    expect(await recorded('cfg')).toBeUndefined();
+    expect(await recorded('own')).toBeUndefined();
   });
 
   test('core.excludesFile replaces the default file', async () => {

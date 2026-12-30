@@ -9,7 +9,7 @@ import { JJError } from './errors.js';
 import { utf8Encode } from './bytes.js';
 import { findMetadata } from './git-index.js';
 import { lstat } from './lstat.js';
-import { dirname, join } from './posix-path.js';
+import { dirname, join, volumeOf } from './posix-path.js';
 import { withSlashes } from './validation.js';
 
 /** Work on a link itself: only the directories above it have to be real. */
@@ -224,6 +224,14 @@ export function guardMetadata(fs, dir) {
   const root = join(withSlashes(dir), '.jj');
   const checkTracked = trackedCheck(fs, dir);
 
+  // isomorphic-git makes one slash of the two before a share. That would be a directory at
+  // the top of the current drive.
+  const share = volumeOf(root).startsWith('//') ? volumeOf(root) : null;
+  const onShare = (/** @type {any} */ given) =>
+    share && typeof given === 'string' && `${withSlashes(given)}/`.startsWith(`${share.slice(1)}/`)
+      ? `/${given}`
+      : given;
+
   const check = async (/** @type {any} */ given, /** @type {boolean} */ onTheLink) => {
     if (typeof given !== 'string' || !given.includes('.jj')) return;
     const fullPath = join(withSlashes(given)).replace(/\/$/, '');
@@ -249,8 +257,11 @@ export function guardMetadata(fs, dir) {
       if (typeof method !== 'function') return method;
       return async (/** @type {any[]} */ ...args) => {
         const onTheLink = ON_THE_LINK.has(String(name));
-        await check(args[name === 'symlink' ? 1 : 0], onTheLink);
-        if (TWO_PATHS.has(String(name))) await check(args[1], onTheLink);
+        const paths = name === 'symlink' ? [1] : TWO_PATHS.has(String(name)) ? [0, 1] : [0];
+        for (const i of paths) {
+          args[i] = onShare(args[i]);
+          await check(args[i], onTheLink);
+        }
         return method.apply(fs.promises, args);
       };
     },

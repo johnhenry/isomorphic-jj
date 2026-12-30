@@ -32,7 +32,8 @@ export function validateChangeId(changeId) {
   }
 }
 
-const isWindows = () => globalThis.process?.platform === 'win32';
+/** @returns {boolean} */
+export const isWindows = () => globalThis.process?.platform === 'win32';
 
 /**
  * @param {string} filePath

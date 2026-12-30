@@ -33,7 +33,7 @@ import { JJError } from '../utils/errors.js';
 import { isWorkingCopyPath, validatePath, withoutTrailingSlash } from '../utils/validation.js';
 import { generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
-import { lstat } from '../utils/lstat.js';
+import { lstat, readLink } from '../utils/lstat.js';
 import { assertOwnMetadata, guardMetadata } from '../utils/metadata-fs.js';
 import { diffLines, keepSharedLines, mergeLines, unchangedLines } from '../utils/line-diff.js';
 import { mkdirp } from '../utils/mkdirp.js';
@@ -81,7 +81,7 @@ export async function createJJ(options) {
     });
   }
 
-  const dir = options.dir;
+  const dir = path.withoutPrefix(options.dir);
   const fs = options.fs && guardMetadata(options.fs, dir);
   const git = options.git;
   const http = options.http;
@@ -3897,8 +3897,7 @@ export async function createJJ(options) {
         if (want === undefined || isUnreadable(want)) return false;
         const target = linkTarget(want);
         if (target !== null) {
-          if (!stats.isSymbolicLink() || (await fs.promises.readlink(full)) !== target)
-            return false;
+          if (!stats.isSymbolicLink() || (await readLink(fs, full)) !== target) return false;
           continue;
         }
         if (!stats.isFile() || !(await contents.isHeld(want))) return false;

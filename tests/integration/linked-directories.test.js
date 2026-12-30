@@ -23,9 +23,11 @@ describe('symbolic links to directories', () => {
     await fs.promises.mkdir(path.dirname(at(name)), { recursive: true });
     await fs.promises.writeFile(at(name), data);
   };
-  const link = (target, name) => fs.promises.symlink(target, at(name), 'dir');
+  const link = (target, name, type = 'dir') => fs.promises.symlink(target, at(name), type);
+  // Windows has `\\` in it on disk. What is recorded has `/`, as in Git.
+  const slashed = (target) => (path.sep === '/' ? target : target.replaceAll('\\', '/'));
   const read = (name) => fs.promises.readFile(at(name), 'utf8');
-  const targetOf = (name) => fs.promises.readlink(at(name)).catch(() => null);
+  const targetOf = (name) => fs.promises.readlink(at(name)).then(slashed, () => null);
   const current = () => jj.workingCopy.getCurrentChangeId();
   /** The files of the working-copy change, links as { link: target }. */
   const recorded = async (id = current()) => {
@@ -77,7 +79,7 @@ describe('symbolic links to directories', () => {
       await put('real/r.txt', 'r');
       await link(target(), 'linked');
       await jj.snapshot();
-      expect(await recorded()).toEqual({ 'real/r.txt': 'r', linked: { link: target() } });
+      expect(await recorded()).toEqual({ 'real/r.txt': 'r', linked: { link: slashed(target()) } });
       const { files } = await jj.status().then((s) => ({ files: JSON.stringify(s) }));
       expect(files).not.toContain('o.txt');
       expect(files).not.toContain('linked/');
@@ -177,7 +179,9 @@ describe('symbolic links to directories', () => {
       await fs.promises.symlink('../outside/o.txt', path.join(other, '.gitignore'));
       const second = await createJJ({ fs, dir: other, git, http });
       await second.git.init({ userName: 'T', userEmail: 't@example.com' });
-      expect(await fs.promises.readlink(path.join(other, '.gitignore'))).toBe('../outside/o.txt');
+      expect(slashed(await fs.promises.readlink(path.join(other, '.gitignore')))).toBe(
+        '../outside/o.txt'
+      );
     });
 
     it('commits a link that replaces a directory, and the directory again', async () => {
@@ -272,8 +276,8 @@ describe('symbolic links to directories', () => {
 
     beforeEach(async () => {
       await link('../outside', 'linked');
-      await link(path.join(outside, 'o.txt'), 'file-link');
-      await link('../outside/new.txt', 'dangling');
+      await link(path.join(outside, 'o.txt'), 'file-link', 'file');
+      await link('../outside/new.txt', 'dangling', 'file');
       await put('f.txt', 'f');
       await jj.snapshot();
     });
@@ -312,7 +316,7 @@ describe('symbolic links to directories', () => {
     });
 
     it('write() still follows a link to a file inside', async () => {
-      await link('f.txt', 'inside');
+      await link('f.txt', 'inside', 'file');
       await jj.write({ path: 'inside', data: 'new' });
       expect(await read('f.txt')).toBe('new');
       expect(await targetOf('inside')).toBe('f.txt');
@@ -324,7 +328,7 @@ describe('symbolic links to directories', () => {
       const from = current();
       await jj.new({ message: 'next' });
       await fs.promises.unlink(at('f.txt'));
-      await link('../outside/o.txt', 'f.txt');
+      await link('../outside/o.txt', 'f.txt', 'file');
       await jj.restore({ from, paths: ['f.txt'] });
       expect(await targetOf('f.txt')).toBe(null);
       expect(await read('f.txt')).toBe('f');

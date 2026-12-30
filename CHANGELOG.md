@@ -287,7 +287,11 @@ Before you upgrade:
 - A file that only Git's global exclude file names (`core.excludesFile`, or
   `~/.config/git/ignore`) was committed. It stays out now, as for Git. An exclude file that
   cannot be read gives a warning. All these rules also hold when `createJJ()` is called
-  without `git`.
+  without `git`. On Windows the home directory is found as Git for Windows finds it.
+- On Windows, the target of a symbolic link or a junction is recorded with `/`, and without the
+  `\\?\` that can be before it, as Git for Windows does. `workspace.remove()` works for a
+  workspace on any drive, and a repository can be opened as `\\server\share\...` or
+  `\\?\C:\...`.
 - An instance that stays open reads the changes and the working-copy state again when another
   instance or process wrote them. It went on with what it had read first, and wrote that back.
   Two processes that write at the same moment are still not kept apart, as there is no lock
