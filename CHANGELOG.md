@@ -12,6 +12,11 @@
 - `git.clone()` works from a directory that is not a repository itself. It made the clone, and then
   threw `WORKING_COPY_NOT_LOADED`
   ([#110](https://github.com/johnhenry/isomorphic-jj/issues/110)).
+- `init()` without `git` keeps `.jj` out of Git too, with a `.gitignore` in it, and a `.jj` that
+  has none gets it with the next change. `git add .` tracked the whole `.jj`, and 2.0.0 then
+  refused the repository with `TRACKED_METADATA`. `git rm -r --cached .jj` makes it open again,
+  and leaves the files on disk
+  ([#145](https://github.com/johnhenry/isomorphic-jj/issues/145)).
 
 ## 2.0.0 — 2026-12-30 — Undo keeps every file, Git commits match their changes, and links stay links
 
