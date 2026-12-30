@@ -302,3 +302,163 @@ describe('commands that would change a file outside', () => {
     expect(await recorded()).toEqual({ README: 'r2', 'src/a': 'a1', 'src/b': 'b' });
   });
 });
+
+it.each([undefined, ['README']])(
+  'restore({ to }) also changes files outside, paths %j',
+  async (paths) => {
+    await jj.new();
+    await jj.sparse.set(SRC);
+    const before = onDisk();
+    await jj.restore({ from: one, to: two, paths });
+    expect((await recorded(two)).README).toBe('r1');
+    expect(onDisk().README).toBe(before.README);
+  }
+);
+
+describe('files outside stay on disk as they are', () => {
+  const PATTERNS = { patterns: ['d/**'] };
+  const HAND = {
+    'a.txt': 'edited by hand',
+    '.gitignore': 'own/',
+    NEW: 'nothing has it',
+    'e/f': 'e',
+  };
+  const others = () =>
+    Object.fromEntries(
+      Object.keys(HAND).map((name) => [
+        name,
+        fs.existsSync(at(name)) ? fs.readFileSync(at(name), 'utf8') : null,
+      ])
+    );
+  let base;
+  let side;
+  let top;
+
+  /** A base, a side change on it that adds d/y and e/g, and the working copy next to it. */
+  const setUp = async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await jj.new({ parents: [one] });
+    base = await describeAs('base', { 'a.txt': 'a', '.gitignore': '', 'd/x': 'x', 'e/f': 'e' });
+    await jj.new();
+    side = await describeAs('side', { 'd/y': 'y' });
+    await jj.new({ parents: [base] });
+    top = await describeAs('top', { 'd/z': 'z', 'd/x': 'x2' });
+    await jj.sparse.set(PATTERNS);
+    for (const [name, data] of Object.entries(HAND)) fs.writeFileSync(at(name), data);
+  };
+
+  const commands = {
+    'merge()': () => jj.merge({ source: side }),
+    'rebase()': () => jj.rebase({ changeId: top, newParent: side }),
+    'squash()': () => jj.squash(),
+    'squash() of another one': () => jj.squash({ source: side, dest: base }),
+    'split()': () =>
+      jj.split({ changeId: top, description1: '1', description2: '2', paths: ['d/z'] }),
+    'restore()': () => jj.restore({ from: side }),
+    'operations.restore()': async () => {
+      const operations = await jj.operations.list();
+      await jj.new({ parents: [side] });
+      await jj.operations.restore({ operation: operations[0].id });
+    },
+    'undo() and redo()': async () => {
+      await jj.new({ parents: [side] });
+      await jj.undo();
+      expect(others()).toEqual(HAND);
+      await jj.redo();
+    },
+  };
+  const next = {
+    'new()': () => jj.new(),
+    'new() somewhere else': () => jj.new({ parents: [one] }),
+    'edit()': () => jj.edit({ changeId: base }),
+    'undo()': () => jj.undo(),
+    'undo() and redo()': async () => {
+      await jj.undo();
+      expect(others()).toEqual(HAND);
+      await jj.redo();
+    },
+  };
+
+  describe.each(Object.keys(commands))('after %s', (command) => {
+    it.each(Object.keys(next))('and %s', async (then) => {
+      await setUp();
+      const files = await recorded(top);
+      await commands[command]();
+      expect(others()).toEqual(HAND);
+      expect((await jj.workingCopy.listFiles()).filter((name) => !name.startsWith('d/'))).toEqual(
+        []
+      );
+      await next[then]();
+      expect(others()).toEqual(HAND);
+      await jj.status();
+      // Nor does the content on disk get into a change.
+      expect((await recorded())['a.txt']).not.toBe(HAND['a.txt']);
+      expect((await recorded(base))['a.txt']).toBe('a');
+      if (command === 'merge()') expect((await recorded(top))['a.txt']).toBe(files['a.txt']);
+    });
+  });
+
+  const isSet = ({ description }) => description.startsWith('sparse set');
+  const back = {
+    'undo()': () => jj.undo(),
+    'new(), undo() and undo()': async () => {
+      await jj.new();
+      await jj.undo();
+      await jj.undo();
+    },
+    'merge(), undo() and undo()': async () => {
+      await jj.merge({ source: side });
+      await jj.undo();
+      await jj.undo();
+    },
+    'operations.restore()': async () => {
+      const operations = await jj.operations.list();
+      await jj.operations.restore({ operation: operations[operations.findIndex(isSet) + 1].id });
+    },
+    'new() and operations.restore()': async () => {
+      await jj.new({ parents: [side] });
+      const operations = await jj.operations.list();
+      await jj.operations.restore({ operation: operations[operations.findIndex(isSet) + 1].id });
+    },
+    'reset()': () => jj.sparse.reset(),
+  };
+
+  it.each(Object.keys(back))('also when the patterns are gone after %s', async (name) => {
+    await setUp();
+    await back[name]();
+    expect(await jj.sparse.list()).toEqual([]);
+    expect(others()).toEqual(HAND);
+    if (name === 'undo()') {
+      await jj.redo();
+      expect(await jj.sparse.list()).toEqual(PATTERNS.patterns);
+      expect(others()).toEqual(HAND);
+      await jj.undo();
+      expect(others()).toEqual(HAND);
+    } else if (name.endsWith('operations.restore()')) {
+      await jj.undo();
+      expect(others()).toEqual(HAND);
+      await jj.redo();
+      expect(others()).toEqual(HAND);
+    }
+    // The edits stay the user's own, and the change keeps its version.
+    expect((await jj.status()).notRecorded).toEqual(expect.arrayContaining(['a.txt']));
+    expect((await recorded(top))['a.txt']).toBe('a');
+    await jj.new({ parents: [one] });
+    expect(others()['a.txt']).toBe(HAND['a.txt']);
+    await jj.edit({ changeId: top });
+    expect(others()).toEqual(HAND);
+  });
+
+  it('also when a file has to take the place of their directory', async () => {
+    await setUp();
+    await jj.sparse.reset();
+    await jj.new({ parents: [one] });
+    const file = await describeAs('file', { x: 'file' });
+    await jj.new({ parents: [one] });
+    await describeAs('directory', { 'x/y': 'y' });
+    await jj.sparse.set({ patterns: ['x', 'd/**'] });
+    fs.writeFileSync(at('x/y'), 'only here');
+    await expect(jj.merge({ source: file })).rejects.toBeDefined();
+    expect(fs.readFileSync(at('x/y'), 'utf8')).toBe('only here');
+  });
+});

@@ -231,6 +231,22 @@ export async function createJJ(options) {
    */
   const untrackedIn = new WeakMap();
 
+  /**
+   * The files outside the sparse patterns in a snapshot of the disk. It has the entry of
+   * the change for them, and says nothing about what is on disk.
+   *
+   * @type {WeakMap<object, Set<string>>}
+   */
+  const outsideIn = new WeakMap();
+
+  /**
+   * @param {Record<string, string>} snapshot - From snapshotFilesystem(), or {}
+   * @param {string} name
+   * @returns {boolean} Whether it has what was on disk there
+   */
+  const hasFromDisk = (snapshot, name) =>
+    entryOf(snapshot, name) !== undefined && !outsideIn.get(snapshot)?.has(name);
+
   /** WorkingCopy.own at a snapshot from disk. @type {WeakMap<object, Record<string, any>>} */
   const ownAt = new WeakMap();
   /** Which of its files were executable. @type {WeakMap<Record<string, string>, string[]>} */
@@ -847,9 +863,12 @@ export async function createJJ(options) {
     // the disk, one that is not ignored would not be found again.
     await workingCopy.untrackFiles([...(await ignoredOnDisk(gone)), ...taken]);
     await workingCopy.expectFiles(links);
+    const outside = new Set();
+    outsideIn.set(fileSnapshot, outside);
     for (const [filePath, entry] of Object.entries(change?.fileSnapshot || {})) {
       if (isInSparse(filePath)) continue;
       fileSnapshot[filePath] = entry;
+      outside.add(filePath);
       if (change.executables) executables.set(filePath, change.executables.includes(filePath));
     }
     await workingCopy.rememberExecutables(executables);
@@ -1292,7 +1311,7 @@ export async function createJJ(options) {
     const mayGo = wayFinders.get(recorded) || wayFinder();
     for (const filePath of filePaths) {
       const { names, canGo, because } = await mayGo(filePath);
-      const missing = names.find((name) => entryOf(recorded, name) === undefined);
+      const missing = names.find((name) => !hasFromDisk(recorded, name));
       if (canGo && missing === undefined) names.forEach((name) => found.add(name));
       else {
         const name = because || missing;
@@ -1358,13 +1377,12 @@ export async function createJJ(options) {
 
     const linkAbove = contents.linkFinder();
 
+    // Nothing outside the sparse patterns is deleted, whatever the state file says.
     const tracked = new Set(
-      (await workingCopy.listFiles()).filter((name) => isWorkingCopyPath(name))
+      (await workingCopy.listFiles()).filter((name) => isWorkingCopyPath(name) && isInSparse(name))
     );
     const trackedNames = new Set([...tracked].map(fold));
-    const toRemove = remove.filter(
-      (name) => entryOf(recorded, name) !== undefined && isInSparse(name)
-    );
+    const toRemove = remove.filter((name) => hasFromDisk(recorded, name) && isInSparse(name));
     for (const filePath of new Set([...tracked, ...toRemove])) {
       if (entryOf(snapshot, filePath) !== undefined) continue;
       const captured = (await linkAbove(filePath)) ? null : await contents.capture(filePath);
@@ -1390,7 +1408,7 @@ export async function createJJ(options) {
       const { names, canGo } = await mayGo(filePath);
       if (names.length > 0) {
         const isRecorded = (/** @type {string} */ name) =>
-          entryOf(recorded, name) !== undefined && !tracked.has(name) && isInSparse(name);
+          hasFromDisk(recorded, name) && !tracked.has(name) && isInSparse(name);
         const mayAll = canGo || names.every((name) => remove.includes(name) || tracked.has(name));
         const all = mayAll && names.every((name) => toDelete.has(name) || isRecorded(name));
         if (all && !isUnreadable(entry) && (await contents.isHeld(entry))) {
@@ -1419,7 +1437,7 @@ export async function createJJ(options) {
         if (!captured?.error) kept.push({ path: filePath, reason: 'unknown' });
       } else if (legacy && captured && linkTarget(captured.entry) !== null) {
         kept.push({ path: filePath, reason: 'link' });
-      } else if (captured && !canGo && entryOf(recorded, filePath) === undefined)
+      } else if (captured && !canGo && !hasFromDisk(recorded, filePath))
         kept.push({ path: filePath, reason: 'untracked' });
       else if (captured?.error) kept.push({ path: filePath, reason: 'unreadable' });
       else if (legacy && entry.includes('\ufffd')) {
@@ -1428,11 +1446,7 @@ export async function createJJ(options) {
         const same = captured && (await fs.promises.readFile(fullPath, 'utf8')) === entry;
         if (!same) kept.push({ path: filePath, reason: 'legacy' });
       } else if (!(await contents.isHeld(entry))) kept.push({ path: filePath, reason: 'missing' });
-      else if (
-        captured &&
-        !trackedNames.has(fold(filePath)) &&
-        entryOf(recorded, filePath) === undefined
-      ) {
+      else if (captured && !trackedNames.has(fold(filePath)) && !hasFromDisk(recorded, filePath)) {
         kept.push({ path: filePath, reason: 'untracked' });
       } else {
         writes.push(filePath);
@@ -10354,7 +10368,7 @@ export async function createJJ(options) {
       // next snapshot of the working copy still has to find them new.
       const trackedFiles = new Set(await workingCopy.listFiles());
       const untrackedFiles = [...rightFiles.keys()].filter(
-        (name) => !trackedFiles.has(name) && isWorkingCopyPath(name)
+        (name) => !trackedFiles.has(name) && isWorkingCopyPath(name) && isInSparse(name)
       );
       await workingCopy.expectFiles(untrackedFiles);
       for (const write of writes) await write();
@@ -12930,8 +12944,10 @@ export async function createJJ(options) {
       const merged = args.from ? null : await mergeParents(madeFrom(toChange), { id: toChangeId });
       const fromFiles = (merged || (await contentOf(fromChange))).fileSnapshot;
 
-      if (args.paths) assertInSparse(args.paths);
-      const asked = args.paths || Object.keys(fromFiles).filter(isInSparse);
+      // Another change gets all of them, as nothing is written to disk then.
+      if (args.paths && isOnDisk) assertInSparse(args.paths);
+      const asked =
+        args.paths || Object.keys(fromFiles).filter((name) => !isOnDisk || isInSparse(name));
       const restoredPaths = asked.filter(
         (/** @type {string} */ name) => entryOf(fromFiles, name) !== undefined
       );
