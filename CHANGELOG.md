@@ -148,6 +148,8 @@
 
 - `git.clone()` that fails no longer deletes a `.git` that another program made in the same directory
   while it ran, and leaves no empty directory behind ([#110](https://github.com/johnhenry/isomorphic-jj/issues/110)).
+- The `message` of a conflict says so when a shallow clone does not have the common commit of the
+  branches, and names `git fetch --unshallow` ([#157](https://github.com/johnhenry/isomorphic-jj/issues/157)).
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
