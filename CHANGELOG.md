@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `new()`, `edit()`, `undo()`, `redo()`, `restore()` and `merge()` save the state of the working copy a
+  fixed number of times, and no longer once per file, which took minutes with thousands of files
+  ([#87](https://github.com/johnhenry/isomorphic-jj/issues/87), [#138](https://github.com/johnhenry/isomorphic-jj/issues/138)).
+- `merge()` that is stopped halfway knows the files it wrote, so `undo()` takes them away
+  ([#138](https://github.com/johnhenry/isomorphic-jj/issues/138)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed
