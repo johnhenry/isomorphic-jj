@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `write()`, `writeStream()`, `moveFile()` and `remove()` throw `INVALID_PATH` and name what is in the
+  way, when a file is in the place of a directory or the other way round. They passed on `ENOTDIR`,
+  `EISDIR` or `EPERM`, or threw `FILE_SYSTEM_ERROR`. And they left an operation in the log that had
+  done nothing, so the next `undo()` did nothing either
+  ([#128](https://github.com/johnhenry/isomorphic-jj/issues/128)).
+
+### Fixed
+
+- `moveFile()` warns, with both names, when an ignored file gets a name that `.gitignore` does not
+  have: the next command puts it in the change. This is easy to miss in a moved directory
+  ([#149](https://github.com/johnhenry/isomorphic-jj/issues/149)).
+- `undo()` warns when it removes a file that nothing tracks, as after a `write()` to an ignored file
+  that was edited since then. `redo()` brings it back, as before
+  ([#150](https://github.com/johnhenry/isomorphic-jj/issues/150)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed
