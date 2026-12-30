@@ -15,6 +15,7 @@ import { JJViewStore } from '../core/jj-view-store.js';
 import { randomHex } from '../utils/id-generation.js';
 import { assertOwnMetadata } from '../utils/metadata-fs.js';
 import { mkdirp } from '../utils/mkdirp.js';
+import { utf8Decode } from '../utils/bytes.js';
 
 const DOTS_MARK = '\u0001';
 
@@ -1160,13 +1161,66 @@ export class IsomorphicGitBackend {
       const settings = String(text).matchAll(/^[ \t]*sparseCheckout\b[ \t]*(?:=[ \t]*"?(\w*))?/gim);
       for (const [, value = 'true'] of settings) isSparse = /^(true|yes|on|[1-9]\d*)$/i.test(value);
     }
-    if (!isSparse) return;
+    if (!isSparse) {
+      // Whatever the configuration says, this is what Git goes by.
+      const missing = [];
+      for (const name of await this._skippedFiles(`${gitDir}/index`)) {
+        const isMissing = await lstat(this.fs, `${this.dir}/${name}`).then(
+          () => false,
+          (error) => ['ENOENT', 'ENOTDIR'].includes(error.code)
+        );
+        if (isMissing) missing.push(name);
+      }
+      if (missing.length === 0) return;
+      const some = `${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ', ...' : ''}`;
+      throw new JJError(
+        'GIT_SPARSE_CHECKOUT',
+        `${missing.length} file(s) are not on disk, and Git was told not to look at them ` +
+          `(skip-worktree): ${some}. The next commit would delete them, so nothing was changed`,
+        {
+          dir: this.dir,
+          files: missing,
+          suggestion:
+            'Get them with "git sparse-checkout disable", or one of them with ' +
+            '"git update-index --no-skip-worktree <file>" and "git checkout -- <file>". ' +
+            'To delete it, run only the first of these two',
+        }
+      );
+    }
     throw new JJError(
       'GIT_SPARSE_CHECKOUT',
       `Git has only some of the files of ${this.dir} checked out (git sparse-checkout), and ` +
         'the next commit would delete the others, so nothing was changed',
       { dir: this.dir, suggestion: 'Get all files with "git sparse-checkout disable"' }
     );
+  }
+
+  /**
+   * isomorphic-git reads the flag and does not give it to anyone.
+   *
+   * @private
+   * @param {string} file - The Git index
+   * @returns {Promise<string[]>} The files in it with the flag skip-worktree
+   */
+  async _skippedFiles(file) {
+    const bytes = await this.fs.promises.readFile(file).catch(() => null);
+    // Only version 3 has such flags in a form that isomorphic-git reads. See checkIndex().
+    if (!bytes || bytes.length < 12 || utf8Decode(bytes.slice(0, 4)) !== 'DIRC') return [];
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (view.getUint32(4) !== 3) return [];
+    const names = [];
+    let at = 12;
+    for (let left = view.getUint32(8); left > 0 && at + 62 < bytes.length; left--) {
+      const isExtended = (view.getUint16(at + 60) & 0x4000) !== 0;
+      const start = at + (isExtended ? 64 : 62);
+      const end = bytes.indexOf(0, start);
+      if (end < 0) break;
+      if (isExtended && (view.getUint16(at + 62) & 0x4000) !== 0) {
+        names.push(utf8Decode(bytes.slice(start, end)));
+      }
+      at += (Math.floor((end - at) / 8) + 1) * 8; // 1 to 8 zeros
+    }
+    return names;
   }
 
   /**

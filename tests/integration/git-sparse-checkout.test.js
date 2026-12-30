@@ -97,3 +97,74 @@ it.each([
   expect(files()).toEqual(expect.arrayContaining(['a/f', 'b/f']));
   expect(run('show', 'HEAD:a/f')).toBe('edited');
 });
+
+describe('files that Git was told to skip, whatever the configuration says (issue #126)', () => {
+  const remove = (name) => fs.rmSync(at(name));
+
+  it.each([
+    [
+      'the setting on the line of its section',
+      () => {
+        run('sparse-checkout', 'set', 'a');
+        fs.rmSync(at('.git/config.worktree'), { force: true });
+        fs.appendFileSync(at('.git/config'), '[core] sparsecheckout = true\n');
+      },
+    ],
+    [
+      'the setting in another file',
+      () => {
+        run('sparse-checkout', 'set', 'a');
+        fs.rmSync(at('.git/config.worktree'), { force: true });
+        fs.writeFileSync(at('.git/more'), '[core]\n\tsparseCheckout = true\n');
+        fs.appendFileSync(at('.git/config'), '[include]\n\tpath = more\n');
+      },
+    ],
+    [
+      'the setting put to false without a checkout',
+      () => {
+        run('sparse-checkout', 'set', 'a');
+        run('config', '--worktree', 'core.sparseCheckout', 'false');
+        run('config', 'core.sparseCheckout', 'false');
+      },
+    ],
+    [
+      'git update-index --skip-worktree',
+      () => {
+        run('update-index', '--skip-worktree', 'b/f');
+        remove('b/f');
+      },
+    ],
+  ])('%s', async (_, skip) => {
+    await jj.git.init(user);
+    await jj.describe({ message: 'two' });
+    skip();
+    expect(fs.existsSync(at('b/f'))).toBe(false);
+    await open();
+    const before = [graph(), operations(), run('rev-parse', 'HEAD')];
+    for (const attempt of [() => jj.describe({ message: 'x' }), () => jj.new(), () => jj.undo()]) {
+      await expect(attempt()).rejects.toMatchObject({ ...refused, context: { files: ['b/f'] } });
+    }
+    expect([graph(), operations(), run('rev-parse', 'HEAD')]).toEqual(before);
+  });
+
+  it('a file that is there, and one that is to be deleted', async () => {
+    fs.writeFileSync(at('ü-with-a-longer-name.txt'), 'c');
+    run('add', '.');
+    run('commit', '-q', '-m', 'more');
+    await jj.git.init(user);
+    run('update-index', '--skip-worktree', 'b/f', 'ü-with-a-longer-name.txt');
+    fs.writeFileSync(at('b/f'), 'edited');
+    await jj.describe({ message: 'two' });
+    expect(run('show', 'HEAD:b/f')).toBe('edited');
+
+    run('update-index', '--skip-worktree', 'a/f', 'b/f', 'ü-with-a-longer-name.txt');
+    remove('ü-with-a-longer-name.txt');
+    await expect(jj.describe({ message: 'x' })).rejects.toMatchObject({
+      context: { files: ['ü-with-a-longer-name.txt'] },
+    });
+    run('update-index', '--no-skip-worktree', 'ü-with-a-longer-name.txt');
+    await jj.describe({ message: 'x' });
+    expect(files()).toEqual(expect.arrayContaining(['a/f', 'b/f']));
+    expect(files().join()).not.toContain('longer-name');
+  });
+});
