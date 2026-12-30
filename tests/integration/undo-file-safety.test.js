@@ -348,7 +348,9 @@ describe('issue #77 — files are safe when something goes wrong', () => {
         'operations.restore()',
         async () => {
           const operations = await jj.operations.list();
-          const target = operations.find(({ description }) => description.startsWith('new change'));
+          const target = operations.find(({ description }) =>
+            description.startsWith('commit change')
+          );
           return jj.operations.restore({ operation: target.id });
         },
       ],

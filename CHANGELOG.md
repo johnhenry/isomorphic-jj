@@ -49,6 +49,11 @@
   configuration does not say so in a usual way, for example after
   `git update-index --skip-worktree`. The methods that make commits throw `GIT_SPARSE_CHECKOUT` then,
   with the names in `context.files` ([#126](https://github.com/johnhenry/isomorphic-jj/issues/126)).
+### Fixed
+
+- `commit()` is one operation, so one `undo()` takes it back: the description, the new change and the
+  working copy. It took two, and after the first one the change still had the new description
+  ([#80](https://github.com/johnhenry/isomorphic-jj/issues/80)).
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
