@@ -254,8 +254,8 @@ export class IsomorphicGitBackend {
         }
 
         try {
-          const dirPath = `${this.dir}/.git/${refDir}`;
-          const entries = await this.fs.promises.readdir(dirPath, { recursive: true });
+          // Also those that `git gc` moved to .git/packed-refs.
+          const entries = await git.listRefs({ fs: this.fs, dir: this.dir, filepath: refDir });
 
           for (const entry of entries) {
             const refName = `${refDir}/${entry}`;
