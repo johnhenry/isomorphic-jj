@@ -148,6 +148,10 @@
 
 - Temporary files that a killed process left under `.jj` are deleted when the repository is opened, once
   they are older than a day ([#89](https://github.com/johnhenry/isomorphic-jj/issues/89)).
+### Fixed
+
+- `git.clone()` that fails no longer deletes a `.git` that another program made in the same directory
+  while it ran, and leaves no empty directory behind ([#110](https://github.com/johnhenry/isomorphic-jj/issues/110)).
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
