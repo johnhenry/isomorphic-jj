@@ -42,6 +42,8 @@ export class Storage {
      * @type {Map<string, any>}
      */
     this.beforeImages = new Map();
+    /** Whether .jj has its .gitignore. */
+    this.isHidden = false;
   }
 
   /**
@@ -191,6 +193,7 @@ export class Storage {
       // Ensure parent directory exists
       const dirPath = fullPath.substring(0, fullPath.lastIndexOf('/'));
       await mkdirp(this.fs, dirPath);
+      await this._hideFromGit();
 
       // Write to temp file
       await this.fs.promises.writeFile(tmpPath, jsonData, 'utf8');
@@ -217,6 +220,24 @@ export class Storage {
         originalError: error,
       });
     }
+  }
+
+  /**
+   * Keep .jj out of `git add .`, as jj does. Git may come later than init(), and a
+   * repository made by 2.0.0 or earlier without Git does not have the file.
+   *
+   * @returns {Promise<void>}
+   */
+  async _hideFromGit() {
+    if (this.isHidden) return;
+    const file = `${this.jjDir}/.gitignore`;
+    try {
+      await this.fs.promises.stat(file);
+    } catch (error) {
+      if (error.code !== 'ENOENT') return;
+      await this.fs.promises.writeFile(file, '/*\n');
+    }
+    this.isHidden = true;
   }
 
   /**

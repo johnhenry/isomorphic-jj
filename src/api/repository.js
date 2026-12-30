@@ -3275,7 +3275,14 @@ export async function createJJ(options) {
         // A git.init() that stopped halfway makes op_log before the other directories.
         const heads = path.join(dir, '.jj/repo/op_heads/heads');
         if (await has('repo/op_log')) return;
-        if ((await fs.promises.readdir(heads).catch(() => [])).length === 0) return;
+        const list = (/** @type {string} */ name) =>
+          fs.promises.readdir(name).catch(() => /** @type {string[]} */ ([]));
+        if ((await list(heads)).length === 0) return;
+        // git.clone() of 2.0.0 and earlier made this much and no more. jj always has more in
+        // `index`, and an operation of its own as soon as it does anything there.
+        const index = await list(path.join(dir, '.jj/repo/index'));
+        const operations = await list(path.join(dir, '.jj/repo/op_store/operations'));
+        if (index.join() === 'type' && operations.length === 1) return;
         throw new JJError('ALREADY_INITIALIZED', `There is a repository made by jj in ${dir}`, {
           dir,
           suggestion:
@@ -8601,26 +8608,41 @@ export async function createJJ(options) {
           });
         }
 
-        // Initialize JJ repository structure in cloned directory
-        const clonedBackend = /** @type {any} */ (
-          new IsomorphicGitBackend({ fs: guardMetadata(fs, fullCloneDir), http, dir: fullCloneDir })
-        );
-        await clonedBackend._createJJRepoStructure();
+        // The directory that it is called from need not be a repository.
+        const state = path.join(dir, `.jj/working_copy/${workingCopy.workspaceId}/state.json`);
+        const isRepository = Boolean(await contents.lstat(state));
+        const user = isRepository ? await getUserOplogInfo() : null;
+
+        // Make a repository of it, on top of the commit that is checked out
+        try {
+          // A backend that was passed in belongs to this directory.
+          const clone = await createJJ({ ...options, git, backend: 'git', dir: fullCloneDir });
+          await clone.git.init({ userName: user?.name, userEmail: user?.email });
+        } catch (error) {
+          throw new JJError(
+            error.code ?? 'INIT_FAILED',
+            `Cloned into ${fullCloneDir}, but git.init() failed there: ${error.message}`,
+            { left: fullCloneDir, originalError: error }
+          );
+        }
 
         // Record operation
-        await oplog.recordOperation({
-          timestamp: new Date().toISOString(),
-          user: await getUserOplogInfo(),
-          description: `git clone from ${args.url}`,
-          irreversible: 'the clone is a separate directory',
-          parents: [],
-          view: {
-            bookmarks: {},
-            remoteBookmarks: {},
-            heads: [],
-            workingCopy: workingCopy.getCurrentChangeId(),
-          },
-        });
+        if (user) {
+          await workingCopy.load();
+          await oplog.recordOperation({
+            timestamp: new Date().toISOString(),
+            user,
+            description: `git clone from ${args.url}`,
+            irreversible: 'the clone is a separate directory',
+            parents: [],
+            view: {
+              bookmarks: {},
+              remoteBookmarks: {},
+              heads: [],
+              workingCopy: workingCopy.getCurrentChangeId(),
+            },
+          });
+        }
 
         return {
           url: args.url,
