@@ -8648,12 +8648,20 @@ export async function createJJ(options) {
         const user = isRepository ? await getUserOplogInfo() : null;
         if (isRepository) await workingCopy.load();
 
-        // Clone using isomorphic-git
+        // isomorphic-git deletes the .git it clones into when that fails, also one that another
+        // program has made there meanwhile. So into a directory of its own first, in the target
+        // as that can be another file system. What a killed process leaves there is a Git
+        // repository, which snapshots skip.
+        const temporary = path.join(fullCloneDir, `.clone-${generateChangeId()}`);
+        const target = path.join(fullCloneDir, '.git');
+        const removeTemporary = async () => {
+          if (await contents.lstat(temporary)) await removeAll(temporary);
+        };
         try {
           await git.clone({
             fs,
             http,
-            dir: fullCloneDir,
+            dir: temporary,
             url: args.url,
             ref: args.ref,
             depth: args.depth,
@@ -8664,8 +8672,19 @@ export async function createJJ(options) {
             onProgress: args.onProgress || options.onProgress,
             onAuth: args.onAuth,
           });
+          if (await contents.lstat(target)) {
+            throw new Error(`another program made a Git repository in ${fullCloneDir} meanwhile`);
+          }
+          await fs.promises.rename(path.join(temporary, '.git'), target);
+          await removeTemporary();
           await checkOutClone(git, fullCloneDir, wasThere, args.onProgress || options.onProgress);
         } catch (error) {
+          await removeTemporary().catch((/** @type {any} */ failure) => {
+            error.message += `. ${temporary} could not be removed: ${failure.message}`;
+            error.left ??= temporary;
+          });
+          // Only when it is empty.
+          if (!wasThere) await fs.promises.rmdir?.(fullCloneDir).catch(() => {});
           const networkCodes = [
             'HttpError',
             'NetworkError',
