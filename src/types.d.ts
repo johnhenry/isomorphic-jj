@@ -484,6 +484,8 @@ export interface NewArgs {
   from?: Revset;
   insertAfter?: ChangeID;
   insertBefore?: ChangeID;
+  /** Do not record the edits on disk in the current change. */
+  preserveSnapshot?: boolean;
 }
 
 /**

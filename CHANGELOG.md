@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `new()` throws `INVALID_ARGUMENT` for an option that it does not know, and changes nothing, unless
+  the place of the new change is named. `new({ id })` made a change on top of the working copy
+  ([#169](https://github.com/johnhenry/isomorphic-jj/issues/169)).
+
+### Fixed
+
+- `new({ insertAfter, insertBefore })` refuses a loop with `INVALID_OPERATION`: it wrote two changes
+  that were each other's ancestor. A parent of the `insertBefore` change that the new one does not
+  replace stays a parent, as in `jj`. It was dropped, and the files of the changes above did not
+  follow ([#109](https://github.com/johnhenry/isomorphic-jj/issues/109)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed
