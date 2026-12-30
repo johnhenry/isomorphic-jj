@@ -189,6 +189,12 @@
 - `undo()` of `operations.restore()` takes away the ignored files that this wrote. They stayed, and a
   file that was in the place of their directory did not come back
   ([#133](https://github.com/johnhenry/isomorphic-jj/issues/133)).
+### Added
+
+- A lock for the repository. When two processes, or two instances in one, work on it at the same
+  moment, the second one waits, and throws `LOCKED` after a minute
+  (`createJJ({ lockTimeout })`). A lock that a killed process left is removed
+  ([#146](https://github.com/johnhenry/isomorphic-jj/issues/146)).
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
