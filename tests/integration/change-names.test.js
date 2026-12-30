@@ -107,6 +107,85 @@ it('a tag wins over a bookmark with the same name, as in jj', async () => {
   expect((await jj.new({ parents: ['same'] })).parents).toEqual([ids.two]);
 });
 
+describe('in a revset', () => {
+  const found = async (expression) =>
+    (await jj.log({ revset: expression })).map(({ description }) => description).sort();
+
+  it.each([
+    ['a-b', ['two']],
+    ['a-b-', ['one']],
+    ['a-b+', ['three']],
+    ['v1 | @', ['three', 'two']],
+    ['v1..@', ['three']],
+    ['..v1 & descendants(first)', ['one', 'two']],
+    ['connected(first | @)', ['one', 'three', 'two']],
+    ['a-b ~ v1', []],
+  ])('%s', async (expression, expected) => {
+    await jj.bookmark.set({ name: 'first', changeId: ids.one });
+    const withSeed = expression.replace('descendants(first)', '(first | descendants(first))');
+    expect(await found(withSeed)).toEqual(expected);
+  });
+
+  it('the beginning of an ID, when it is the only one', async () => {
+    expect(await found(`${ids.two.slice(0, 12)}-`)).toEqual(['one']);
+    const twice = `${ids.two.slice(0, 31)}${ids.two.endsWith('0') ? '1' : '0'}`;
+    await jj.graph.addChange({ ...(await jj.graph.getChange(ids.two)), changeId: twice });
+    await expect(found(ids.two.slice(0, 31))).rejects.toMatchObject({ code: 'AMBIGUOUS_ID' });
+  });
+
+  it('no other name', async () => {
+    await expect(found('a-c')).rejects.toMatchObject({ code: 'INVALID_REVSET' });
+  });
+});
+
+describe('both sides', () => {
+  const files = async (id) => (await jj.graph.getChange(id)).fileSnapshot;
+
+  it('restore({ to }) changes that change, and those above it', async () => {
+    await jj.write({ path: 'late.txt', data: 'late' });
+    const before = [await files(ids.one), await files(ids.two)];
+    const result = await jj.restore({ from: '@', to: ids.one, paths: ['late.txt', 'three.txt'] });
+    expect(result).toMatchObject({ to: ids.one, restoredPaths: ['late.txt', 'three.txt'] });
+    for (const id of [ids.one, ids.two]) {
+      expect(await files(id)).toMatchObject({ 'late.txt': 'late', 'three.txt': 'three\n' });
+    }
+    await jj.undo();
+    expect([await files(ids.one), await files(ids.two)]).toEqual(before);
+  });
+
+  it('restore({ to }) brings the change above to the disk', async () => {
+    await jj.edit({ changeId: ids.one });
+    await jj.write({ path: 'one.txt', data: 'new\n' });
+    await jj.describe({ message: 'one' });
+    await jj.edit({ changeId: ids.three });
+    await jj.restore({ from: 'root()', to: ids.one }); // has no files, so nothing changes
+    expect(await jj.read({ path: 'one.txt' })).toBe('new\n');
+    await jj.new({ parents: ['root()'], message: 'other' });
+    await jj.write({ path: 'one.txt', data: 'other\n' });
+    const { changeId: other } = await jj.describe({ message: 'other' });
+    await jj.edit({ changeId: ids.three });
+    await jj.restore({ from: other, to: ids.one });
+    expect(await jj.read({ path: 'one.txt' })).toBe('other\n');
+    expect(await jj.read({ path: 'three.txt' })).toBe('three\n');
+  });
+
+  it('diff({ from }) reads the disk for the working copy', async () => {
+    await jj.workingCopy.fs.promises.writeFile('/repo/late.txt', 'late');
+    const { files: changed } = await jj.diff({ from: '@', to: '@-' });
+    expect(changed).toContainEqual(
+      expect.objectContaining({ path: 'late.txt', status: 'deleted' })
+    );
+  });
+
+  it('squash() of a change into itself throws', async () => {
+    const before = await state();
+    const same = { source: ids.two, dest: 'a-b' };
+    await expect(jj.squash(same)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(jj.squash({ into: '@' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await state()).toEqual(before);
+  });
+});
+
 it.each(['changeId', 'change', 'revision', 'target'])('tag.create() reads %s', async (key) => {
   expect(await jj.tag.create({ name: 'x', [key]: 'a-b' })).toMatchObject({ changeId: ids.two });
   expect(await jj.tag.list({ pattern: 'x' })).toMatchObject([{ changeId: ids.two }]);

@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.1.1 — 2026-12-30 — Names in revsets
+
+### Fixed
+
+- A revset knows a tag, a bookmark and the beginning of a change or commit ID without a function
+  around it, in the order of `jj`: `log({ revset: 'main | @' })`, `main-`, `v1..main`. They threw
+  `INVALID_REVSET`. A `-` or `+` inside a name belongs to it
+  ([#163](https://github.com/johnhenry/isomorphic-jj/issues/163)).
+- `restore({ to })` changes that change, and the ones above it follow. It wrote the files to the
+  working copy and answered `to`
+  ([#164](https://github.com/johnhenry/isomorphic-jj/issues/164)).
+- `diff({ from })` and `diff({ to })` with the ID of the working copy see edits on disk that are
+  not recorded yet. `squash()` of a change into itself throws `INVALID_ARGUMENT`, and added a line
+  to its description before
+  ([#164](https://github.com/johnhenry/isomorphic-jj/issues/164)).
+- `info/exclude` of the main repository is read in a linked Git worktree too
+  ([#159](https://github.com/johnhenry/isomorphic-jj/issues/159)).
+
 ## 2.1.0 — 2026-12-30 — Changes by name
 
 ### Added
