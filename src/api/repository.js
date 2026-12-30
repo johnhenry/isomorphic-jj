@@ -3611,20 +3611,21 @@ export async function createJJ(options) {
   const ensuring = new Set();
 
   /**
-   * Make the commit of a change again when Git has deleted it, and those it needs.
-   * Nothing may name a commit that is not there.
+   * Make the commit of a change again when Git has deleted it, or when it has none because a
+   * command stopped before it made it, and those it needs. Nothing may name a commit that is
+   * not there.
    *
    * @param {string} changeId
    * @returns {Promise<void>}
    */
   const ensureCommit = async (changeId) => {
     const change = baseGraph.nodes.get(changeId);
-    if (!gitBackend?.writeTree || !isCommitId(change?.commitId)) return;
-    if (ensuring.has(changeId) || (await commitFiles.isThere(change.commitId))) return;
+    if (!gitBackend?.writeTree || !change || ensuring.has(changeId)) return;
+    if (isCommitId(change.commitId) && (await commitFiles.isThere(change.commitId))) return;
     ensuring.add(changeId);
     try {
       await commitChange(change);
-      await baseGraph.save();
+      await baseGraph.updateChange(change);
     } finally {
       ensuring.delete(changeId);
     }
@@ -9840,9 +9841,9 @@ export async function createJJ(options) {
         for (const bookmark of allBookmarks) {
           const { name, changeId } = bookmark;
           const change = await graph.getChange(changeId);
-          if (!change || !change.commitId) {
-            continue;
-          }
+          // Without a commit, for example with a backend that makes none: a ref with the
+          // placeholder is an error for Git.
+          if (!isCommitId(change?.commitId)) continue;
 
           const refName = `refs/heads/${name}`;
           const last = synced[name];

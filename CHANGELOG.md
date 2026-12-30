@@ -193,6 +193,12 @@
 - `undo()` of `operations.restore()` takes away the ignored files that this wrote. They stayed, and a
   file that was in the place of their directory did not come back
   ([#133](https://github.com/johnhenry/isomorphic-jj/issues/133)).
+### Fixed
+
+- When a process stopped in the middle of `split()` or `new({ insertBefore })`, a change was left without
+  a Git commit, and `git.export()` could write `0000...` into the branch of its bookmark. `git fsck`,
+  `git log --all` and `git gc` fail then. `git.export()` makes the missing commits now, and puts a branch
+  right that has this value. Commits on top of such a change keep it as their parent.
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
