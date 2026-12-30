@@ -980,6 +980,14 @@ export interface BackgroundOptions {
 // ============================================================================
 
 /**
+ * Where a change above the changed one kept its version of a file, because both changed it
+ * and the two cannot be merged. The field is only there when that happened.
+ */
+export interface Kept {
+  keptVersions?: Array<{ changeId: ChangeID; path: string }>;
+}
+
+/**
  * Write operation result
  */
 export interface WriteResult extends FileInfo {}
@@ -1223,7 +1231,7 @@ export interface JJ extends EventTarget {
   read(args: ReadArgs): Promise<string | Uint8Array>;
   cat(args: ReadArgs): Promise<string | Uint8Array>;
   moveFile(args: MoveFileArgs): Promise<MoveResult>;
-  moveChange(args: MoveChangeArgs): Promise<Change>;
+  moveChange(args: MoveChangeArgs): Promise<Change & Kept>;
   /**
    * @deprecated Use moveFile() for files or moveChange() for history operations
    */
@@ -1234,7 +1242,7 @@ export interface JJ extends EventTarget {
   writeStream(args: WriteStreamArgs): Promise<any>;
 
   // Change operations
-  describe(args?: DescribeArgs): Promise<Change>;
+  describe(args?: DescribeArgs): Promise<Change & Kept>;
   /** Edit change metadata without modifying content (matches `jj metaedit`). */
   metaedit(args: {
     revision?: ChangeID;
@@ -1249,11 +1257,11 @@ export interface JJ extends EventTarget {
   /** `conflicts` is there when several parents differ. */
   // With quotes, as TypeScript reads `new (...)` here as a constructor.
   // prettier-ignore
-  'new'(args?: NewArgs): Promise<Change & { conflicts?: Conflict[] }>;
-  amend(args?: AmendArgs): Promise<Change>;
-  commit(args?: CommitArgs): Promise<Change>;
+  'new'(args?: NewArgs): Promise<Change & Kept & { conflicts?: Conflict[] }>;
+  amend(args?: AmendArgs): Promise<Change & Kept>;
+  commit(args?: CommitArgs): Promise<Change & Kept>;
   edit(args: EditArgs): Promise<void>;
-  status(): Promise<Status>;
+  status(): Promise<Status & Kept>;
   stats(): Promise<RepositoryStats>;
   /**
    * Snapshot the working directory (disk-walk), reconciling tracked file state
@@ -1261,15 +1269,15 @@ export interface JJ extends EventTarget {
    * Runs automatically before status/describe/diff/read/file.* unless the repo
    * was created with `{ autoSnapshot: false }`.
    */
-  snapshot(): Promise<{ added: string[]; modified: string[]; deleted: string[] }>;
+  snapshot(): Promise<{ added: string[]; modified: string[]; deleted: string[] } & Kept>;
 
   // History editing
-  squash(args?: SquashArgs): Promise<Change & { conflicts: Conflict[] }>;
-  split(args: SplitArgs): Promise<SplitResult>;
-  rebase(args: RebaseArgs): Promise<Change>;
+  squash(args?: SquashArgs): Promise<Change & Kept & { conflicts: Conflict[] }>;
+  split(args: SplitArgs): Promise<SplitResult & Kept>;
+  rebase(args: RebaseArgs): Promise<Change & Kept>;
   abandon(args: AbandonArgs): Promise<void>;
   unabandon(args: UnabandonArgs): Promise<void>;
-  absorb(args?: AbsorbArgs): Promise<AbsorbResult>;
+  absorb(args?: AbsorbArgs): Promise<AbsorbResult & Kept>;
 
   /**
    * Auto-resolve divergent copies of a change — multiple visible commits

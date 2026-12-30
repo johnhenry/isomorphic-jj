@@ -2004,6 +2004,8 @@ List all conflicts in working copy.
 
 **CLI equivalent**: `jj resolve --list` (concept)
 
+When a command gives a change other files, the changes above it follow. If one of those changed the same lines of a file, deleted it, or has one that is not text, it keeps its version. That is not a conflict in this list, unlike in `jj`. The result of the command names it instead, for example `keptVersions: [{ changeId, path: 'logo.png' }]`. All methods that can do this have the field, `status()` and `describe()` too, as they record what is on disk; it is only there when this happened. The other version is in the change below.
+
 **Returns**: `Promise<Conflict[]>`
 ```typescript
 {
