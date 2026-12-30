@@ -593,26 +593,35 @@ export async function createJJ(options) {
   };
 
   /**
-   * Change the sparse patterns. Files that are outside them from now on stay on disk
-   * and are no longer tracked. Which content they had is kept: as long as such a file
-   * still has it when it gets inside again, it is only an old copy and no edit.
+   * Change the sparse patterns. Files that are outside them from now on are no longer
+   * tracked. Which content they had is kept, for those that stay on disk: as long as such
+   * a file still has it when it gets inside again, it is only an old copy and no edit.
    *
-   * Call syncWorkingCopyFiles() after this, to write the files that are inside again.
+   * Record the operation after this. Then call syncWorkingCopyFiles(), to write the files
+   * that are inside again, and deleteOutside().
    *
    * @param {string[]} patterns
    */
   const applySparsePatterns = async (patterns) => {
     await takeInOutside();
-    await workingCopy.setSparsePatterns(patterns);
     const { state } = workingCopy;
+    // Until the files that get inside are on disk: that they are not does not mean that the
+    // change deletes them.
+    state.unfinishedSparse = [
+      ...(state.unfinishedSparse || []),
+      { sparsePatterns: workingCopy.getSparsePatterns() },
+    ];
+    await workingCopy.setSparsePatterns(patterns);
     const hashOnDisk = async (/** @type {string} */ filePath) => {
       const captured = await contents.capture(filePath);
       if (!captured || captured.error) return null;
       return await contents.hash(await contents.bytes(captured.entry));
     };
     const left = new Map(Object.entries(state.leftOnDisk || {}));
+    gettingOutside = [];
     for (const filePath of await workingCopy.listFiles()) {
       if (isInSparse(filePath)) continue;
+      gettingOutside.push(filePath);
       const hash = await hashOnDisk(filePath);
       if (hash) left.set(filePath, hash);
       delete state.fileStates[filePath];
@@ -624,6 +633,85 @@ export async function createJJ(options) {
     }
     state.leftOnDisk = Object.fromEntries(left);
     await workingCopy.save();
+  };
+
+  /** @returns {Promise<Record<string, string>>} Those of the change that is checked out */
+  const checkedOutFiles = async () => ({
+    ...(await recordedFiles(baseGraph.nodes.get(workingCopy.getCurrentChangeId()))),
+  });
+
+  /** The files that the change of the patterns put outside. @type {string[]|null} */
+  let gettingOutside = null;
+
+  /** @param {string} filePath - Inside the sparse patterns */
+  const isAwaited = (filePath) =>
+    (workingCopy.state?.unfinishedSparse || []).some(
+      (/** @type {{ sparsePatterns: string[] }} */ { sparsePatterns }) =>
+        !workingCopy.matchesSparsePatterns(filePath, sparsePatterns)
+    );
+
+  const isIgnoreFile = (/** @type {string} */ name) => name.split('/').at(-1) === '.gitignore';
+
+  /**
+   * Delete what changing the sparse patterns left on disk outside of them, as jj does. Only
+   * files that were tracked, and whose content is that of a change: an edit, a file that
+   * nothing tracks and an ignored one stay. A `.gitignore` stays too, unlike in jj: without
+   * it, Git and other tools would take the private files that it names for ordinary ones.
+   *
+   * Call it after the operation is recorded and the files inside are written. When it stops
+   * halfway, the rest stays on disk until the patterns change again.
+   *
+   * @param {Array<Record<string, string>>} recorded - The files of changes
+   * @returns {Promise<string[]>} Files that got outside and stay, as no change has them so
+   */
+  const deleteOutside = async (recorded) => {
+    if (!gettingOutside) return []; // The patterns are the same.
+    const { state } = workingCopy;
+    const left = Object.keys(state.leftOnDisk || {}).filter(
+      (name) => !isInSparse(name) && !isIgnoreFile(name)
+    );
+    const news = new Set(gettingOutside);
+    gettingOutside = null;
+    /** @type {string[]} */
+    const kept = [];
+    const linkAbove = contents.linkFinder();
+    const others = new Map((await workingCopy.listFiles()).map((name) => [fold(name), name]));
+    for (const name of left) {
+      const fullPath = path.join(dir, name);
+      if (await linkAbove(name)) continue;
+      const entries = recorded.map((files) => entryOf(files, name)).filter(Boolean);
+      const captured = await contents.capture(name, { like: entries[0] });
+      if (!captured) {
+        delete state.leftOnDisk[name];
+        continue;
+      }
+      const { entry, error, stats } = captured;
+      if (error || !entries.includes(entry) || !(await contents.isHeld(entry))) {
+        if (news.has(name)) kept.push(name);
+        continue;
+      }
+      // On macOS and Windows, a file inside the patterns can have another name for this one.
+      const other = others.get(fold(name));
+      const same = other && (await contents.lstat(path.join(dir, other)));
+      if (same && same.ino === stats.ino) continue;
+      try {
+        await fs.promises.unlink(fullPath);
+      } catch {
+        if (news.has(name)) kept.push(name);
+        continue;
+      }
+      delete state.leftOnDisk[name];
+      for (let place = path.dirname(name); place && place !== '.'; place = path.dirname(place)) {
+        // Fails when there is something in it.
+        const isGone = await Promise.resolve(fs.promises.rmdir?.(path.join(dir, place))).then(
+          () => true,
+          () => false
+        );
+        if (!isGone) break;
+      }
+    }
+    await workingCopy.save();
+    return kept;
   };
 
   /**
@@ -799,7 +887,8 @@ export async function createJJ(options) {
     const outside = new Set();
     outsideIn.set(fileSnapshot, outside);
     for (const [filePath, entry] of Object.entries(change?.fileSnapshot || {})) {
-      if (isInSparse(filePath)) continue;
+      const isMissing = isAwaited(filePath) && entryOf(fileSnapshot, filePath) === undefined;
+      if (isInSparse(filePath) && !isMissing) continue;
       fileSnapshot[filePath] = entry;
       outside.add(filePath);
       if (change.executables) executables.set(filePath, change.executables.includes(filePath));
@@ -812,7 +901,7 @@ export async function createJJ(options) {
     );
     const known = new Set(trackedFiles);
     const untracked = Object.keys(fileSnapshot).filter(
-      (name) => !known.has(name) && isInSparse(name)
+      (name) => !known.has(name) && !outside.has(name)
     );
     if (untracked.length > 0) untrackedIn.set(fileSnapshot, untracked);
     return fileSnapshot;
@@ -830,7 +919,20 @@ export async function createJJ(options) {
       (await contents.lstat(path.join(dir, name)).catch(() => null))?.isFile()
         ? fs.promises.readFile(path.join(dir, name), 'utf8').catch(() => null)
         : null;
-    return ignoreRules.ignoredFiles(names, read);
+    const ignored = await ignoreRules.ignoredFiles(names, read);
+    // Outside the sparse patterns, the one on disk can be of another change, or gone.
+    const change = baseGraph.nodes.get(workingCopy.state?.changeId);
+    const rules = Object.keys(change?.fileSnapshot || {}).filter(
+      (name) => isIgnoreFile(name) && !isInSparse(name)
+    );
+    if (rules.length === 0) return ignored;
+    const inChange = await ignoreRules.ignoredFiles(names, async (/** @type {string} */ name) => {
+      if (isInSparse(name)) return read(name);
+      const entry = entryOf(change.fileSnapshot, name);
+      if (entry === undefined || linkTarget(entry) !== null) return null;
+      return contents.text(entry).catch(() => null);
+    });
+    return new Set([...ignored, ...inChange]);
   };
 
   /**
@@ -1498,6 +1600,10 @@ export async function createJJ(options) {
         size: stats.size,
         mode: stats.mode,
       });
+    }
+    if (workingCopy.state?.unfinishedSparse) {
+      delete workingCopy.state.unfinishedSparse;
+      await workingCopy.save();
     }
     noteOwn();
     await settleOwn(ownNow, await putBackLeftOut());
@@ -3224,6 +3330,7 @@ export async function createJJ(options) {
           await commitFiles.executables(change)
         )
       : [];
+    kept.push(...(await deleteOutside([await checkedOutFiles()])));
     await warnKept(kept);
     return { patterns, ...reportKept(kept) };
   };
@@ -6113,6 +6220,7 @@ export async function createJJ(options) {
         };
       }
 
+      const recordedBefore = await checkedOutFiles();
       if (landingView.workingCopy) {
         await workingCopy.setCurrentChange(landingView.workingCopy);
       }
@@ -6172,6 +6280,7 @@ export async function createJJ(options) {
                 wayBack: 'redo()',
               }
             );
+      kept.push(...(await deleteOutside([recordedBefore, await checkedOutFiles()])));
       await warnKept(kept);
 
       const restoredFileCount =
@@ -6261,6 +6370,7 @@ export async function createJJ(options) {
         replaces,
       });
 
+      const recordedBefore = await checkedOutFiles();
       if (redoneView.workingCopy) {
         await workingCopy.setCurrentChange(redoneView.workingCopy);
       }
@@ -6336,6 +6446,7 @@ export async function createJJ(options) {
               undoOp.executables,
               { untracked: undoOp.untracked, remove: replaces, own: undoOp.own || {} }
             );
+      kept.push(...(await deleteOutside([recordedBefore, await checkedOutFiles()])));
       await warnKept(kept);
 
       const restoredFileCount =
@@ -6652,6 +6763,7 @@ export async function createJJ(options) {
           await bookmarks.save();
         }
 
+        const recordedBefore = await checkedOutFiles();
         // Restore working copy if specified
         if (targetOp.view && targetOp.view.workingCopy) {
           await workingCopy.load();
@@ -6705,6 +6817,7 @@ export async function createJJ(options) {
                   own: reversal.own,
                 }
               );
+        kept.push(...(await deleteOutside([recordedBefore, await checkedOutFiles()])));
         await warnKept(kept);
 
         return {

@@ -48,7 +48,7 @@ afterEach(() => {
 });
 
 describe('a change keeps its files outside the patterns', () => {
-  it('whatever is recorded, and nothing outside changes on disk', async () => {
+  it('whatever is recorded, and puts nothing outside on disk', async () => {
     await jj.sparse.set(SRC);
     const r2 = (rest) => ({ README: 'r2', ...rest });
     expect(await jj.status()).toMatchObject({ added: [], modified: [], removed: [] });
@@ -63,12 +63,12 @@ describe('a change keeps its files outside the patterns', () => {
     expect((await jj.show({ change: two })).fileSnapshot).toEqual(r2({ 'src/a': 'a2' }));
 
     await jj.edit({ changeId: one });
-    expect(onDisk()).toEqual(r2({ 'src/a': 'a1' }));
+    expect(onDisk()).toEqual({ 'src/a': 'a1' });
     expect(await recorded()).toEqual({ README: 'r1', 'src/a': 'a1' });
     await jj.status();
     expect(await recorded(one)).toEqual({ README: 'r1', 'src/a': 'a1' });
     await jj.undo();
-    expect(onDisk()).toEqual(r2({ 'src/a': 'a3' }));
+    expect(onDisk()).toEqual({ 'src/a': 'a3' });
   });
 
   it('absorb() does not take them for deleted', async () => {
@@ -120,7 +120,6 @@ describe('a change keeps its files outside the patterns', () => {
 
 it('new() and edit() put no file outside the patterns on disk (issue #154)', async () => {
   await jj.sparse.set(SRC);
-  fs.unlinkSync(at('README'));
   await jj.new({ parents: [one] });
   expect(onDisk()).toEqual({ 'src/a': 'a1' });
   await jj.edit({ changeId: two });
@@ -138,6 +137,7 @@ it('an edited file outside is not replaced by a file with the name of its direct
   await jj.new({ parents: [one] });
   await describeAs('directory', { 'x/y': 'y' });
   await jj.sparse.set({ patterns: ['x', 'src/**'] });
+  fs.mkdirSync(at('x'));
   fs.writeFileSync(at('x/y'), 'only here');
   await jj.edit({ changeId: file });
   expect(fs.readFileSync(at('x/y'), 'utf8')).toBe('only here');
@@ -190,7 +190,7 @@ describe('files that get inside the patterns again', () => {
     if (name !== 'undo()') {
       await jj.edit({ changeId: one });
       await jj.status();
-      expect(onDisk()).toEqual({ README: 'r2', 'src/a': 'a1' });
+      expect(onDisk()).toEqual({ 'src/a': 'a1' });
     }
     const change = jj.workingCopy.getCurrentChangeId();
     const files = await recorded();
@@ -202,19 +202,18 @@ describe('files that get inside the patterns again', () => {
     expect(await recorded(two)).toEqual({ README: 'r2', 'src/a': 'a2' });
   });
 
-  it('is written again when it is gone, and removed when the change has none', async () => {
+  it('is written again, and not when the change has none', async () => {
     await jj.new();
     await jj.remove({ path: 'README' });
     const three = await describeAs('three', {});
     await jj.edit({ changeId: two });
     await jj.sparse.set(SRC);
-    fs.unlinkSync(at('README'));
     await jj.sparse.reset();
     expect(onDisk()).toEqual({ README: 'r2', 'src/a': 'a2' });
 
     await jj.sparse.set(SRC);
     await jj.edit({ changeId: three });
-    expect(onDisk()).toEqual({ README: 'r2', 'src/a': 'a2' });
+    expect(onDisk()).toEqual({ 'src/a': 'a2' });
     await jj.sparse.reset();
     expect(onDisk()).toEqual({ 'src/a': 'a2' });
     await jj.status();
@@ -344,7 +343,10 @@ describe('files outside stay on disk as they are', () => {
     await jj.new({ parents: [base] });
     top = await describeAs('top', { 'd/z': 'z', 'd/x': 'x2' });
     await jj.sparse.set(PATTERNS);
-    for (const [name, data] of Object.entries(HAND)) fs.writeFileSync(at(name), data);
+    for (const [name, data] of Object.entries(HAND)) {
+      fs.mkdirSync(path.dirname(at(name)), { recursive: true });
+      fs.writeFileSync(at(name), data);
+    }
   };
 
   const commands = {
@@ -425,18 +427,20 @@ describe('files outside stay on disk as they are', () => {
 
   it.each(Object.keys(back))('also when the patterns are gone after %s', async (name) => {
     await setUp();
+    // Without the file that has the content of the change.
+    const asLeft = { ...HAND, 'e/f': null };
     await back[name]();
     expect(await jj.sparse.list()).toEqual([]);
     expect(others()).toEqual(HAND);
     if (name === 'undo()') {
       await jj.redo();
       expect(await jj.sparse.list()).toEqual(PATTERNS.patterns);
-      expect(others()).toEqual(HAND);
+      expect(others()).toEqual(asLeft);
       await jj.undo();
       expect(others()).toEqual(HAND);
     } else if (name.endsWith('operations.restore()')) {
       await jj.undo();
-      expect(others()).toEqual(HAND);
+      expect(others()).toEqual(asLeft);
       await jj.redo();
       expect(others()).toEqual(HAND);
     }
@@ -457,6 +461,7 @@ describe('files outside stay on disk as they are', () => {
     await jj.new({ parents: [one] });
     await describeAs('directory', { 'x/y': 'y' });
     await jj.sparse.set({ patterns: ['x', 'd/**'] });
+    fs.mkdirSync(at('x'));
     fs.writeFileSync(at('x/y'), 'only here');
     await expect(jj.merge({ source: file })).rejects.toBeDefined();
     expect(fs.readFileSync(at('x/y'), 'utf8')).toBe('only here');

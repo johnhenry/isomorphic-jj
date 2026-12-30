@@ -1659,6 +1659,11 @@ export interface JJ extends EventTarget {
   // Sparse checkout
   sparse: {
     list(): Promise<string[]>;
+    /**
+     * Deletes the files outside the patterns from disk, as `jj` does, once the change has
+     * exactly their content. Ignored and untracked files and every `.gitignore` stay.
+     * `reset()` and `undo()` bring the others back.
+     */
     set(args: SparseSetArgs): Promise<SparseResult>;
     add(args: SparseAddArgs): Promise<SparseResult>;
     remove(args: SparseRemoveArgs): Promise<SparseResult>;

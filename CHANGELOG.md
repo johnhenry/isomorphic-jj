@@ -4,6 +4,12 @@
 
 ### Changed
 
+- **Sparse patterns delete files from disk now, as `jj` does.** `sparse.set()`, `sparse.remove()`, and
+  `undo()`, `redo()` and `operations.restore()` of a change of the patterns delete the files that get
+  outside the patterns. Up to 2.2.0 they stayed on disk. No content is lost: what you edited is
+  recorded in the change first, and a file is deleted only when the change has exactly its content.
+  Files that are ignored, or that nothing tracks, stay, and so does every `.gitignore`. Wider patterns,
+  `sparse.reset()` or `undo()` bring the files back ([#78](https://github.com/johnhenry/isomorphic-jj/issues/78)).
 - With sparse patterns set, `write()`, `remove()`, `moveFile()`, `restore({ paths })`, `merge()` and
   the methods that resolve a conflict throw `FILE_NOT_IN_SPARSE`, and change nothing, when they would
   change a file outside the patterns ([#78](https://github.com/johnhenry/isomorphic-jj/issues/78)).

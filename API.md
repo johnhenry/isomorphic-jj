@@ -1794,7 +1794,15 @@ await jj.workspace.forget({ name: 'external-workspace' });
 
 Limit the working copy to the files that match, for example `jj.sparse.set({ patterns: ['src/**'] })`. A pattern is a path, a directory with a trailing slash, or has `*` and `**`.
 
-A change keeps its files outside the patterns. They stay on disk, unlike with `jj`, and nothing looks at them there: `edit()`, `new()` and `undo()` neither write nor delete them. `write()`, `remove()`, `moveFile()`, `restore()`, `merge()` and conflict resolution throw `FILE_NOT_IN_SPARSE` if they would change one.
+**This deletes files from disk**, as `jj` does: those that get outside the patterns. Before that, the working copy is recorded, with your edits and with new files that are not ignored. A file is deleted only when the change has exactly its content. `sparse.reset()`, wider patterns and `undo()` write the files again. These stay on disk:
+
+- files that nothing tracks: ignored ones, and with `autoSnapshot: false` every file that you did not track,
+- a file that another program changed while the method ran. `notRestored` has it,
+- every `.gitignore`, unlike in `jj`. Without it, Git and other tools would take the private files that it names for ordinary ones.
+
+Do not call `git add -A` or `git commit -a` with patterns set: Git knows nothing about them, and records the files outside as deleted.
+
+A change keeps its files outside the patterns. Nothing looks at what you put on disk there: `edit()`, `new()` and `undo()` neither write nor delete it. `write()`, `remove()`, `moveFile()`, `restore()`, `merge()` and conflict resolution throw `FILE_NOT_IN_SPARSE` if they would change one.
 
 The methods that change the patterns record the working copy first, and then write the files that are inside again as the change has them. They return `{ patterns, notRestored? }`: `notRestored` has the files that another program changed meanwhile, which stay as they are. `status()` has them in `notRecorded`, and the change keeps its version until `write({ path, data, track: true })` or `restore()` of the file.
 
