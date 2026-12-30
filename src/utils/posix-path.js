@@ -30,6 +30,14 @@ export function volumeOf(path) {
 
 /**
  * @param {string} path
+ * @param {string} volume - volumeOf(path)
+ * @returns {string} The rest, with one `/` before it. `C://a/b` is `C:/a/b`: with two, the
+ *   rest would be taken for a share
+ */
+const belowVolume = (path, volume) => path.slice(volume.length).replace(/^\/*/, '/');
+
+/**
+ * @param {string} path
  * @returns {string} On Windows without the `\\?\` that can be before a drive or a share.
  *   It stays before anything else: `\\?\Volume{...}\x` has no shorter name
  */
@@ -49,7 +57,7 @@ export function withoutPrefix(path) {
 function normalize(path) {
   if (path === '') return '.';
   const volume = volumeOf(path);
-  if (volume) return volume + normalize(path.slice(volume.length) || '/');
+  if (volume) return volume + normalize(belowVolume(path, volume));
 
   const isAbsolute = path.charCodeAt(0) === 47; // '/'
   const trailingSlash = path.charCodeAt(path.length - 1) === 47;
@@ -97,7 +105,7 @@ export function join(...parts) {
 export function dirname(path) {
   if (path.length === 0) return '.';
   const volume = volumeOf(path);
-  if (volume) return volume + dirname(path.slice(volume.length) || '/');
+  if (volume) return volume + dirname(belowVolume(path, volume));
   const isAbsolute = path.charCodeAt(0) === 47;
   let end = -1;
   let matchedSlash = true;

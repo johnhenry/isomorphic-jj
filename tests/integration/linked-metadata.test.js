@@ -1033,4 +1033,50 @@ describe('a link that leads out', () => {
       }
     });
   });
+
+  describe.each(['/', '\\'])('the top of a drive, as X:%s', (slash) => {
+    /** Runs `work` with a drive that is `place`. */
+    const withDrive = async (place, work) => {
+      const drive = [...'PQRSTUVW'].map((c) => `${c}:`).find((d) => !fs.existsSync(`${d}/`));
+      execFileSync('subst', [drive, place]);
+      try {
+        await work(`${drive}${slash}`);
+      } finally {
+        execFileSync('subst', [drive, '/D']);
+      }
+    };
+
+    it('works as a repository, and has the same checks', () =>
+      withDrive(dir, async (top) => {
+        const jj = await start({ dir: top });
+        await jj.write({ path: 'a/b.txt', data: 'one' });
+        await jj.describe({ message: 'one' });
+        expect(fs.readFileSync(at('a/b.txt'), 'utf8')).toBe('one');
+        const linked = { code: 'LINKED_METADATA' };
+        for (const [name, work] of [
+          ['store/graph.json', () => jj.describe({ message: 'two' })],
+          ['store/workspaces.json', () => jj.workspace.add({ path: path.join(base, 'new') })],
+        ]) {
+          const full = at(`.jj/repo/${name}`);
+          const own = fs.existsSync(full) ? fs.readFileSync(full) : null;
+          fs.rmSync(full, { force: true });
+          fs.symlinkSync(out('f'), full, 'file');
+          await expect(work()).rejects.toMatchObject(linked);
+          await expect(createJJ({ fs, dir: top })).rejects.toMatchObject(linked);
+          fs.rmSync(full);
+          if (own) fs.writeFileSync(full, own);
+        }
+      }));
+
+    it('works as a workspace', async () => {
+      const jj = await start();
+      await jj.write({ path: 'a/b.txt', data: 'one' });
+      await jj.describe({ message: 'one' });
+      fs.mkdirSync(path.join(base, 'new'));
+      await withDrive(path.join(base, 'new'), async (top) => {
+        await jj.workspace.add({ path: top });
+        expect(fs.readFileSync(path.join(base, 'new/a/b.txt'), 'utf8')).toBe('one');
+      });
+    });
+  });
 });
