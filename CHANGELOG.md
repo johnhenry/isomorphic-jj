@@ -97,6 +97,12 @@
 - `git.export()` also checks the changes of the checked-out Git branch, with or without a bookmark,
   for old commits with other files and for open conflicts
   ([#120](https://github.com/johnhenry/isomorphic-jj/issues/120)).
+### Fixed
+
+- `rebase()`, `squash()`, `new()` with several parents and `revert()` of a file that already has the
+  markers of an unresolved conflict go on from the sides of that conflict, as `jj` does. They put
+  markers inside markers. A conflict that is gone from all changes this way is gone from
+  `conflicts.list()` too ([#123](https://github.com/johnhenry/isomorphic-jj/issues/123)).
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
