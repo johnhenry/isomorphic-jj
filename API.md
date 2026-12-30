@@ -684,7 +684,7 @@ Convenience method: describe current change and create a new one.
 ```typescript
 {
   message: string;       // Description for current change
-  newMessage?: string;   // Description for new change
+  nextMessage?: string;  // Description for new change
 }
 ```
 

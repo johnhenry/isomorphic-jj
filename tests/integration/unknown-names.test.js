@@ -41,16 +41,15 @@ it.each([
   ['bookmark.create', { name: 'x', id: 'one' }],
   ['bookmark.delete', { bookmark: 'main' }],
   ['commit', { changeId: 'one', message: 'x' }],
-  ['describe', { change: 'one', message: 'x' }],
+  ['describe', { id: 'one', message: 'x' }],
   ['edit', { id: 'one' }],
   ['metaedit', { id: 'one', message: 'x' }],
   ['redo', { steps: 2 }],
   ['restore', { id: 'one' }],
   ['restore', { from: 'one', into: 'one' }],
   ['sign', { id: 'one' }],
-  ['squash', { from: 'one' }],
-  ['squash', { from: 'one', into: 'one' }],
-  ['squash', { source: '@', to: 'one' }],
+  ['squash', { id: 'one' }],
+  ['squash', { source: '@', target: 'one' }],
   ['tag.create', { name: 'x', id: 'one' }],
   ['tag.delete', { tag: 'v1' }],
   ['tag.set', { name: 'v1', id: 'one' }],
@@ -71,8 +70,8 @@ it.each([
 });
 
 it('names the word, and what the method takes', async () => {
-  await expect(jj.squash({ from: one })).rejects.toThrow(
-    'squash() does not know "from". It takes source, dest, into, interactive'
+  await expect(jj.abandon({ id: one })).rejects.toThrow(
+    'abandon() does not know "id". It takes changeId, change, revision, restoreDescendants'
   );
   await expect(jj.undo({ steps: 2 })).rejects.toThrow('undo() does not know "steps"');
 });
@@ -80,6 +79,30 @@ it('names the word, and what the method takes', async () => {
 it('other names do no harm when every change is named', async () => {
   await jj.abandon({ changeId: one, note: 'x' });
   expect((await jj.graph.getChange(one)).abandoned).toBe(true);
+});
+
+it.each([
+  ['from', 'into'],
+  ['from', 'to'],
+  ['source', 'dest'],
+])('squash({ %s, %s }) takes from the change named', async (from, into) => {
+  const middle = jj.workingCopy.getCurrentChangeId();
+  await jj.new({ message: 'three' });
+  await jj.squash({ [from]: middle, [into]: one, message: 'both' });
+  expect((await jj.graph.getChange(middle)).abandoned).toBe(true);
+  expect(await jj.graph.getChange(one)).toMatchObject({
+    description: 'both',
+    fileSnapshot: { f: 'two' },
+  });
+});
+
+it('describe({ change }) and amend({ change }) take the change named', async () => {
+  await jj.describe({ change: one, message: 'new' });
+  expect((await jj.graph.getChange(one)).description).toBe('new');
+  await jj.amend({ change: one, message: 'newer' });
+  expect((await jj.log()).map(({ description }) => description)).toEqual(
+    expect.arrayContaining(['newer', 'two'])
+  );
 });
 
 it('undo() and redo() take nothing, or an empty object', async () => {

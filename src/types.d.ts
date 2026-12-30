@@ -469,6 +469,8 @@ export interface DescribeArgs {
   changeId?: ChangeID;
   /** Older spelling of `changeId`. */
   revision?: ChangeID;
+  /** Alias for `changeId`. */
+  change?: ChangeID;
   author?: User;
   metadata?: Record<string, any>;
 }
@@ -512,9 +514,18 @@ export interface EditArgs {
  * Squash changes arguments
  */
 export interface SquashArgs {
+  /** Change to take from (default: the working-copy change). */
   source?: ChangeID;
+  /** Alias for `source`. */
+  from?: ChangeID;
+  /** Change that gets it (default: the parent of the working-copy change). */
   dest?: ChangeID;
+  /** Alias for `dest`. */
   into?: ChangeID;
+  /** Alias for `dest`. */
+  to?: ChangeID;
+  /** New description of `dest`. */
+  message?: string;
 }
 
 /**

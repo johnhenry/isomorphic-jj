@@ -6,11 +6,11 @@
 
 - **Some calls that ran now throw `INVALID_ARGUMENT`, and change nothing.** These methods take the
   working copy when no change is named, and a name they did not know looked like that:
-  `abandon({ id })` abandoned the working copy, and `squash({ from, into })` squashed it instead of
-  `from`. An unknown name throws now, unless every change that the method takes is named. So do
-  `restore()`, `describe()`, `amend()`, `metaedit()`, `commit()`, `sign()`, `unsign()`, `absorb()`,
-  `bookmark.create()`, `bookmark.advance()`, `tag.create()` and `tag.set()`. The error names the
-  word and what the method takes.
+  `abandon({ id })` abandoned the working copy. An unknown name throws now, unless every change
+  that the method takes is named. The same goes for `squash()`, `restore()`, `describe()`,
+  `amend()`, `metaedit()`, `commit()`, `sign()`, `unsign()`, `absorb()`, `bookmark.create()`,
+  `bookmark.advance()`, `tag.create()` and `tag.set()`. The error has the name, and what the method
+  takes.
 - `undo()` and `redo()` refuse arguments. `undo({ count })` and `undo({ steps })` had no effect: one
   operation was undone. Call it once for each operation
   ([#80](https://github.com/johnhenry/isomorphic-jj/issues/80)).
@@ -19,6 +19,9 @@
 
 ### Fixed
 
+- `squash({ from, into })`, `squash({ to })`, `describe({ change })` and `amend({ change })` take the
+  change that is named. They ignored the name and took the working copy. `squash({ message })` sets
+  the description, and `commit({ newMessage })`, as the docs had it, is the same as `nextMessage`.
 - `undo()`, `redo()` and `operations.restore()` bring back which files are executable. After
   `undo()` of `edit()` a file could have its text back and not that, and the next command recorded
   it so. Operations that older versions recorded do not have it

@@ -4881,9 +4881,8 @@ export async function createJJ(options) {
      */
     async describe(args = {}) {
       // Documented option is `changeId`; `revision` is the older spelling.
-      if (args.changeId && !args.revision) {
-        args = { ...args, revision: args.changeId };
-      }
+      const named = args.revision || args.changeId || args.change;
+      if (named) args = { ...args, revision: named };
 
       await graph.load();
       await workingCopy.load();
@@ -5688,7 +5687,7 @@ export async function createJJ(options) {
         preserveSnapshot: args.preserveSnapshot,
       });
       return await this.new({
-        message: args.nextMessage,
+        message: args.nextMessage ?? args.newMessage,
         preserveSnapshot: args.preserveSnapshot,
       });
     },
@@ -6784,6 +6783,12 @@ export async function createJJ(options) {
      * @param {Record<string, any>} args - Arguments
      */
     async squash(args = {}) {
+      // The names that jj has.
+      args = {
+        ...args,
+        source: args.source || args.from,
+        dest: args.into || args.dest || args.to,
+      };
       // Check for interactive mode (not supported)
       if (args.interactive) {
         throw new JJError(
@@ -6802,7 +6807,7 @@ export async function createJJ(options) {
       await workingCopy.load();
       await userConfig.load();
 
-      const wanted = args.into || args.dest;
+      const wanted = args.dest;
       // As in jj: nothing changes, and there is nothing to undo.
       if (wanted && wanted === (args.source || workingCopy.getCurrentChangeId())) {
         const same = await graph.getChange(wanted);
@@ -6819,8 +6824,7 @@ export async function createJJ(options) {
       // restore to "edit tip" lost `style.css`).
       const fileSnapshotBefore = await recordWorkingCopy();
 
-      // Support 'into' as alias for 'dest' (matches JJ CLI)
-      const dest = args.into || args.dest;
+      const dest = args.dest;
 
       // Default source to @ (working copy) if not provided
       const source = args.source || workingCopy.getCurrentChangeId();
@@ -6913,7 +6917,8 @@ export async function createJJ(options) {
       }
 
       // Update description of dest to indicate squash (middleware will sync to Git)
-      destChange.description += `\n\n(squashed from ${source.slice(0, 8)})`;
+      if (args.message) destChange.description = args.message;
+      else destChange.description += `\n\n(squashed from ${source.slice(0, 8)})`;
       await graph.updateChange(destChange);
       // The source is gone: the changes above it go onto its parents, as in abandon().
       const destBefore = changeSnapshot[destChangeId];
@@ -12596,7 +12601,7 @@ export async function createJJ(options) {
     sign: alias,
     simplifyParents: ['revision'],
     split: [...alias, 'target'],
-    squash: ['source', 'dest', 'into'],
+    squash: ['source', 'from', 'dest', 'into', 'to'],
     'tag.create': [...alias, 'target'],
     'tag.set': [...alias, 'target'],
     unabandon: alias,
@@ -12650,16 +12655,20 @@ export async function createJJ(options) {
     ],
     'bookmark.advance': [[...alias, 'target', 'to'], ['name']],
     'bookmark.create': [[...alias, 'target'], ['name']],
-    commit: [[], ['message', 'author', 'metadata', 'nextMessage', 'preserveSnapshot']],
-    describe: [
-      ['changeId', 'revision'],
-      ['message', 'author', 'metadata', 'preserveSnapshot'],
+    commit: [
+      [],
+      ['message', 'author', 'metadata', 'nextMessage', 'newMessage', 'preserveSnapshot'],
     ],
+    describe: [alias, ['message', 'author', 'metadata', 'preserveSnapshot']],
     metaedit: [alias, ['author', 'committer', 'description', 'message', 'resetChangeId']],
     redo: [[], []],
     restore: [['from'], ['to'], ['paths']],
     sign: [alias, ['backend', 'key']],
-    squash: [['source'], ['dest', 'into'], ['interactive']],
+    squash: [
+      ['source', 'from'],
+      ['dest', 'into', 'to'],
+      ['message', 'interactive'],
+    ],
     'tag.create': [[...alias, 'target'], ['name']],
     'tag.set': [[...alias, 'target'], ['name']],
     undo: [[], []],
