@@ -6783,7 +6783,7 @@ export async function createJJ(options) {
       if (wanted && wanted === (args.source || workingCopy.getCurrentChangeId())) {
         const same = await graph.getChange(wanted);
         if (!same) throw new JJError('CHANGE_NOT_FOUND', `Source change ${wanted} not found`);
-        return { ...same };
+        return { ...same, conflicts: [] };
       }
 
       // Capture disk state right before this squash mutates anything, so
@@ -11987,6 +11987,9 @@ export async function createJJ(options) {
         await contents.bytes(fromFiles[filePath]); // throws when it is not held
       }
       if (!isOnDisk) {
+        if (restoredPaths.length === 0) {
+          return { from: fromChangeId, to: toChangeId, restoredPaths };
+        }
         return await jj._restoreInto(toChangeId, fromChangeId, restoredPaths, !args.from);
       }
 
@@ -12060,7 +12063,7 @@ export async function createJJ(options) {
         ? await mergeParents(madeFrom(change), { id: toChangeId })
         : null;
       const from = merged || (await contentOf(await graph.getChange(fromChangeId)));
-      const names = restoredPaths.map(withoutLeadingSlash);
+      const names = [...new Set(restoredPaths.map(withoutLeadingSlash))];
       const old = await contentOf(change);
       /** @type {Record<string, string>} */
       const files = {};

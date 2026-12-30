@@ -156,6 +156,13 @@ describe('both sides', () => {
     expect([await files(ids.one), await files(ids.two)]).toEqual(before);
   });
 
+  it('restore({ to }) with no file to restore does nothing', async () => {
+    const before = await state();
+    const result = await jj.restore({ from: ids.two, to: ids.one, paths: ['none'] });
+    expect(result).toMatchObject({ to: ids.one, restoredPaths: [] });
+    expect(await state()).toEqual(before);
+  });
+
   it('restore({ to }) brings the change above to the disk', async () => {
     await jj.edit({ changeId: ids.one });
     await jj.write({ path: 'one.txt', data: 'new\n' });
@@ -191,7 +198,7 @@ describe('both sides', () => {
     const before = await state();
     const same = { source: ids.two, dest: 'a-b' };
     expect(await jj.squash(same)).toMatchObject({ changeId: ids.two, description: 'two' });
-    expect(await jj.squash({ into: '@' })).toMatchObject({ changeId: ids.three });
+    expect(await jj.squash({ into: '@' })).toMatchObject({ changeId: ids.three, conflicts: [] });
     expect(await state()).toEqual(before);
   });
 });
