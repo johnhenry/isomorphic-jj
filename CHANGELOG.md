@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Temporary files that a killed process left under `.jj` are deleted when the repository is opened, once
+  they are older than a day ([#89](https://github.com/johnhenry/isomorphic-jj/issues/89)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed

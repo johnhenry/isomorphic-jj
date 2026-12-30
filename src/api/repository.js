@@ -434,6 +434,7 @@ export async function createJJ(options) {
   const repairOnce = async () => {
     if (isRepaired) return;
     isRepaired = true;
+    await storage.removeLeftovers();
     for (const change of baseGraph.nodes.values()) separateFiles(change);
     // Not a part of the operation that is running.
     if (await addSeparated()) conflictsBefore = null;
