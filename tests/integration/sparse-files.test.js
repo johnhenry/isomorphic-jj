@@ -303,6 +303,18 @@ describe('commands that would change a file outside', () => {
   });
 });
 
+it.each([undefined, ['README']])(
+  'restore({ to }) also changes files outside, paths %j',
+  async (paths) => {
+    await jj.new();
+    await jj.sparse.set(SRC);
+    const before = onDisk();
+    await jj.restore({ from: one, to: two, paths });
+    expect((await recorded(two)).README).toBe('r1');
+    expect(onDisk().README).toBe(before.README);
+  }
+);
+
 describe('files outside stay on disk as they are', () => {
   const PATTERNS = { patterns: ['d/**'] };
   const HAND = {
@@ -384,5 +396,69 @@ describe('files outside stay on disk as they are', () => {
       expect((await recorded(base))['a.txt']).toBe('a');
       if (command === 'merge()') expect((await recorded(top))['a.txt']).toBe(files['a.txt']);
     });
+  });
+
+  const isSet = ({ description }) => description.startsWith('sparse set');
+  const back = {
+    'undo()': () => jj.undo(),
+    'new(), undo() and undo()': async () => {
+      await jj.new();
+      await jj.undo();
+      await jj.undo();
+    },
+    'merge(), undo() and undo()': async () => {
+      await jj.merge({ source: side });
+      await jj.undo();
+      await jj.undo();
+    },
+    'operations.restore()': async () => {
+      const operations = await jj.operations.list();
+      await jj.operations.restore({ operation: operations[operations.findIndex(isSet) + 1].id });
+    },
+    'new() and operations.restore()': async () => {
+      await jj.new({ parents: [side] });
+      const operations = await jj.operations.list();
+      await jj.operations.restore({ operation: operations[operations.findIndex(isSet) + 1].id });
+    },
+    'reset()': () => jj.sparse.reset(),
+  };
+
+  it.each(Object.keys(back))('also when the patterns are gone after %s', async (name) => {
+    await setUp();
+    await back[name]();
+    expect(await jj.sparse.list()).toEqual([]);
+    expect(others()).toEqual(HAND);
+    if (name === 'undo()') {
+      await jj.redo();
+      expect(await jj.sparse.list()).toEqual(PATTERNS.patterns);
+      expect(others()).toEqual(HAND);
+      await jj.undo();
+      expect(others()).toEqual(HAND);
+    } else if (name.endsWith('operations.restore()')) {
+      await jj.undo();
+      expect(others()).toEqual(HAND);
+      await jj.redo();
+      expect(others()).toEqual(HAND);
+    }
+    // The edits stay the user's own, and the change keeps its version.
+    expect((await jj.status()).notRecorded).toEqual(expect.arrayContaining(['a.txt']));
+    expect((await recorded(top))['a.txt']).toBe('a');
+    await jj.new({ parents: [one] });
+    expect(others()['a.txt']).toBe(HAND['a.txt']);
+    await jj.edit({ changeId: top });
+    expect(others()).toEqual(HAND);
+  });
+
+  it('also when a file has to take the place of their directory', async () => {
+    await setUp();
+    await jj.sparse.reset();
+    await jj.new({ parents: [one] });
+    const file = await describeAs('file', { x: 'file' });
+    await jj.new({ parents: [one] });
+    await describeAs('directory', { 'x/y': 'y' });
+    await jj.sparse.set({ patterns: ['x', 'd/**'] });
+    fs.writeFileSync(at('x/y'), 'only here');
+    await expect(jj.merge({ source: file })).rejects.toBeDefined();
+    expect(fs.readFileSync(at('x/y'), 'utf8')).toBe('only here');
   });
 });
