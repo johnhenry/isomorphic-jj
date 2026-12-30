@@ -1806,7 +1806,8 @@ Throws, and changes nothing:
   again.
 - `GIT_WORKTREE_NOT_SUPPORTED` in a directory made by `git worktree add`.
 - `GIT_FORMAT_NOT_SUPPORTED` for a Git repository with SHA-256 object IDs or a reftable.
-- `GIT_SPARSE_CHECKOUT` when `git sparse-checkout` left files out of the directory. The
+- `GIT_SPARSE_CHECKOUT` when `git sparse-checkout` left files out of the directory, or Git was
+  told to skip one that is missing (`git update-index --skip-worktree`). The
   next commit would delete them. All methods that make commits throw it too. Run
   `git sparse-checkout disable` first.
 
