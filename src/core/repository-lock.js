@@ -18,6 +18,10 @@ const DEAD = 3 * BEAT;
 /** ...and any other. Long, because a process that does one big thing has no beat meanwhile. */
 const SILENT = 30 * BEAT;
 const STEP = 100;
+/** How long to try again when the filesystem fails, for example with too many open files. */
+const PATIENCE = 5 * BEAT;
+/** Nothing can be written there. */
+const DENIED = ['EROFS', 'EACCES', 'EPERM'];
 
 /** @param {number} ms @returns {Promise<void>} */
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -62,6 +66,7 @@ export class RepositoryLock {
     this.timer = undefined;
     /** @type {Promise<void>} */
     this.beating = Promise.resolve();
+    this.isDenied = false;
   }
 
   /**
@@ -106,63 +111,133 @@ export class RepositoryLock {
    *   yet, or nothing can be written there
    */
   async take() {
-    const { promises } = this.fs;
-    const mine = randomHex(16);
-    const file = `${this.dir}/${mine}`;
+    const file = `${this.dir}/${randomHex(16)}`;
     /** What was last seen of each file, and for how long. @type {Map<string, any>} */
-    let seen = new Map();
+    const seen = new Map();
     let waited = 0;
+    let failed = 0;
+    let denied = 0;
     try {
-      await promises.stat(`${this.repoDir}/store/graph.json`);
-      await promises.mkdir(this.dir).catch((/** @type {any} */ error) => {
-        if (error.code !== 'EEXIST') throw error;
-      });
       for (;;) {
-        let others = await this.others();
-        if (others.length === 0) {
-          await promises.writeFile(file, this.beat(0), 'utf8');
-          others = await this.others(mine);
-          if (others.length === 0) return this.keep(file);
-          await promises.unlink(file);
-        }
         const step = STEP * (0.5 + Math.random());
-        /** @type {Map<string, any>} */
-        const now = new Map();
-        for (const name of others) {
-          const text = await promises
-            .readFile(`${this.dir}/${name}`, 'utf8')
-            .then(String, () => null);
-          if (text === null) continue;
-          const before = seen.get(name);
-          // Counted in steps, as the clock goes on while a computer sleeps.
-          const silent = before?.text === text ? before.silent + step : 0;
-          const owner = parse(text);
-          if (silent > SILENT || (silent > DEAD && isKnownDead(owner))) {
-            await promises.unlink(`${this.dir}/${name}`).catch(() => {});
-          } else now.set(name, { text, silent, owner });
-        }
-        seen = now;
-        if (waited > this.timeout) {
-          const { pid } = [...seen.values()][0]?.owner ?? {};
-          throw new JJError(
-            'LOCKED',
-            `Another ${pid ? `process (${pid})` : 'program'} is at work on this repository`,
-            {
-              path: this.dir,
-              ...(pid && { pid }),
-              suggestion:
-                'Try again when it is done, or wait longer with createJJ({ lockTimeout })',
+        try {
+          if (!(await this.hasRepository())) return null;
+          if (await this.tryToTake(file, seen, step)) {
+            this.isDenied = false;
+            return this.keep(file);
+          }
+          failed = 0;
+          if (waited > this.timeout) {
+            const { pid } = [...seen.values()][0]?.owner ?? {};
+            throw new JJError(
+              'LOCKED',
+              `Another ${pid ? `process (${pid})` : 'program'} is at work on this repository`,
+              {
+                path: this.dir,
+                ...(pid && { pid }),
+                suggestion:
+                  'Try again when it is done, or wait longer with createJJ({ lockTimeout })',
+              }
+            );
+          }
+        } catch (error) {
+          if (error.code === 'LOCKED') throw error;
+          // Windows says so for a moment too, while another program looks at a file.
+          if (DENIED.includes(error.code)) {
+            if (error.code === 'EROFS' || this.isDenied || ++denied > 2) {
+              this.isDenied = true;
+              return null;
             }
-          );
+          } else if ((failed += step) > Math.min(PATIENCE, this.timeout)) {
+            throw new JJError(
+              'LOCKED',
+              `The lock of this repository cannot be taken: ${error.message}`,
+              {
+                path: this.dir,
+                originalError: error.message,
+                suggestion: 'Nothing was changed. Try again when the cause is gone',
+              }
+            );
+          }
         }
         await sleep(step);
         waited += step;
       }
-    } catch (error) {
-      if (error.code === 'LOCKED') throw error;
-      await promises.unlink(file).catch(() => {});
-      return null;
+    } finally {
+      if (!this.isBeating) await this.drop(file);
     }
+  }
+
+  /**
+   * Take the file of this instance away. On Windows, another program that looks at it can
+   * prevent that for a moment. The others would wait for it as long as this process lives.
+   *
+   * @param {string} file
+   * @returns {Promise<void>}
+   */
+  async drop(file) {
+    const { promises } = this.fs;
+    for (let i = 0; i < 10; i++) {
+      try {
+        await promises.unlink(file);
+        return;
+      } catch (error) {
+        if (['ENOENT', 'ENOTDIR', 'EROFS'].includes(error.code)) return;
+        if (!(await promises.stat(file).catch(() => null))) return;
+        await sleep(STEP / 2);
+      }
+    }
+    await promises.writeFile(file, JSON.stringify({ released: true }), 'utf8').catch(() => {});
+  }
+
+  /** @returns {Promise<boolean>} Whether there is one, so that it can have a lock */
+  async hasRepository() {
+    try {
+      await this.fs.promises.stat(`${this.repoDir}/store/graph.json`);
+      return true;
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes(error.code)) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * @param {string} file - Of this instance
+   * @param {Map<string, any>} seen - Gets what the others wrote
+   * @param {number} step - The time since the last call
+   * @returns {Promise<boolean>} Whether this instance has the lock now
+   */
+  async tryToTake(file, seen, step) {
+    const { promises } = this.fs;
+    const mine = file.split('/').at(-1);
+    await promises.mkdir(this.dir).catch((/** @type {any} */ error) => {
+      if (error.code !== 'EEXIST') throw error;
+    });
+    let others = await this.others(mine);
+    if (others.length === 0) {
+      await promises.writeFile(file, this.beat(0), 'utf8');
+      others = await this.others(mine);
+      if (others.length === 0) return true;
+      await this.drop(file);
+    }
+    const before = new Map(seen);
+    seen.clear();
+    for (const name of others) {
+      const text = await promises.readFile(`${this.dir}/${name}`, 'utf8').then(String, () => null);
+      const last = before.get(name);
+      if (text === null) {
+        // Gone, or it cannot be read now: that says nothing about its owner.
+        if (last) seen.set(name, last);
+        continue;
+      }
+      // Counted in steps, as the clock goes on while a computer sleeps.
+      const silent = last?.text === text ? last.silent + step : 0;
+      const owner = parse(text);
+      if (owner.released || silent > SILENT || (silent > DEAD && isKnownDead(owner))) {
+        await promises.unlink(`${this.dir}/${name}`).catch(() => {});
+      } else seen.set(name, { text, silent, owner });
+    }
+    return false;
   }
 
   /** @param {number} n @returns {string} Content that is another one each time */
@@ -172,18 +247,32 @@ export class RepositoryLock {
 
   /** @param {string} file @returns {string} */
   keep(file) {
+    const { promises } = this.fs;
     let n = 0;
     const next = () => {
       this.timer = setTimeout(() => {
-        this.beating = beat().catch(() => {});
+        this.beating = beat();
       }, BEAT);
       this.timer.unref?.();
     };
     const beat = async () => {
-      // Not again when somebody took it for dead, as another one can have the lock now.
-      await this.fs.promises.stat(file);
-      if (!this.isBeating) return;
-      await this.fs.promises.writeFile(file, this.beat(++n), 'utf8');
+      try {
+        // Not again when somebody took it for dead, as another one can have the lock now.
+        await promises.stat(file);
+        if (!this.isBeating) return;
+        await promises.writeFile(file, this.beat(++n), 'utf8');
+      } catch (error) {
+        if (!this.isBeating) return;
+        if (error.code === 'ENOENT') {
+          console.warn(
+            'Another program took over the lock of this repository, as this one gave no sign ' +
+              'for 30 seconds. Both may have changed it at the same moment. ' +
+              'operations.list() shows what was done'
+          );
+          return;
+        }
+        // Too many open files, for example: the next one can work.
+      }
       if (this.isBeating) next();
     };
     this.isBeating = true;
@@ -197,11 +286,11 @@ export class RepositoryLock {
     this.isBeating = false;
     clearTimeout(this.timer);
     await this.beating; // which would make the file again
-    await this.fs.promises.unlink(file).catch(() => {});
+    await this.drop(file);
   }
 }
 
-/** @param {string} text @returns {{ pid?: number, host?: string }} */
+/** @param {string} text @returns {{ pid?: number, host?: string, released?: boolean }} */
 function parse(text) {
   try {
     return Object(JSON.parse(text));

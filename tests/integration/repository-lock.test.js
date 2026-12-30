@@ -5,6 +5,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
+import { jest } from '@jest/globals';
 import { createJJ } from '../../src/index.js';
 
 const INDEX = pathToFileURL(path.resolve('src/index.js')).href;
@@ -149,3 +150,106 @@ it('holds the lock during a long method, with a new content each second', async 
   await sleep(1200);
   expect(locks()).toEqual([]); // no beat after the end
 }, 20000);
+
+describe('when the filesystem fails', () => {
+  /** An fs where `fails` gives the error code for a call on a file of the lock, or nothing. */
+  const failing = (fails) => {
+    const promises = Object.create(fs.promises);
+    for (const name of ['mkdir', 'writeFile', 'readdir', 'stat', 'readFile', 'unlink']) {
+      promises[name] = async (...args) => {
+        const isLock = /[\\/]repo[\\/]lock/.test(String(args[0]));
+        const code = isLock && fails(name, String(args[0]));
+        if (code) throw Object.assign(new Error(`${code}: ${name}`), { code });
+        return fs.promises[name](...args);
+      };
+    }
+    return { ...fs, promises };
+  };
+
+  it.each(['EMFILE', 'EIO', 'EBUSY'])('%s: waits, and throws LOCKED at last', async (code) => {
+    let left = 3;
+    jj = await open({ fs: failing((name) => name === 'writeFile' && left-- > 0 && code) });
+    await jj.describe({ message: 'after some time' });
+    expect(left).toBeLessThan(0);
+    expect(locks()).toEqual([]);
+
+    const before = fs.readFileSync(path.join(dir, '.jj/repo/store/graph.json'), 'utf8');
+    for (const method of ['mkdir', 'writeFile', 'readdir']) {
+      let isOpen = false;
+      const files = failing((name) => isOpen && name === method && code);
+      jj = await open({ fs: files, lockTimeout: 300 });
+      isOpen = true;
+      await expect(jj.describe({ message: 'no' })).rejects.toMatchObject({ code: 'LOCKED' });
+    }
+    expect(fs.readFileSync(path.join(dir, '.jj/repo/store/graph.json'), 'utf8')).toBe(before);
+    expect(locks()).toEqual([]);
+  });
+
+  it.each(['EROFS', 'EACCES', 'EPERM'])('%s: works without a lock', async (code) => {
+    jj = await open({ fs: failing((name) => name === 'writeFile' && code) });
+    expect(await jj.log()).not.toHaveLength(0);
+    // Not when it is for a moment only.
+    if (code === 'EROFS') return;
+    let count = 0;
+    const seen = [];
+    jj = await open({ fs: failing((name) => name === 'writeFile' && count++ === 0 && code) });
+    jj.addEventListener('change:updating', () => seen.push(...locks()));
+    await jj.describe({ message: 'x' });
+    expect(seen).toHaveLength(1);
+  });
+
+  it('a file that cannot be deleted for a moment, or at all, holds up nobody', async () => {
+    for (const times of [3, Infinity]) {
+      let left = times;
+      jj = await open({ fs: failing((name) => name === 'unlink' && left-- > 0 && 'EBUSY') });
+      await jj.describe({ message: 'x' });
+      expect(locks()).toHaveLength(times === 3 ? 0 : 1);
+      const start = Date.now();
+      jj = await open();
+      await jj.describe({ message: 'y' });
+      expect(Date.now() - start).toBeLessThan(5000);
+      expect(locks()).toEqual([]);
+    }
+  });
+
+  it('goes on with the beats after one that failed', async () => {
+    let failed = 0;
+    let isHeld = false;
+    const files = failing((name) => {
+      if (!isHeld || !['stat', 'writeFile'].includes(name) || failed >= 2) return null;
+      failed++;
+      return 'EMFILE';
+    });
+    jj = await open({ fs: files });
+    const file = () => path.join(dir, '.jj/repo/lock', locks()[0]);
+    let texts;
+    const { recordOperation } = jj.oplog;
+    jj.oplog.recordOperation = async function (...args) {
+      isHeld = true;
+      const before = fs.readFileSync(file(), 'utf8');
+      await sleep(4500);
+      texts = [before, fs.readFileSync(file(), 'utf8')];
+      return recordOperation.apply(this, args);
+    };
+    await jj.describe({ message: 'long' });
+    expect(failed).toBe(2);
+    expect(texts[1]).not.toBe(texts[0]);
+    expect(locks()).toEqual([]);
+  });
+
+  it('says so when another program took the lock over', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { recordOperation } = jj.oplog;
+      jj.oplog.recordOperation = async function (...args) {
+        fs.unlinkSync(path.join(dir, '.jj/repo/lock', locks()[0]));
+        await sleep(2500);
+        return recordOperation.apply(this, args);
+      };
+      await jj.describe({ message: 'long' });
+      expect(warn.mock.calls.filter(([text]) => /took over the lock/.test(text))).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
