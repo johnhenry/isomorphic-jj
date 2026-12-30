@@ -467,15 +467,8 @@ export class RevsetEngine {
       }
       case 'symbol': {
         if (!/^[0-9a-f]{32}$/.test(node.value)) {
-          const named = await this.findNamed(node.value);
-          if (named.length > 1) {
-            throw new JJError(
-              'AMBIGUOUS_ID',
-              `"${node.value}" is the beginning of ${named.length} IDs: ${named.join(', ')}`,
-              { expression: node.value, matches: named, suggestion: 'Use a longer beginning' }
-            );
-          }
-          if (named.length === 1) return await this.applySuffix(named, node.dir, node.depth);
+          const named = await this.findOne(node.value);
+          if (named) return await this.applySuffix([named], node.dir, node.depth);
           throw new JJError('INVALID_REVSET', `Invalid revset expression: ${node.value}`, {
             expression: node.value,
             suggestion: this._suggestion(),
@@ -532,6 +525,22 @@ export class RevsetEngine {
   }
 
   /**
+   * @param {string} name
+   * @returns {Promise<string|undefined>} The one change of that name
+   */
+  async findOne(name) {
+    const named = await this.findNamed(name);
+    if (named.length > 1) {
+      throw new JJError(
+        'AMBIGUOUS_ID',
+        `"${name}" is the beginning of ${named.length} IDs: ${named.join(', ')}`,
+        { expression: name, matches: named, suggestion: 'Use a longer beginning' }
+      );
+    }
+    return named[0];
+  }
+
+  /**
    * Apply a run of '-' (parents) or '+' (children) suffix operators to a seed
    * set, stepping generation-by-generation exactly like the previous
    * `@(-+)$` / `x(-+)$` handling.
@@ -561,8 +570,8 @@ export class RevsetEngine {
    * @returns {Promise<string[]>}
    */
   async evalRange(base, tip) {
-    base = (await this.findNamed(base))[0] ?? base;
-    tip = (await this.findNamed(tip))[0] ?? tip;
+    base = (await this.findOne(base)) ?? base;
+    tip = (await this.findOne(tip)) ?? tip;
     const baseChange = await this.graph.getChange(base);
     const tipChange = await this.graph.getChange(tip);
 

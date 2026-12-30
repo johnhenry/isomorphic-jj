@@ -130,7 +130,10 @@ describe('in a revset', () => {
     expect(await found(`${ids.two.slice(0, 12)}-`)).toEqual(['one']);
     const twice = `${ids.two.slice(0, 31)}${ids.two.endsWith('0') ? '1' : '0'}`;
     await jj.graph.addChange({ ...(await jj.graph.getChange(ids.two)), changeId: twice });
-    await expect(found(ids.two.slice(0, 31))).rejects.toMatchObject({ code: 'AMBIGUOUS_ID' });
+    const short = ids.two.slice(0, 31);
+    for (const expression of [short, `${short}-`, `${short}..v1`, `v1..${short}`, `..${short}`]) {
+      await expect(found(expression)).rejects.toMatchObject({ code: 'AMBIGUOUS_ID' });
+    }
   });
 
   it('no other name', async () => {
