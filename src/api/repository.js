@@ -1817,6 +1817,79 @@ export async function createJJ(options) {
     return merged === mergeLines(old, theirs, ours) ? merged : null;
   };
 
+  /** The sides of conflicts from mergeFiles(), by path and markers. @type {Map<string, any>} */
+  const sidesOfMarked = new Map();
+
+  /**
+   * @param {string} name
+   * @param {string|undefined} entry
+   * @returns {Promise<any>} The sides of the conflict whose markers the file has, as they are
+   */
+  const originalSides = async (name, entry) => {
+    if (entry === undefined || !isMarked(entry)) return null;
+    const known = sidesOfMarked.get(`${name}\0${entry}`);
+    if (known) return known;
+    await conflicts.load();
+    for (const conflict of conflicts.listConflicts()) {
+      if (conflict.path !== name || conflict.files || conflict.sides?.versions) continue;
+      if ((await markersOf(conflict)) === entry) return conflict.sides;
+    }
+    return null;
+  };
+
+  /**
+   * Merge a file that has the markers of an unresolved conflict on some side, without putting
+   * markers into markers. As in jj, a conflict stands for `ours - base + theirs`: what is
+   * added on one side and taken away on another goes, and so does a change that both made.
+   *
+   * @param {string} name
+   * @param {string|undefined} old
+   * @param {string|undefined} ours
+   * @param {string|undefined} theirs
+   * @returns {Promise<Array<string|undefined>|null>} The base and the two sides to merge
+   *   instead, or null when there are not two
+   */
+  const withoutMarkers = async (name, old, ours, theirs) => {
+    /** @type {any[]} */
+    const originals = [];
+    for (const entry of [old, ours, theirs]) originals.push(await originalSides(name, entry));
+    if (originals.every((sides) => sides === null)) return null;
+    const [below, left, right] = [old, ours, theirs].map((entry, index) => {
+      const sides = originals[index];
+      return sides
+        ? { added: [sides.left, sides.right], removed: [sides.base] }
+        : { added: [entry], removed: [] };
+    });
+    const added = [...left.added, ...right.added, ...below.removed];
+    const removed = [...left.removed, ...right.removed, ...below.added];
+    const isTwice = (/** @type {any[]} */ list, /** @type {any} */ item) =>
+      list.indexOf(item) !== list.lastIndexOf(item);
+    for (const entry of [...removed]) {
+      if (!added.includes(entry)) continue;
+      added.splice(added.indexOf(entry), 1);
+      removed.splice(removed.indexOf(entry), 1);
+    }
+    for (const entry of [...removed]) {
+      const same = added.find((side) => isTwice(added, side));
+      if (!isTwice(removed, entry) || !added.some((side) => isTwice(added, side))) continue;
+      added.splice(added.lastIndexOf(same), 1);
+      removed.splice(removed.lastIndexOf(entry), 1);
+    }
+    // Two that changed different lines are one.
+    for (let index = 1; added.length > 2 && index < added.length; index++) {
+      for (const entry of removed) {
+        const merged = mergeCleanly(entry, added[index - 1], added[index]);
+        if (merged === null) continue;
+        added.splice(index - 1, 2, merged);
+        removed.splice(removed.indexOf(entry), 1);
+        index = 0;
+        break;
+      }
+    }
+    if (added.length === 1) return [added[0], added[0], added[0]];
+    return added.length === 2 ? [removed[0], added[0], added[1]] : null;
+  };
+
   /**
    * Three-way merge of the files of two changes. Edits to different lines of a text are
    * put together. Otherwise there is a conflict: it is recorded, and a text gets markers.
@@ -1836,7 +1909,18 @@ export async function createJJ(options) {
     );
     const [baseFiles, leftFiles, rightFiles] = sides;
     for (const name of new Set(sides.flatMap((side) => [...side.keys()]))) {
-      const [old, ours, theirs] = sides.map((side) => side.get(name));
+      let [old, ours, theirs] = sides.map((side) => side.get(name));
+      if (ours !== old && theirs !== old && ours !== theirs) {
+        const originals = await withoutMarkers(name, old, ours, theirs);
+        if (originals) {
+          [old, ours, theirs] = originals;
+          for (const [index, side] of sides.entries()) {
+            const original = originals[index];
+            if (original === undefined) side.delete(name);
+            else side.set(name, original);
+          }
+        }
+      }
       let entry = ours === old ? theirs : ours;
       if (ours !== old && theirs !== old && ours !== theirs) {
         const merged = mergeCleanly(old, ours, theirs);
@@ -1863,11 +1947,14 @@ export async function createJJ(options) {
       leftChange: left.id,
       rightChange: right.id,
     });
-    for (const conflict of found) {
-      if (store) await conflicts.addConflict(conflict);
+    for (const [index, detected] of found.entries()) {
+      // The same one can be there already, when this is done again after a stop.
+      const conflict = store ? (await storeConflicts([detected]))[0] : detected;
+      found[index] = conflict;
       // Markers only make sense in text. Anything else keeps its version.
       if (!(await isTextConflict(conflict))) continue;
       files[conflict.path] = await markersOf(conflict);
+      sidesOfMarked.set(`${conflict.path}\0${files[conflict.path]}`, conflict.sides);
     }
     for (const name of both) {
       const conflict = conflicts.createPathConflict(name, base, left, right);
@@ -4696,6 +4783,7 @@ export async function createJJ(options) {
       /** @type {any[]} */
       let detectedConflicts = [];
       const contentChanged = Boolean(oldParentChange);
+      const ownConflicts = (await conflictsIn(changeId)).filter((conflict) => !conflict.files);
       if (oldParentChange) {
         const base = await mergeParents(madeFrom(change));
         const own = await modesOf(change);
@@ -4715,6 +4803,7 @@ export async function createJJ(options) {
       change.parents = [newParent];
       await graph.updateChange(change);
       detectedConflicts.push(...(await rebaseChangesAbove(changeSnapshot, [changeId])));
+      await dropConflicts(ownConflicts);
 
       // Issue #48 (R2): the AFTER state, for landing exactly on THIS op
       // when nothing later also touches conflicts — see
@@ -6883,6 +6972,11 @@ export async function createJJ(options) {
         [destChangeId]: structuredClone(destChange),
       };
 
+      const ownConflicts = [
+        ...(await conflictsIn(source)),
+        ...(await conflictsIn(destChangeId)),
+      ].filter((conflict) => !conflict.files);
+
       // Mark source as abandoned
       sourceChange.abandoned = true;
       await graph.updateChange(sourceChange);
@@ -6930,6 +7024,7 @@ export async function createJJ(options) {
         ...(sourceParentId && { [source]: sourceParents }),
       });
       detectedConflicts.push(...above);
+      await dropConflicts(ownConflicts);
 
       let newWorkingCopyId = currentWorkingCopyId;
       /** @type {any} */

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `rebase()`, `squash()`, `new()` with several parents and `revert()` of a file that already has the
+  markers of an unresolved conflict go on from the sides of that conflict, as `jj` does. They put
+  markers inside markers. A conflict that is gone from all changes this way is gone from
+  `conflicts.list()` too ([#123](https://github.com/johnhenry/isomorphic-jj/issues/123)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed
