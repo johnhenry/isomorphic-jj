@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `createJJ({ followHead: true })`: after a commit made with Git, a switch to another branch or a
+  `git reset`, the next command first imports what is new and puts a new change on top of `HEAD`, as
+  `jj` does. Off by default, where the methods that make commits throw `GIT_HEAD_MOVED` as before.
+  The next major version will turn it on ([#155](https://github.com/johnhenry/isomorphic-jj/issues/155)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed

@@ -354,6 +354,13 @@ export interface CreateJJOptions {
    * Defaults to `true`; set `false` to only track files written via jj.write().
    */
   autoSnapshot?: boolean;
+  /**
+   * After a commit made with Git, or a switch to another branch, put a new working-copy
+   * change on top of that commit before the next command, as `jj` does. Defaults to `false`,
+   * where the methods that make commits throw `GIT_HEAD_MOVED`. The next major version will
+   * default to `true`.
+   */
+  followHead?: boolean;
 }
 
 /**
