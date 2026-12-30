@@ -972,7 +972,7 @@ Restore paths from another revision.
 }
 ```
 
-Files that `from` does not have stay as they are. With `to`, the changes above that one follow.
+Files that `from` does not have stay as they are; `jj restore` removes them ([#165](https://github.com/johnhenry/isomorphic-jj/issues/165)). With `to`, the changes above that one follow.
 
 **Returns**: `Promise<{ from: string, to: string, restoredPaths: string[] }>`, and `conflicts` when there are any
 

@@ -12,8 +12,8 @@
   working copy and answered `to`
   ([#164](https://github.com/johnhenry/isomorphic-jj/issues/164)).
 - `diff({ from })` and `diff({ to })` with the ID of the working copy see edits on disk that are
-  not recorded yet. `squash()` of a change into itself throws `INVALID_ARGUMENT`, and added a line
-  to its description before
+  not recorded yet, and what `write()` wrote. `squash()` of a change into itself does nothing, as
+  in `jj`. It marked the change as abandoned and added a line to its description
   ([#164](https://github.com/johnhenry/isomorphic-jj/issues/164)).
 - `info/exclude` of the main repository is read in a linked Git worktree too
   ([#159](https://github.com/johnhenry/isomorphic-jj/issues/159)).

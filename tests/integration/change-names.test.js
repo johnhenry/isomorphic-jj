@@ -116,7 +116,7 @@ describe('in a revset', () => {
     ['a-b-', ['one']],
     ['a-b+', ['three']],
     ['v1 | @', ['three', 'two']],
-    ['v1..@', ['three']],
+    ['first..v1', ['two']],
     ['..v1 & descendants(first)', ['one', 'two']],
     ['connected(first | @)', ['one', 'three', 'two']],
     ['a-b ~ v1', []],
@@ -177,11 +177,18 @@ describe('both sides', () => {
     );
   });
 
-  it('squash() of a change into itself throws', async () => {
+  it('diff({ from }) and diff({ to }) have what write() wrote', async () => {
+    await jj.write({ path: 'late.txt', data: 'late' });
+    const late = (status) => expect.objectContaining({ path: 'late.txt', status });
+    expect((await jj.diff({ from: '@', to: '@-' })).files).toContainEqual(late('deleted'));
+    expect((await jj.diff({ from: '@-', to: '@' })).files).toContainEqual(late('added'));
+  });
+
+  it('squash() of a change into itself does nothing', async () => {
     const before = await state();
     const same = { source: ids.two, dest: 'a-b' };
-    await expect(jj.squash(same)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await expect(jj.squash({ into: '@' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await jj.squash(same)).toMatchObject({ changeId: ids.two, description: 'two' });
+    expect(await jj.squash({ into: '@' })).toMatchObject({ changeId: ids.three });
     expect(await state()).toEqual(before);
   });
 });

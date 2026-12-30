@@ -6779,11 +6779,11 @@ export async function createJJ(options) {
       await userConfig.load();
 
       const wanted = args.into || args.dest;
+      // As in jj: nothing changes, and there is nothing to undo.
       if (wanted && wanted === (args.source || workingCopy.getCurrentChangeId())) {
-        throw new JJError('INVALID_ARGUMENT', 'squash() needs two different changes', {
-          changeId: wanted,
-          suggestion: 'Leave out dest to squash the working copy into its parent',
-        });
+        const same = await graph.getChange(wanted);
+        if (!same) throw new JJError('CHANGE_NOT_FOUND', `Source change ${wanted} not found`);
+        return { ...same };
       }
 
       // Capture disk state right before this squash mutates anything, so
@@ -11736,14 +11736,18 @@ export async function createJJ(options) {
         fromChangeId = toChange.parents && toChange.parents.length > 0 ? toChange.parents[0] : null;
       }
 
-      const fromFiles = args.from
-        ? (await graph.getChange(fromChangeId))?.fileSnapshot || {}
-        : (await mergeParents(madeFrom(toChange))).fileSnapshot;
       // Diffing the working copy includes writes not yet recorded on the change.
       // Reading them here records nothing, so undo history is unaffected.
-      const toFiles = args.to
-        ? toChange.fileSnapshot || {}
-        : { ...toChange.fileSnapshot, ...(await snapshotFilesystem()) };
+      const filesNow = async (/** @type {any} */ change) => {
+        const recorded = change?.fileSnapshot || {};
+        if (change?.changeId !== workingCopy.getCurrentChangeId()) return recorded;
+        const disk = await contentWith(change, await snapshotFilesystem());
+        return { ...recorded, ...disk.fileSnapshot };
+      };
+      const fromFiles = args.from
+        ? await filesNow(await graph.getChange(fromChangeId))
+        : (await mergeParents(madeFrom(toChange))).fileSnapshot;
+      const toFiles = await filesNow(toChange);
 
       // Find all paths that changed
       const allPaths = new Set([...Object.keys(fromFiles), ...Object.keys(toFiles)]);
@@ -11954,7 +11958,7 @@ export async function createJJ(options) {
         throw new JJError('CHANGE_NOT_FOUND', `Target change ${toChangeId} not found`);
       }
       const isOnDisk = toChangeId === workingCopy.getCurrentChangeId();
-      if (!isOnDisk) await autoSnapshotWorkingCopy(); // `from` can be what is on disk
+      if (!isOnDisk) await recordWorkingCopy(); // `from` can be what is on disk
 
       // Default 'from' to parent
       let fromChangeId = args.from;
