@@ -881,6 +881,47 @@ export async function createJJ(options) {
   };
 
   /**
+   * Throw unless a file or directory can be put at a name: with a file where a directory has to
+   * be, or the other way round, the filesystem refuses it. Empty directories go away. Called
+   * before an operation is recorded.
+   *
+   * @param {string} name - Where it goes to
+   * @param {string} verb - For the error: what cannot be done
+   * @param {any} [source] - The stats of a directory that is moved there. It can only take the
+   *   place of nothing, or of itself in other letters
+   * @returns {Promise<void>}
+   */
+  const assertPlace = async (name, verb, source) => {
+    const refuse = (/** @type {string} */ because, /** @type {string} */ inTheWay) => {
+      throw new JJError('INVALID_PATH', `Cannot ${verb}: ${because}`, {
+        path: name,
+        inTheWay,
+        suggestion: `Move or remove ${inTheWay} first, or take another name`,
+      });
+    };
+    const isSource = (/** @type {any} */ stats) =>
+      Boolean(source?.ino) && stats.ino === source.ino && stats.dev === source.dev;
+    const parts = name.split('/');
+    for (const end of parts.keys()) {
+      if (end === 0) continue;
+      const above = parts.slice(0, end).join('/');
+      const stats = await fs.promises.stat(path.join(dir, above)).catch(() => null);
+      if (!stats) break;
+      if (!stats.isDirectory()) refuse(`${above} is a file`, above);
+      if (isSource(stats)) refuse(`${name} is in that directory`, above);
+    }
+    const there = await contents.lstat(path.join(dir, name));
+    if (!there || isSource(there)) return;
+    if (!there.isDirectory()) {
+      if (source) refuse(`${name} is a file`, name);
+      return;
+    }
+    // One that the last file was taken out of, as Git and jj take it away.
+    await contents.removeEmptyDirectories(path.join(dir, name));
+    if (await contents.lstat(path.join(dir, name))) refuse(`${name} is a directory`, name);
+  };
+
+  /**
    * Record an operation for a file that is about to be written, with what is on disk now.
    * The content that is replaced may be nowhere else.
    *
@@ -891,6 +932,7 @@ export async function createJJ(options) {
   const recordBeforeWriting = async ({ path: filePath, track }) => {
     const isInRepository = isWorkingCopyPath(withoutLeadingSlash(filePath));
     const written = isInRepository ? await resolveInRepository(filePath, true) : [filePath];
+    await assertPlace(String(written.at(-1)), `write ${filePath}`);
     const fileSnapshot = await snapshotFilesystem({ replaces: written });
     const out = await staysOut(written, track);
     const directory = filePath.split('/').slice(0, -1).join('/');
@@ -900,9 +942,6 @@ export async function createJJ(options) {
       const { mtime, size, mode } = await contents.lstat(`${dir}/${filePath}`);
       await workingCopy.trackFile(filePath, { mtime, size, mode }, { settled: track === true });
     };
-    // One that the last file was taken out of, as Git and jj take it away.
-    await contents.removeEmptyDirectories(`${dir}/${written.at(-1)}`);
-    if ((await contents.lstat(`${dir}/${written.at(-1)}`))?.isDirectory()) return finish;
     await workingCopy.expectFiles(written.filter((name) => !out.includes(name)));
     await oplog.recordOperation({
       timestamp: new Date().toISOString(),
@@ -1059,6 +1098,17 @@ export async function createJJ(options) {
     if (untracked.length === 0) return;
     console.warn(
       `Replaced files that nothing tracked: ${listNames(untracked)}. ${wayBack} brings them back`
+    );
+  };
+
+  /**
+   * @param {string[]} names - Files that nothing tracks, and that go
+   * @param {string} wayBack
+   */
+  const warnRemoved = (names, wayBack) => {
+    if (names.length === 0) return;
+    console.warn(
+      `Removed files that nothing tracks: ${listNames(names)}. ${wayBack} brings them back`
     );
   };
 
@@ -1264,6 +1314,13 @@ export async function createJJ(options) {
     const plan = await planSync(snapshot, legacy, recorded, remove);
     const { writes, deletes, kept, waiting } = plan;
     await warnReplaced(plan.replaced, wayBack);
+    const tracked = new Set(await workingCopy.listFiles());
+    warnRemoved(
+      deletes.filter(
+        (name) => remove.includes(name) && !tracked.has(name) && !plan.replaced.includes(name)
+      ),
+      wayBack
+    );
     for (const filePath of invalid) kept.push({ path: filePath, reason: 'invalid' });
     await workingCopy.expectFiles(writes);
     const isOwn = (/** @type {{ reason: string }} */ { reason }) =>
@@ -4528,12 +4585,22 @@ export async function createJJ(options) {
       await resolveInRepository(args.to);
 
       // Check if source file exists
-      if (!(await contents.lstat(fromPath))) {
+      const source = await contents.lstat(fromPath);
+      if (!source) {
         throw new JJError('FILE_NOT_FOUND', `Source file not found: ${args.from}`, {
           path: args.from,
           suggestion: 'Check that the source file exists',
         });
       }
+
+      const isDirectory = source.isDirectory();
+      if (isDirectory && `${args.to}/`.startsWith(`${args.from}/`)) {
+        throw new JJError('INVALID_PATH', `Cannot move ${args.from} into itself: ${args.to}`, {
+          path: args.to,
+        });
+      }
+      const verb = `move ${args.from} to ${args.to}`;
+      await assertPlace(withoutLeadingSlash(args.to), verb, isDirectory ? source : undefined);
 
       // Ensure destination directory exists
       const toDir = toPath.substring(0, toPath.lastIndexOf('/'));
@@ -4553,11 +4620,6 @@ export async function createJJ(options) {
       const fileSnapshotBefore = await snapshotFilesystem({
         replaces: [args.from, args.to],
       });
-      if (!(await contents.lstat(fromPath))?.isDirectory()) {
-        await contents.removeEmptyDirectories(toPath);
-      }
-
-      const isDirectory = (await contents.lstat(fromPath))?.isDirectory();
       const from = withoutLeadingSlash(args.from);
       const to = withoutLeadingSlash(args.to);
       // A directory moves with the files in it. Those that nothing tracks stay so, until the
@@ -4582,6 +4644,10 @@ export async function createJJ(options) {
             'undo() before that takes the move back'
         );
       }
+      const untracked = isDirectory
+        ? (await workingCopy.walk()).filter((name) => name.startsWith(`${from}/`))
+        : [from];
+      const wereIgnored = await ignoredOnDisk(untracked.filter((name) => !wasTracked.has(name)));
       await workingCopy.expectFiles(targets.filter((name) => !out.includes(name)));
       await oplog.recordOperation({
         timestamp: new Date().toISOString(),
@@ -4607,6 +4673,21 @@ export async function createJJ(options) {
           to: args.to,
           error: error.message,
         });
+      }
+
+      // Now, as a .gitignore can have moved too.
+      const newNames = [...wereIgnored]
+        .filter((name) => !intoChange.includes(name))
+        .map((name) => [name, to + name.slice(from.length)]);
+      const stillIgnored = await ignoredOnDisk(newNames.map(([, name]) => name));
+      const notIgnored = newNames.filter(([, name]) => !stillIgnored.has(name));
+      if (notIgnored.length > 0 && !args.track) {
+        const pairs = notIgnored.map(([old, name]) => `${old} to ${name}`);
+        console.warn(
+          `Ignored files moved to a name that .gitignore does not have: ${listNames(pairs)}. The ` +
+            'next command that records the change puts them in it, and in its commit. undo() ' +
+            'before that takes the move back'
+        );
       }
 
       // Update working copy tracking
@@ -4892,27 +4973,30 @@ export async function createJJ(options) {
 
       // Get file stats before removing
       const stats = await lstat(fs, fullPath);
+      if (stats.isDirectory()) {
+        throw new JJError('INVALID_PATH', `Cannot remove ${args.path}: it is a directory`, {
+          path: args.path,
+          suggestion: 'Call remove() for each file in it',
+        });
+      }
 
       const fileSnapshotBefore = await snapshotFilesystem({
         replaces: [args.path],
       });
 
-      // Not for a directory, which unlink() below refuses.
-      if (!(await contents.lstat(fullPath))?.isDirectory()) {
-        await oplog.recordOperation({
-          timestamp: new Date().toISOString(),
-          user: await getUserOplogInfo(),
-          description: `remove ${args.path}`,
-          parents: [],
-          view: {
-            bookmarks: {},
-            remoteBookmarks: {},
-            heads: await computeCurrentHeads(),
-            workingCopy: workingCopy.getCurrentChangeId(),
-            fileSnapshot: fileSnapshotBefore,
-          },
-        });
-      }
+      await oplog.recordOperation({
+        timestamp: new Date().toISOString(),
+        user: await getUserOplogInfo(),
+        description: `remove ${args.path}`,
+        parents: [],
+        view: {
+          bookmarks: {},
+          remoteBookmarks: {},
+          heads: await computeCurrentHeads(),
+          workingCopy: workingCopy.getCurrentChangeId(),
+          fileSnapshot: fileSnapshotBefore,
+        },
+      });
 
       // Remove the file
       await fs.promises.unlink(fullPath);
