@@ -15,8 +15,8 @@
 
 ### Changed
 
-- `tag.create()`, `tag.set()` and `bookmark.set()` throw `CHANGE_NOT_FOUND` for a change that does
-  not exist. They stored it.
+- `new()`, `tag.create()`, `tag.set()` and the `bookmark` methods throw `CHANGE_NOT_FOUND` for a
+  change that does not exist. They stored it.
 
 ### Fixed
 
