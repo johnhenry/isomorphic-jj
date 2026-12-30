@@ -215,15 +215,27 @@ export class WorkingCopy {
    *   tracked as long as nothing ignores it, until a change has it. See dropIgnored() in
    *   repository.js
    */
-  async trackFile(path, fileState, { settled = true } = {}) {
-    path = validatePath(path); // Normalize path
+  async trackFile(path, fileState, options) {
+    await this.trackFiles([[path, fileState]], options);
+  }
 
+  /**
+   * As trackFile(), for many files. It saves the state once.
+   *
+   * @param {Iterable<[string, Object]>} files - path and file state of each
+   * @param {{ settled?: boolean }} [options]
+   */
+  async trackFiles(files, { settled = true } = {}) {
+    const states = Array.from(files, ([path, state]) => [validatePath(path), state]);
+    if (states.length === 0) return;
     if (!this.state) {
       await this.load();
     }
 
-    this.state.fileStates[path] = { ...fileState, ...(settled && { settled }) };
-    this.disown(path);
+    for (const [path, state] of /** @type {[string, Object][]} */ (states)) {
+      this.state.fileStates[path] = { ...state, ...(settled && { settled }) };
+      this.disown(path);
+    }
     await this.save();
   }
 

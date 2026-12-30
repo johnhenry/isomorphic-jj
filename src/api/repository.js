@@ -1582,6 +1582,8 @@ export async function createJJ(options) {
         blocked.push(filePath);
       }
     }
+    /** @type {string[]} */
+    const gone = [];
     for (const filePath of deletes) {
       if (kept.some((file) => file.path === filePath)) continue;
       try {
@@ -1591,8 +1593,9 @@ export async function createJJ(options) {
       } catch (error) {
         // Already gone / inaccessible — fine, we just want it absent.
       }
-      await workingCopy.untrackFile(filePath);
+      gone.push(filePath);
     }
+    await workingCopy.untrackFiles(gone);
     for (const filePath of linksLast(blocked, snapshot)) {
       await contents.removeEmptyDirectories(path.join(dir, filePath));
       if ((await contents.lstat(path.join(dir, filePath)))?.isDirectory()) {
@@ -1610,22 +1613,23 @@ export async function createJJ(options) {
       }
     }
     const notOurs = new Set(kept.filter(isOwn).map((file) => file.path));
+    /** @type {string[]} */
+    const untrack = [];
+    /** @type {Map<string, any>} */
+    const track = new Map();
     for (const filePath of Object.keys(snapshot)) {
       if (notOurs.has(filePath)) continue;
       if (untracked.includes(filePath)) {
-        // Brought back as it was.
-        await workingCopy.untrackFile(filePath);
+        untrack.push(filePath); // brought back as it was
         continue;
       }
       const fullPath = path.join(dir, filePath);
       const stats = await contents.lstat(fullPath);
       if (!stats || stats.isDirectory()) continue; // kept
-      await workingCopy.trackFile(filePath, {
-        mtime: stats.mtime,
-        size: stats.size,
-        mode: stats.mode,
-      });
+      track.set(filePath, { mtime: stats.mtime, size: stats.size, mode: stats.mode });
     }
+    await workingCopy.untrackFiles(untrack);
+    await workingCopy.trackFiles(track);
     noteOwn();
     await settleOwn(ownNow, await putBackLeftOut());
     return kept.map((file) => file.path);
@@ -10327,17 +10331,23 @@ export async function createJJ(options) {
         conflictsSnapshotAfter,
       });
 
-      for (const write of writes) await write();
-
-      // Track the files the merge added, or undo() would leave them behind. The
+      // Track the files the merge adds, or undo() would leave them behind. The
       // next snapshot of the working copy still has to find them new.
       const trackedFiles = new Set(await workingCopy.listFiles());
-      for (const filePath of rightFiles.keys()) {
-        if (trackedFiles.has(filePath) || !isWorkingCopyPath(filePath)) continue;
-        if (!isInSparse(filePath)) continue;
+      const untrackedFiles = [...rightFiles.keys()].filter(
+        (name) => !trackedFiles.has(name) && isWorkingCopyPath(name) && isInSparse(name)
+      );
+      await workingCopy.expectFiles(untrackedFiles);
+      for (const write of writes) await write();
+
+      /** @type {Map<string, any>} */
+      const track = new Map();
+      for (const filePath of untrackedFiles) {
         const stats = await contents.lstat(path.join(dir, filePath));
-        if (stats) await workingCopy.trackFile(filePath, { size: NOT_RECORDED, mode: stats.mode });
+        if (stats) track.set(filePath, { size: NOT_RECORDED, mode: stats.mode });
       }
+      await workingCopy.untrackFiles(untrackedFiles.filter((name) => !track.has(name)));
+      await workingCopy.trackFiles(track);
       await settleOwn();
 
       return {
@@ -13002,12 +13012,19 @@ export async function createJJ(options) {
         }
         await workingCopy.untrackFile(name);
       }
-      for (const filePath of linksLast(restoredPaths, fromFiles)) {
-        // Not through a link that has the name now, but in its place.
-        const fullPath = path.join(dir, filePath);
-        await contents.write(fullPath, fromFiles[filePath], workingCopy.modeOf(filePath));
-        const { mtime, size, mode } = await contents.lstat(fullPath);
-        await workingCopy.trackFile(withoutLeadingSlash(filePath), { mtime, size, mode });
+      await workingCopy.expectFiles(names);
+      /** @type {Map<string, any>} */
+      const written = new Map();
+      try {
+        for (const filePath of linksLast(restoredPaths, fromFiles)) {
+          // Not through a link that has the name now, but in its place.
+          const fullPath = path.join(dir, filePath);
+          await contents.write(fullPath, fromFiles[filePath], workingCopy.modeOf(filePath));
+          const { mtime, size, mode } = await contents.lstat(fullPath);
+          written.set(withoutLeadingSlash(filePath), { mtime, size, mode });
+        }
+      } finally {
+        await workingCopy.trackFiles(written);
       }
       await settleOwn();
 
