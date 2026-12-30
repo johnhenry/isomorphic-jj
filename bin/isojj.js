@@ -221,6 +221,12 @@ Examples:
   isojj tag.set --name v1.0 --changeId abc123
 `;
 
+/** Commands that rewrite the working copy, or undo, when no change is named. */
+const REWRITES = [
+  ...['abandon', 'absorb', 'amend', 'commit', 'describe', 'metaedit', 'redo', 'restore'],
+  ...['sign', 'squash', 'undo', 'unsign'],
+];
+
 /**
  * Find the repository root by searching `startDir` and its parents for a
  * `.jj` entry, mirroring how `git`/`jj` locate a repo from any subdirectory.
@@ -361,7 +367,7 @@ export async function run(argv, io = {}) {
     // Map CLI flags to API options. Every parsed flag is passed through so new
     // commands work without special-casing; a few common shorthands are then
     // normalized on top.
-    const { dir: _dir, json: _json, _positional, ...passthrough } = opts;
+    const { dir: _dir, json: _json, m: _m, r: _r, _positional, ...passthrough } = opts;
     const apiOpts = { ...passthrough };
 
     // Common shorthand mappings
@@ -388,6 +394,9 @@ export async function run(argv, io = {}) {
         !apiOpts.message
       ) {
         apiOpts.message = first;
+      } else if (REWRITES.includes(command)) {
+        // Not the working copy, when the user named something else.
+        throw new Error(`${command} does not take "${first}". See 'isojj help'`);
       }
     }
 

@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.2.0 — 2026-12-30 — Names that a method does not know
+
+### Changed
+
+- **Some calls that ran now throw `INVALID_ARGUMENT`, and change nothing.** These methods take the
+  working copy when no change is named, and a name they did not know looked like that:
+  `abandon({ id })` abandoned the working copy, and `squash({ from, into })` squashed it instead of
+  `from`. An unknown name throws now, unless every change that the method takes is named. So do
+  `restore()`, `describe()`, `amend()`, `metaedit()`, `commit()`, `sign()`, `unsign()`, `absorb()`,
+  `bookmark.create()`, `bookmark.advance()`, `tag.create()` and `tag.set()`. The error names the
+  word and what the method takes.
+- `undo()` and `redo()` refuse arguments. `undo({ count })` and `undo({ steps })` had no effect: one
+  operation was undone. Call it once for each operation
+  ([#80](https://github.com/johnhenry/isomorphic-jj/issues/80)).
+- `isojj abandon <id>`, without `--revision`, and the other commands of this kind stop with an error.
+  They ignored the ID and took the working copy.
+
+### Fixed
+
+- `undo()`, `redo()` and `operations.restore()` bring back which files are executable. After
+  `undo()` of `edit()` a file could have its text back and not that, and the next command recorded
+  it so. Operations that older versions recorded do not have it
+  ([#167](https://github.com/johnhenry/isomorphic-jj/issues/167)).
+
 ## 2.1.1 — 2026-12-30 — Names in revsets
 
 ### Fixed

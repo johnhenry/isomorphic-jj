@@ -342,7 +342,7 @@ class JJError extends Error {
 ```
 
 **Common Error Codes**:
-- `INVALID_ARGUMENT` - Missing or invalid parameter
+- `INVALID_ARGUMENT` - Missing or invalid parameter, or a name that a method does not know where it would act on the working copy: `abandon({ id })`
 - `NOT_FOUND` - Change, file, or bookmark not found
 - `ALREADY_EXISTS` - Resource already exists
 - `CONFLICT` - Operation resulted in conflicts
@@ -2277,18 +2277,12 @@ console.log(`Bookmarks: ${diff.bookmarks.length}`);
 
 ---
 
-### `jj.undo(options?)`
+### `jj.undo()`
 Undo the last operation.
 
 **CLI equivalent**: `jj operation undo` / `jj undo`
 
-**Parameters**:
-```typescript
-{
-}
-```
-
-Takes no options: each call undoes one operation, and the next call the one before it.
+Takes no options, and throws `INVALID_ARGUMENT` for any: each call undoes one operation, and the next call the one before it.
 
 **Returns**: `Promise<{ operation: string }>`
 

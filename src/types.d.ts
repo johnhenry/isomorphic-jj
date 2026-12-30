@@ -610,8 +610,8 @@ export interface ObslogOptions {
  * Undo options
  */
 export interface UndoOptions {
-  /** @deprecated Has no effect: each call undoes one operation. */
-  count?: number;
+  /** @deprecated Refused: each call undoes one operation. */
+  count?: never;
 }
 
 /**

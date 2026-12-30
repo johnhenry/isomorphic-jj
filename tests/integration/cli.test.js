@@ -378,6 +378,22 @@ describe('run()', () => {
     expect(() => JSON.parse(out.join('\n'))).not.toThrow();
   });
 
+  it.each([
+    ['abandon', 'abc123'],
+    ['undo', '2'],
+    ['describe', '-m', 'x', 'abc123'],
+    ['abandon', '--id', 'abc123'],
+  ])('%s %s does not act on the working copy', async (...args) => {
+    const dir = freshDir(`not-taken-${args.join('')}`);
+    await fs.promises.mkdir(dir, { recursive: true });
+    await run(['node', 'isojj', 'init'], makeIO({ cwd: dir }).io);
+    await run(['node', 'isojj', 'describe', '-m', 'first'], makeIO({ cwd: dir }).io);
+    expect(await run(['node', 'isojj', ...args], makeIO({ cwd: dir }).io)).toBe(1);
+    const { io, out } = makeIO({ cwd: dir });
+    await run(['node', 'isojj', 'log', '--json'], io);
+    expect(JSON.parse(out.join('\n')).map(({ description }) => description)).toContain('first');
+  });
+
   it('maps a positional argument to the message for describe/new/commit', async () => {
     const dir = freshDir('positional-message');
     await fs.promises.mkdir(dir, { recursive: true });
