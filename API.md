@@ -969,12 +969,13 @@ Restore paths from another revision.
   from?: string;         // Source revision (default: "@-")
   to?: string;           // Target revision (default: "@")
   paths?: string[];      // Specific paths (default: all files of `from`)
+  removeExtra?: boolean; // Also remove the files that `from` does not have (default: false)
 }
 ```
 
-Files that `from` does not have stay as they are; `jj restore` removes them ([#165](https://github.com/johnhenry/isomorphic-jj/issues/165)). With `to`, the changes above that one follow.
+Files that `from` does not have stay as they are, unlike with `jj restore`. With `removeExtra: true` they are removed as there: all of them, or only those in `paths`. Ignored files stay, and so does a new file that no command has recorded yet. `undo()` brings the removed files back, with the edits that they had. With `to`, the changes above that one follow.
 
-**Returns**: `Promise<{ from: string, to: string, restoredPaths: string[] }>`, and `conflicts` when there are any
+**Returns**: `Promise<{ from: string, to: string, restoredPaths: string[] }>`, with `removedPaths` when `removeExtra` is set, and `conflicts` when there are any
 
 **Example**:
 ```javascript
@@ -986,6 +987,9 @@ await jj.restore({
   from: 'main',
   paths: ['src/config.js']
 });
+
+// Make the working copy the same as main, also where main has no file
+await jj.restore({ from: 'main', removeExtra: true });
 ```
 
 ---

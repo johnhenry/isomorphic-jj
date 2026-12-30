@@ -1093,6 +1093,20 @@ export async function createJJ(options) {
   };
 
   /**
+   * The older versions stopped at 1 MB per file and 10 MB in total.
+   *
+   * @param {Record<string, string>} snapshot - That one of them made
+   * @returns {Promise<(name: string, size: number) => boolean>} Whether the change can have had
+   *   the file, although the snapshot does not
+   */
+  const leftOutFinder = async (snapshot) => {
+    const total = Object.values(snapshot).reduce((sum, entry) => sum + entry.length, 0);
+    const leftOut = await findLeftOut();
+    return (name, size) =>
+      leftOut.has(name) || size > 1024 * 1024 || total + size > 10 * 1024 * 1024;
+  };
+
+  /**
    * Work out how to make the tracked files on disk match a snapshot, without
    * changing anything.
    *
@@ -1120,6 +1134,7 @@ export async function createJJ(options) {
    *   nothing tracks and that go or get other content
    */
   const planSync = async (snapshot, legacy, recorded, remove = []) => {
+    const mayBeLeftOut = legacy ? await leftOutFinder(snapshot) : () => false;
     /** @type {string[]} */
     const writes = [];
     /** @type {string[]} */
@@ -1129,11 +1144,6 @@ export async function createJJ(options) {
 
     const linkAbove = contents.linkFinder();
 
-    // The older versions stopped at 1 MB per file and 10 MB in total.
-    const legacySize = legacy
-      ? Object.values(snapshot).reduce((sum, entry) => sum + entry.length, 0)
-      : 0;
-    const leftOut = legacy ? await findLeftOut() : new Set();
     const tracked = new Set(
       (await workingCopy.listFiles()).filter((name) => isWorkingCopyPath(name))
     );
@@ -1147,10 +1157,7 @@ export async function createJJ(options) {
       else if (legacy && linkTarget(captured.entry) !== null) {
         kept.push({ path: filePath, reason: 'link' });
       } else if (captured.error) kept.push({ path: filePath, reason: 'unreadable' });
-      else if (
-        legacy &&
-        (leftOut.has(filePath) || size > 1024 * 1024 || legacySize + size > 10 * 1024 * 1024)
-      ) {
+      else if (mayBeLeftOut(filePath, size)) {
         kept.push({ path: filePath, reason: 'legacy' });
       } else deletes.push(filePath);
     }
@@ -11990,6 +11997,7 @@ export async function createJJ(options) {
       }
       const isOnDisk = toChangeId === workingCopy.getCurrentChangeId();
       if (!isOnDisk) await recordWorkingCopy(); // `from` can be what is on disk
+      const tracked = isOnDisk ? await workingCopy.listFiles() : [];
 
       // Default 'from' to parent
       let fromChangeId = args.from;
@@ -12002,7 +12010,7 @@ export async function createJJ(options) {
         throw new JJError('CHANGE_NOT_FOUND', `Source change ${fromChangeId} not found`);
       }
       const merged = args.from ? null : await mergeParents(madeFrom(toChange), { id: toChangeId });
-      const fromFiles = merged ? merged.fileSnapshot : fromChange.fileSnapshot || {};
+      const fromFiles = (merged || (await contentOf(fromChange))).fileSnapshot;
 
       const restoredPaths = (args.paths || Object.keys(fromFiles)).filter(
         (/** @type {string} */ name) => entryOf(fromFiles, name) !== undefined
@@ -12017,11 +12025,45 @@ export async function createJJ(options) {
         if (isOnDisk) await resolveInRepository(filePath);
         await contents.bytes(fromFiles[filePath]); // throws when it is not held
       }
-      if (!isOnDisk) {
-        if (restoredPaths.length === 0) {
-          return { from: fromChangeId, to: toChangeId, restoredPaths };
+
+      /*
+       * The files that `removeExtra` takes away: those that `to` has and `from` lacks.
+       * On disk only tracked ones, so none that is ignored or that no command has seen yet.
+       */
+      const only = args.paths && new Set(args.paths.map(withoutLeadingSlash));
+      const nodeOf = (/** @type {string} */ id) => baseGraph.nodes.get(id);
+      const isLegacy = [fromChange, ...(merged ? madeFrom(toChange) : []).map(nodeOf)].some(
+        (change) => change?.legacySnapshot
+      );
+      const mayBeLeftOut = isLegacy ? await leftOutFinder(fromFiles) : () => false;
+      /** @param {string[]} names @param {Record<string, string>} files */
+      const extraOf = async (names, files) => {
+        /** @type {string[]} */
+        const extra = [];
+        for (const name of args.removeExtra ? names.map(withoutLeadingSlash) : []) {
+          if ((only && !only.has(name)) || entryOf(files, name) === undefined) continue;
+          if (entryOf(fromFiles, name) !== undefined || entryOf(fromFiles, `/${name}`)) continue;
+          if (mayBeLeftOut(name, (await contents.bytes(files[name])).length)) continue;
+          extra.push(name);
         }
-        return await jj._restoreInto(toChangeId, fromChangeId, restoredPaths, !args.from);
+        return extra;
+      };
+
+      if (!isOnDisk) {
+        const { fileSnapshot: files } = await contentOf(await graph.getChange(toChangeId));
+        const extra = await extraOf(Object.keys(files), files);
+        const removedPaths = args.removeExtra && { removedPaths: extra };
+        if (restoredPaths.length === 0 && extra.length === 0) {
+          return { from: fromChangeId, to: toChangeId, restoredPaths, ...removedPaths };
+        }
+        const { conflicts: found, ...result } = await jj._restoreInto(
+          toChangeId,
+          fromChangeId,
+          restoredPaths,
+          !args.from,
+          extra
+        );
+        return { ...result, ...removedPaths, ...(found && { conflicts: found }) };
       }
 
       const fileSnapshot = await snapshotFilesystem({
@@ -12030,8 +12072,9 @@ export async function createJJ(options) {
         ),
       });
       const names = restoredPaths.map(withoutLeadingSlash);
+      const extra = await extraOf(tracked, fileSnapshot);
       const inTheWay = await recordedInTheWay(names, fileSnapshot);
-      const settleOwn = await watchIgnored([...names, ...inTheWay]);
+      const settleOwn = await watchIgnored([...names, ...inTheWay, ...extra]);
       // Put back the markers of a merge, and it has the conflict again.
       const again = await storeConflicts(
         (merged?.conflicts || []).filter((conflict) =>
@@ -12041,7 +12084,9 @@ export async function createJJ(options) {
       await oplog.recordOperation({
         timestamp: new Date().toISOString(),
         user: await getUserOplogInfo(),
-        description: `restore ${restoredPaths.length} path(s) from ${fromChangeId}`,
+        description:
+          `restore ${restoredPaths.length} path(s) from ${fromChangeId}` +
+          (extra.length > 0 ? `, and remove ${extra.length}` : ''),
         parents: [],
         view: {
           bookmarks: {},
@@ -12057,6 +12102,13 @@ export async function createJJ(options) {
         await fs.promises.unlink(path.join(dir, name));
         await workingCopy.untrackFile(name);
       }
+      // First, as one of them can have the name of a restored file but for the case.
+      for (const name of extra.filter((other) => !inTheWay.has(other))) {
+        if (!(await contents.linkAbove(name))) {
+          await fs.promises.rm(path.join(dir, name), { force: true });
+        }
+        await workingCopy.untrackFile(name);
+      }
       for (const filePath of linksLast(restoredPaths, fromFiles)) {
         // Not through a link that has the name now, but in its place.
         const fullPath = path.join(dir, filePath);
@@ -12070,6 +12122,7 @@ export async function createJJ(options) {
         from: fromChangeId,
         to: toChangeId,
         restoredPaths,
+        ...(args.removeExtra && { removedPaths: extra }),
         ...(again.length > 0 && { conflicts: await withChanges(again) }),
       };
     },
@@ -12081,9 +12134,10 @@ export async function createJJ(options) {
      * @param {string} fromChangeId
      * @param {string[]} restoredPaths
      * @param {boolean} isFromParents - All of them, and not only `fromChangeId`
+     * @param {string[]} extra - Files to remove
      * @returns {Promise<Object>} As restore()
      */
-    async _restoreInto(toChangeId, fromChangeId, restoredPaths, isFromParents) {
+    async _restoreInto(toChangeId, fromChangeId, restoredPaths, isFromParents, extra) {
       const fileSnapshotBefore = await recordWorkingCopy(); // either change can get files by it
       await conflicts.load();
       const conflictsSnapshot = snapshotConflicts();
@@ -12099,6 +12153,7 @@ export async function createJJ(options) {
       /** @type {Record<string, string>} */
       const files = {};
       for (const [name, entry] of Object.entries(old.fileSnapshot)) {
+        if (extra.includes(withoutLeadingSlash(name))) continue;
         // Not a file where a directory has to be, or the other way round.
         if (!names.some((other) => isAt(name, other) || isAt(other, name))) files[name] = entry;
       }
@@ -12119,7 +12174,9 @@ export async function createJJ(options) {
       await oplog.recordOperation({
         timestamp: new Date().toISOString(),
         user: await getUserOplogInfo(),
-        description: `restore ${names.length} path(s) from ${fromChangeId} into ${toChangeId}`,
+        description:
+          `restore ${names.length} path(s) from ${fromChangeId} into ${toChangeId}` +
+          (extra.length > 0 ? `, and remove ${extra.length}` : ''),
         parents: [],
         changeSnapshot,
         conflictsSnapshot,
@@ -12665,7 +12722,7 @@ export async function createJJ(options) {
     describe: [alias, ['message', 'author', 'metadata', 'preserveSnapshot']],
     metaedit: [alias, ['author', 'committer', 'description', 'message', 'resetChangeId']],
     redo: [[], []],
-    restore: [['from'], ['to'], ['paths']],
+    restore: [['from'], ['to'], ['paths', 'removeExtra']],
     sign: [alias, ['backend', 'key']],
     squash: [
       ['source', 'from'],

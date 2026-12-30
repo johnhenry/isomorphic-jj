@@ -844,6 +844,11 @@ export interface RestoreArgs {
   from?: Revset;
   to?: Revset;
   paths?: string[];
+  /**
+   * Also remove the files of `to` that `from` lacks, as `jj restore` does: all of them, or those
+   * in `paths`. Ignored and untracked files stay. Default: false
+   */
+  removeExtra?: boolean;
 }
 
 /**
@@ -1614,6 +1619,8 @@ export interface JJ extends EventTarget {
     from: ChangeID;
     to: ChangeID;
     restoredPaths: string[];
+    /** With `removeExtra` only */
+    removedPaths?: string[];
     /** When the files come from several parents that differ. */
     conflicts?: Conflict[];
   }>;
