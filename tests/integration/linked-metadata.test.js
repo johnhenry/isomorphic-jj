@@ -1122,7 +1122,8 @@ describe('a link that leads out', () => {
         await jj.workspace.add({ path: place, changeId: id });
       } else {
         await jj.new({ parents: [await rootOf(jj)] });
-        for (const name of ['a', 'b', 'z']) expect(fs.existsSync(at(name))).toBe(false);
+        fs.rmSync(at('z'), { recursive: true, force: true }); // empty directories stay
+        expect(fs.readdirSync(dir)).toEqual(['.jj']);
         if (how === 'new()') await jj.new({ parents: [id] });
         else await jj.restore({ from: id, paths: ['a', 'b', 'z/sub/f'] });
       }
