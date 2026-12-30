@@ -87,6 +87,7 @@ describe.each(Object.keys(commands))('when %s stops halfway', (name) => {
         fs.rmSync(path.join(dir, '.jj/repo/lock'), { recursive: true, force: true });
 
         await open();
+        await jj.log(); // reads the changes
         const lacks = (await all()).filter(({ commitId }) => !commitId || commitId === ZEROS);
         withoutCommit += lacks.length;
         for (const [index, { changeId }] of lacks.entries()) {
