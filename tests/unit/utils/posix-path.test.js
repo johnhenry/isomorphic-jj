@@ -117,6 +117,10 @@ describe('posix-path', () => {
       expect(resolve('C:/a/../repo', '.jj')).toBe('C:/repo/.jj');
       expect(resolve('//server/share/repo', '.jj')).toBe('//server/share/repo/.jj');
       expect(resolve('repo', '.jj')).toBe('/repo/.jj');
+      expect(resolve('C:/')).toBe('C:/');
+      expect(resolve('C:/a', '..')).toBe('C:/');
+      expect(resolve('C:/a/')).toBe('C:/a');
+      expect(resolve('//server/share/a', '..')).toBe('//server/share/');
     });
 
     it.each([

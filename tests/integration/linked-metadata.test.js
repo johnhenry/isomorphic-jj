@@ -859,6 +859,7 @@ describe('a link that leads out', () => {
     await jj.init(user);
     return jj;
   };
+  const rootOf = async (jj) => (await jj.revset.evaluate('root()'))[0];
   const DIRECTORIES = [
     ['a relative link', () => fs.symlinkSync('..\\out', at('d'), 'dir'), () => '../out'],
     ['a relative link with /', () => fs.symlinkSync('../out', at('d'), 'dir'), () => '../out'],
@@ -1078,5 +1079,58 @@ describe('a link that leads out', () => {
         expect(fs.readFileSync(path.join(base, 'new/a/b.txt'), 'utf8')).toBe('one');
       });
     });
+
+    it('is not deleted as a workspace, also with force', async () => {
+      const jj = await start();
+      await jj.write({ path: 'a.txt', data: 'one' });
+      fs.mkdirSync(path.join(base, 'new'));
+      await withDrive(path.join(base, 'new'), async (top) => {
+        const { id } = await jj.workspace.add({ path: top });
+        fs.writeFileSync(path.join(base, 'new/own.txt'), 'x');
+        await expect(jj.workspace.remove({ id, force: true })).rejects.toMatchObject({
+          code: 'NOT_A_WORKSPACE',
+        });
+        expect(fs.readdirSync(path.join(base, 'new'))).toContain('own.txt');
+        await jj.workspace.forget({ id });
+      });
+    });
+
+    it('is what the drive alone means', async () => {
+      await withDrive(dir, async (top) => {
+        const jj = await start({ dir: top.slice(0, 2) });
+        await jj.write({ path: 'a.txt', data: 'one' });
+        expect(fs.readFileSync(at('a.txt'), 'utf8')).toBe('one');
+        expect(fs.existsSync(at('.jj'))).toBe(true);
+      });
+    });
   });
+
+  it.each(['new()', 'workspace.add()', 'restore()'])(
+    'a link is one to a directory when %s makes both',
+    async (how) => {
+      const jj = await start();
+      await jj.new({ message: 'links' });
+      const id = jj.workingCopy.getCurrentChangeId();
+      fs.mkdirSync(at('z/sub'), { recursive: true });
+      fs.writeFileSync(at('z/sub/f'), 'inside');
+      fs.symlinkSync('b', at('a'), 'dir'); // to a link that comes later by name
+      fs.symlinkSync('z\\sub', at('b'), 'dir');
+      await jj.describe({ message: 'links' });
+      let place = dir;
+      if (how === 'workspace.add()') {
+        place = path.join(base, 'new');
+        await jj.workspace.add({ path: place, changeId: id });
+      } else {
+        await jj.new({ parents: [await rootOf(jj)] });
+        for (const name of ['a', 'b', 'z']) expect(fs.existsSync(at(name))).toBe(false);
+        if (how === 'new()') await jj.new({ parents: [id] });
+        else await jj.restore({ from: id, paths: ['a', 'b', 'z/sub/f'] });
+      }
+      for (const name of ['a', 'b']) {
+        expect(fs.lstatSync(path.join(place, name)).isSymbolicLink()).toBe(true);
+        expect(fs.readdirSync(path.join(place, name))).toEqual(['f']);
+        expect(fs.readFileSync(path.join(place, name, 'f'), 'utf8')).toBe('inside');
+      }
+    }
+  );
 });

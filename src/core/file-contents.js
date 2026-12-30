@@ -85,6 +85,39 @@ export function linkTarget(entry) {
 }
 
 /**
+ * Windows has one kind of link to a file and another to a directory, and looks at the target
+ * when the link is made. So what a link leads to has to be there first.
+ *
+ * @param {string[]} names
+ * @param {Record<string, string>} files - path -> entry
+ * @returns {string[]} The same names, each link after the others that its target is in
+ */
+export function linksLast(names, files) {
+  /** @type {Map<string, string>} */
+  const links = new Map();
+  for (const name of names) {
+    const target = linkTarget(files[name]);
+    if (target !== null) links.set(name, path.join(path.dirname(name), target));
+  }
+  if (links.size === 0) return names;
+  /** @type {Set<string>} */
+  const sorted = new Set(names.filter((name) => !links.has(name)));
+  for (const name of links.keys()) {
+    const waiting = [];
+    /** @type {string|undefined} */
+    let next = name;
+    while (next !== undefined && !sorted.has(next) && !waiting.includes(next)) {
+      waiting.push(next);
+      let at = /** @type {string} */ (links.get(next));
+      while (!links.has(at) && at !== path.dirname(at)) at = path.dirname(at);
+      next = links.has(at) ? at : undefined;
+    }
+    for (const link of waiting.reverse()) sorted.add(link);
+  }
+  return [...sorted];
+}
+
+/**
  * @param {string} target
  * @returns {string} The entry of a symbolic link
  */

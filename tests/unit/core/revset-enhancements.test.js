@@ -261,6 +261,19 @@ describe('RevsetEngine Enhancements (v0.5)', () => {
       const result2 = await revset.evaluate(`connected(${tid(1)}, ${tid(7)})`);
       expect(result2).toEqual([false]); // No path
     });
+
+    it.each([
+      ['a fork', [2, 3], [2, 3]],
+      ['the ends of two branches', [1, 6], [1, 2, 3, 4, 5, 6]],
+      ['one branch', [2, 6], [2, 4, 6]],
+      ['a member between two others', [1, 2, 4], [1, 2, 4]],
+      ['one change', [5], [5]],
+      ['nothing', [], []],
+    ])('connected(x) gives the changes between those of %s too', async (_, given, expected) => {
+      const set = given.length ? given.map(tid).join(' | ') : 'none()';
+      const result = await revset.evaluate(`connected(${set})`);
+      expect(result.sort()).toEqual(expected.map(tid));
+    });
   });
 
   describe('Combined queries', () => {

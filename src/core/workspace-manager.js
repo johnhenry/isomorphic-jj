@@ -288,6 +288,9 @@ export class WorkspaceManager {
     }
     const place = (await this._realPath(given)) ?? given;
     if (isIn(root, place)) throw refused('the repository is in it');
+    if ([given, place].some((top) => path.dirname(top).length >= top.length)) {
+      throw refused('it is the top of a drive');
+    }
 
     for (const [name, prefix] of [
       ['.jj', 'jjdir: '],

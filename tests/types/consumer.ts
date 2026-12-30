@@ -26,6 +26,11 @@ export async function consumer(fs: any) {
 
   await jj.metaedit({ changeId: id, author: { name: 'B' } });
   await jj.abandon({ revision: id });
+  const made: string = (await jj.new({ message: 'next', parents: [id] })).changeId;
+  await jj.simplifyParents({ revision: made });
+  await jj.workspace.remove({ id: 'other', force: true });
+  const listed: string = jj.template.join(await jj.template.files(id), ', ');
+  await jj.bisect.skip();
   await jj.merge({ source: id, dryRun: true, drivers: getBuiltInDrivers() });
   jj.mergeDrivers.register({ '*.json': jsonDriver, 'package.json': packageJsonDriver });
   jj.mergeDrivers.register({ '*.yaml': yamlDriver, '*.md': { driver: markdownDriver } });
@@ -50,5 +55,5 @@ export async function consumer(fs: any) {
   const environment: 'node' | 'browser' = detectCapabilities().environment;
   await serviceWorker.isRegistered();
 
-  return { count, markers, browserFs, environment, error: new JJError('X', 'y').code };
+  return { listed, count, markers, browserFs, environment, error: new JJError('X', 'y').code };
 }

@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.1.0 — 2026-12-30 — Changes by name
+
+### Added
+
+- Methods that take a change take any name for one: `@-`, a bookmark, a tag, the beginning of a
+  change or commit ID, or a revset that gives one change. `tag.set()` and `tag.create()` stored
+  such a name as text, and most others threw `INVALID_CHANGE_ID`. A name for several changes, or
+  for none, throws
+  ([#142](https://github.com/johnhenry/isomorphic-jj/issues/142)).
+- `connected(x)` in a revset gives the changes of `x` and those between them, as in `jj`.
+  `connected(a, b)`, which answers true or false, is deprecated
+  ([#141](https://github.com/johnhenry/isomorphic-jj/issues/141)).
+
+### Changed
+
+- `tag.create()`, `tag.set()` and `bookmark.set()` throw `CHANGE_NOT_FOUND` for a change that does
+  not exist. They stored it.
+
+### Fixed
+
+- Types: `jj.new()` and the HTTP clients of isomorphic-git compile. `simplifyParents()`,
+  `template`, `branch`, `bisect.skip()`, `background.listOperations()`, `force` of
+  `workspace.remove()` and the methods that only throw are declared.
+  `background.disableAutoSnapshot()` never existed and is gone
+  ([#140](https://github.com/johnhenry/isomorphic-jj/issues/140)).
+- Windows: `workspace.remove()` never deletes the top of a drive or a share, also with `force`.
+- Windows: a link to a directory works when both come back in one step. It was made before the
+  directory, and Windows then takes it for a link to a file.
+- Windows: `createJJ({ dir: 'C:' })` is the top of the drive.
+- README and API.md no longer describe `undo({ steps })` and `split({ paths })`, which have no
+  effect.
+
 ## 2.0.1 — 2026-12-30 — A clone can be used
 
 ### Fixed

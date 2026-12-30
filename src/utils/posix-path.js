@@ -39,13 +39,16 @@ const belowVolume = (path, volume) => path.slice(volume.length).replace(/^\/*/, 
 /**
  * @param {string} path
  * @returns {string} On Windows without the `\\?\` that can be before a drive or a share.
- *   It stays before anything else: `\\?\Volume{...}\x` has no shorter name
+ *   It stays before anything else: `\\?\Volume{...}\x` has no shorter name. `C:` alone is the
+ *   current directory of the drive to Windows, and the top of it as soon as a name follows, so
+ *   it is made `C:/`
  */
 export function withoutPrefix(path) {
   if (!isWindows() || typeof path !== 'string') return path;
   return path
     .replace(/^[\\/](?:\?\?|[\\/][?.])[\\/]UNC[\\/]/i, '//')
-    .replace(/^[\\/](?:\?\?|[\\/][?.])[\\/](?=[a-z]:(?:[\\/]|$))/i, '');
+    .replace(/^[\\/](?:\?\?|[\\/][?.])[\\/](?=[a-z]:(?:[\\/]|$))/i, '')
+    .replace(/^[a-z]:$/i, '$&/');
 }
 
 /**
@@ -150,8 +153,8 @@ export function resolve(...parts) {
 
   resolved = normalize(resolved);
   // normalize() preserves a trailing slash; path.resolve() never returns one
-  // (except for the root itself).
-  if (resolved.length > 1 && resolved.endsWith('/')) {
+  // (except for the root itself, also of a drive or a share).
+  if (resolved.length > volumeOf(resolved).length + 1 && resolved.endsWith('/')) {
     resolved = resolved.slice(0, -1);
   }
   return isAbsolute ? resolved : '/' + resolved;
