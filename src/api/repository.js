@@ -985,6 +985,7 @@ export async function createJJ(options) {
   const recordBeforeWriting = async ({ path: filePath, track }) => {
     const isInRepository = isWorkingCopyPath(withoutLeadingSlash(filePath));
     const written = isInRepository ? await resolveInRepository(filePath, true) : [filePath];
+    assertInSparse(written);
     const fileSnapshot = await snapshotFilesystem({ replaces: written });
     const out = await staysOut(written, track);
     const directory = filePath.split('/').slice(0, -1).join('/');
@@ -1234,7 +1235,9 @@ export async function createJJ(options) {
       (await workingCopy.listFiles()).filter((name) => isWorkingCopyPath(name))
     );
     const trackedNames = new Set([...tracked].map(fold));
-    const toRemove = remove.filter((name) => entryOf(recorded, name) !== undefined);
+    const toRemove = remove.filter(
+      (name) => entryOf(recorded, name) !== undefined && isInSparse(name)
+    );
     for (const filePath of new Set([...tracked, ...toRemove])) {
       if (entryOf(snapshot, filePath) !== undefined) continue;
       const captured = (await linkAbove(filePath)) ? null : await contents.capture(filePath);
@@ -1263,7 +1266,7 @@ export async function createJJ(options) {
       const { names, canGo } = await mayGo(filePath);
       if (names.length > 0) {
         const isRecorded = (/** @type {string} */ name) =>
-          entryOf(recorded, name) !== undefined && !tracked.has(name);
+          entryOf(recorded, name) !== undefined && !tracked.has(name) && isInSparse(name);
         const mayAll = canGo || names.every((name) => remove.includes(name));
         const all = mayAll && names.every((name) => toDelete.has(name) || isRecorded(name));
         if (all && !isUnreadable(entry) && (await contents.isHeld(entry))) {
@@ -10101,7 +10104,8 @@ export async function createJJ(options) {
         // Convert string mode to number if needed
         const mode = typeof args.mode === 'string' ? parseInt(args.mode, 8) : args.mode;
 
-        await resolveInRepository(args.path, true);
+        await workingCopy.load();
+        assertInSparse(await resolveInRepository(args.path, true));
         await fs.promises.chmod(fullPath, mode);
 
         // Get updated file stats

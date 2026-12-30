@@ -1788,6 +1788,18 @@ await jj.workspace.forget({ name: 'external-workspace' });
 
 ---
 
+## Sparse Patterns
+
+### `jj.sparse.set({ patterns })`, `add()`, `remove()`, `reset()`, `clear()`, `list()`
+
+Limit the working copy to the files that match, for example `jj.sparse.set({ patterns: ['src/**'] })`. A pattern is a path, a directory with a trailing slash, or has `*` and `**`.
+
+A change keeps its files outside the patterns. They stay on disk, unlike with `jj`, and nothing looks at them there: `edit()`, `new()` and `undo()` neither write nor delete them. `write()`, `remove()`, `moveFile()`, `restore()`, `merge()` and conflict resolution throw `FILE_NOT_IN_SPARSE` if they would change one.
+
+The methods that change the patterns record the working copy first, and then write the files that are inside again as the change has them. They return `{ patterns, notRestored? }`: `notRestored` has the files that another program changed meanwhile, which stay as they are. `status()` has them in `notRecorded`, and the change keeps its version until `write({ path, data, track: true })` or `restore()` of the file.
+
+---
+
 ## Git Operations
 
 ### `jj.git.init(options?)`

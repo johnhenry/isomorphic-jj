@@ -118,6 +118,60 @@ describe('a change keeps its files outside the patterns', () => {
   });
 });
 
+it('new() and edit() put no file outside the patterns on disk (issue #154)', async () => {
+  await jj.sparse.set(SRC);
+  fs.unlinkSync(at('README'));
+  await jj.new({ parents: [one] });
+  expect(onDisk()).toEqual({ 'src/a': 'a1' });
+  await jj.edit({ changeId: two });
+  await jj.edit({ changeId: one });
+  expect(onDisk()).toEqual({ 'src/a': 'a1' });
+  expect(await recorded(one)).toEqual({ README: 'r1', 'src/a': 'a1' });
+  await jj.sparse.reset();
+  expect(onDisk()).toEqual({ README: 'r1', 'src/a': 'a1' });
+});
+
+it('an edited file outside is not replaced by a file with the name of its directory', async () => {
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+  await jj.new({ parents: [one] });
+  const file = await describeAs('file', { x: 'file' });
+  await jj.new({ parents: [one] });
+  await describeAs('directory', { 'x/y': 'y' });
+  await jj.sparse.set({ patterns: ['x', 'src/**'] });
+  fs.writeFileSync(at('x/y'), 'only here');
+  await jj.edit({ changeId: file });
+  expect(fs.readFileSync(at('x/y'), 'utf8')).toBe('only here');
+});
+
+it('takes in what 2.2.0 recorded in the commit only', async () => {
+  const other = path.join(dir, 'with-git');
+  fs.mkdirSync(other);
+  dir = other;
+  jj = await createJJ({ fs, dir, git, http: {} });
+  await jj.git.init({ userName: 'T', userEmail: 't@example.com' });
+  one = await describeAs('one', { README: 'r1', 'src/a': 'a1' });
+  await jj.sparse.set(SRC);
+  const { commitId } = await jj.graph.getChange(one);
+  const { oid } = await git.readBlob({ fs, dir, oid: commitId, filepath: 'README' });
+  const store = path.join(dir, '.jj/repo/store/graph.json');
+  const graph = JSON.parse(fs.readFileSync(store, 'utf8'));
+  const change = graph.changes[one];
+  delete change.fileSnapshot.README;
+  change.outsideSparse = { README: { oid, mode: '100644' } };
+  fs.writeFileSync(store, JSON.stringify(graph));
+  fs.writeFileSync(at('README'), 'an old one');
+
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+  jj = await createJJ({ fs, dir, git, http: {} });
+  expect((await jj.sparse.reset()).notRestored).toEqual(['README']);
+  expect((await recorded(one)).README).toBe('r1');
+  fs.unlinkSync(at('README'));
+  await jj.undo();
+  await jj.sparse.reset();
+  expect((await recorded(one)).README).toBe('r1');
+  expect(onDisk().README).toBe('r1');
+});
+
 describe('files that get inside the patterns again', () => {
   // The case in the issue: README ended as "r1" in change two.
   it.each([
@@ -174,8 +228,12 @@ describe('files that get inside the patterns again', () => {
     expect(await jj.sparse.reset()).toEqual({ patterns: [], notRestored: ['README'] });
     expect(warn.mock.calls.join()).toContain('README');
     expect(onDisk().README).toBe('mine');
-    // It is an edit now, that can be taken back.
-    expect((await jj.status()).modified).toEqual(['README']);
+    // It is the user's own, and the change keeps its version until somebody asks for this one.
+    expect((await jj.status()).notRecorded).toEqual(['README']);
+    await jj.snapshot();
+    expect(await recorded()).toEqual({ README: 'r2', 'src/a': 'a2' });
+    await jj.write({ path: 'README', data: 'mine', track: true });
+    expect((await jj.status()).notRecorded).toEqual([]);
     await jj.snapshot();
     expect(await recorded()).toEqual({ README: 'mine', 'src/a': 'a2' });
     expect(await recorded(one)).toEqual({ README: 'r1', 'src/a': 'a1' });
@@ -213,6 +271,7 @@ describe('files that get inside the patterns again', () => {
 describe('commands that would change a file outside', () => {
   it.each([
     ['write()', () => jj.write({ path: 'README', data: 'x' })],
+    ['chmod()', () => jj.file.chmod({ path: 'README', mode: 0o755 })],
     ['remove()', () => jj.remove({ path: 'README' })],
     ['moveFile() from', () => jj.moveFile({ from: 'README', to: 'src/b' })],
     ['moveFile() to', () => jj.moveFile({ from: 'src/a', to: 'b' })],
