@@ -161,6 +161,13 @@
   after one on another bookmark no longer changes that other one too. What it cannot take back, because
   a later operation changed the same thing or because only files on disk changed, throws `CANNOT_REVERT`
   and changes nothing ([#79](https://github.com/johnhenry/isomorphic-jj/issues/79)).
+### Added
+
+- `keptVersions` in the result of `describe()`, `snapshot()`, `status()`, `squash()`, `rebase()`,
+  `abandon()` and the other methods that change files below other changes: the changes and files where
+  a change above kept its own version, because it had deleted the file, or changed the same lines, or
+  the file is not text. The field is only there when that happened, and `conflicts.list()` is as before
+  ([#156](https://github.com/johnhenry/isomorphic-jj/issues/156)).
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
