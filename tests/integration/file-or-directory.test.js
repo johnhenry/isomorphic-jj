@@ -344,14 +344,17 @@ describe('a repository in which a change has both', () => {
     await expectSound('resolve');
   });
 
-  test.each([true, false])('"ours" is the directory when the file is on disk, %s', async (all) => {
+  test('"ours" is the directory when the file is on disk', async () => {
     await jj.edit({ changeId: change });
     put('d', 'file\n');
     await jj.describe({ message: 'on disk' });
     expect(await filesOf(change)).toEqual({ d: 'file\n' });
-    const [{ conflictId }] = await jj.conflicts.list();
-    if (all) await jj.conflicts.resolveAll({ strategy: 'ours' });
-    else await jj.conflicts.resolve({ conflictId, strategy: 'ours' });
+    // That is one of the sides, so nothing is open.
+    expect(await jj.conflicts.list()).toEqual([]);
+    await jj.conflicts.resolveAll({ strategy: 'ours' });
+    expect(onDisk()).toEqual({ d: 'file\n' });
+    const [{ conflictId }] = await jj.conflicts.list({ includeResolved: true });
+    await jj.conflicts.resolve({ conflictId, strategy: 'ours' });
     expect(await filesOf(change)).toEqual({ 'd/f': '1\n' });
     expect(onDisk()).toEqual({ 'd/f': '1\n' });
     await expectSound('resolve');

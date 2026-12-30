@@ -606,6 +606,20 @@ describe('issue #82 — commits from Git and from older versions', () => {
     await checkCommits();
   });
 
+  it('names them also when only the checked-out branch has the commit (#120)', async () => {
+    await put('a.txt', 'a');
+    await jj.describe({ message: 'one' });
+    const one = current();
+    await jj.new({ message: 'two' });
+    await makeOld(one, { add: { 'deleted.txt': 'still here' } });
+
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    expect((await jj.git.export()).mismatched).toMatchObject([
+      { changeId: one, files: ['deleted.txt'] },
+    ]);
+    warn.mockRestore();
+  });
+
   it('leaves out names that Git refuses, and says so', async () => {
     await put('a.txt', 'a');
     await jj.describe({ message: 'one' });
