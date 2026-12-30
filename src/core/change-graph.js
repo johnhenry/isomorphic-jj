@@ -55,6 +55,8 @@ export class ChangeGraph {
     this.hasReferences = () => false;
     /** Whether changes may still have ignored files, as 1.15.0 and earlier recorded them. */
     this.isUpgraded = false;
+    /** What save() throws until the next load(). @type {Error|null} */
+    this.mustNotSave = null;
   }
 
   /**
@@ -116,6 +118,7 @@ export class ChangeGraph {
 
     this.nodes.clear();
     this.commitIndex.clear();
+    this.mustNotSave = null;
     this.isUpgraded = data.snapshotFormat !== SNAPSHOT_FORMAT || data.hasIgnored === true;
 
     for (const [changeId, change] of Object.entries(upgradeGraphData(data).changes)) {
@@ -128,6 +131,7 @@ export class ChangeGraph {
    * Save graph to storage
    */
   async save() {
+    if (this.mustNotSave) throw this.mustNotSave;
     /** @type {Record<string, any>} */
     const changes = {};
     for (const [changeId, change] of this.nodes.entries()) {

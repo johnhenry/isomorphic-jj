@@ -296,7 +296,10 @@ export async function createJJ(options) {
    * 1.15.0 and earlier recorded ignored files in a change too, and left them out of its commit
    * only. They do not belong to it.
    *
-   * @param {any} change - They are taken out of it
+   * Without a Git repository no commit says which file was tracked before a rule named it.
+   * Then it was in the parent already, and stays.
+   *
+   * @param {any} change - They are taken out of it. Its parents come first
    * @returns {Promise<{ files: Record<string, string>, unclear: string[] }>} `unclear` are
    *   those that may have been tracked: the commit is gone, or a parent has the file
    */
@@ -306,7 +309,13 @@ export async function createJJ(options) {
     if (ignored.length === 0) return { files: {}, unclear: [] };
     const commit = await commitFiles.commitOf(change);
     const parents = await commitFiles.parentCommits(change);
-    const out = ignored.filter((name) => !commit?.files.has(name));
+    const isInParent = (/** @type {string} */ name) =>
+      !gitBackend &&
+      (change.parents || []).some(
+        (/** @type {string} */ id) =>
+          entryOf(baseGraph.nodes.get(id)?.fileSnapshot, name) !== undefined
+      );
+    const out = ignored.filter((name) => !commit?.files.has(name) && !isInParent(name));
     if (out.length === 0) return { files: {}, unclear: [] };
     const pick = (/** @type {(name: string) => boolean} */ isIt) =>
       Object.fromEntries(Object.entries(change.fileSnapshot).filter(([name]) => isIt(name)));
@@ -322,8 +331,45 @@ export async function createJJ(options) {
     return { files, unclear: out.filter(isUnclear) };
   };
 
+  /** @returns {any[]} All changes, each after its parents */
+  const parentsFirst = () => {
+    const sorted = new Set();
+    const seen = new Set();
+    for (const first of baseGraph.nodes.values()) {
+      const waiting = [first];
+      while (waiting.length > 0) {
+        const change = waiting[waiting.length - 1];
+        const parents = seen.has(change)
+          ? []
+          : (change.parents || [])
+              .map((/** @type {string} */ id) => baseGraph.nodes.get(id))
+              .filter((/** @type {any} */ parent) => parent && !seen.has(parent));
+        seen.add(change);
+        if (parents.length > 0) waiting.push(...parents);
+        else sorted.add(waiting.pop());
+      }
+    }
+    return [...sorted];
+  };
+
+  /**
+   * What is changed in memory when a repository of an older version is opened cannot be saved
+   * where nothing can be written. Methods that only read work all the same. The graph must not
+   * be saved without the rest, so that throws until the repository is read again.
+   *
+   * @param {any} error
+   */
+  const keepUnsaved = (error) => {
+    const code = error.context?.originalError?.code;
+    const isReadOnly =
+      error.code === 'STORAGE_WRITE_FAILED' && ['EACCES', 'EPERM', 'EROFS'].includes(code);
+    if (!isReadOnly) throw error;
+    baseGraph.mustNotSave = error;
+  };
+
   /** Of graph.json when upgradeOnce() has looked at it. @type {string|undefined} */
   let upgradedVersion;
+  let isUnclearSaid = false;
   /**
    * When a repository of 1.15.0 or earlier is opened. An ignored file is on disk for the
    * change that is checked out. For the others its content is in the repository only, so it is
@@ -342,7 +388,7 @@ export async function createJJ(options) {
     const changes = {};
     const unclear = new Set();
     let isChanged = false;
-    for (const change of baseGraph.nodes.values()) {
+    for (const change of parentsFirst()) {
       const found = await takeOutIgnored(change);
       if (Object.keys(found.files).length === 0) continue;
       found.unclear.forEach((name) => unclear.add(name));
@@ -350,7 +396,8 @@ export async function createJJ(options) {
       isChanged = true;
     }
     if (!isChanged) return;
-    if (unclear.size > 0) {
+    if (unclear.size > 0 && !isUnclearSaid) {
+      isUnclearSaid = true;
       console.warn(
         `Ignored files that an older version recorded, and that may have been tracked: ${listNames([...unclear])}. ` +
           'They are not in the changes any more, and stay on disk. To put one in, call ' +
@@ -362,8 +409,13 @@ export async function createJJ(options) {
     for (const [changeId, files] of Object.entries(changes)) {
       changes[changeId] = { ...kept[changeId], ...files };
     }
-    await storage.write(LEFT_OUT_PATH, { version: 1, changes: { ...kept, ...changes } });
-    await baseGraph.save();
+    try {
+      await storage.write(LEFT_OUT_PATH, { version: 1, changes: { ...kept, ...changes } });
+      await baseGraph.save();
+    } catch (error) {
+      keepUnsaved(error);
+      upgradedVersion = undefined; // the next load() does it again
+    }
   };
 
   /**
@@ -436,7 +488,12 @@ export async function createJJ(options) {
     isRepaired = true;
     for (const change of baseGraph.nodes.values()) separateFiles(change);
     // Not a part of the operation that is running.
-    if (await addSeparated()) conflictsBefore = null;
+    try {
+      if (await addSeparated()) conflictsBefore = null;
+    } catch (error) {
+      keepUnsaved(error);
+      isRepaired = false;
+    }
   };
 
   // Every operation records what it changed here, in one place, instead of
