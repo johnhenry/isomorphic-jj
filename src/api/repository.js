@@ -3743,18 +3743,9 @@ export async function createJJ(options) {
    * @returns {Promise<string[]>} Change IDs, none or several when it is not the name of one
    */
   async function resolveChanges(name) {
-    // The order of jj, which has the tag first too.
-    const tagged = (await tags.list()).find((tag) => tag.name === name)?.changeId;
-    if (/^[0-9a-f]{32}$/.test(tagged)) return [tagged];
-    await bookmarks.load();
-    const bookmarked = await bookmarks.get(name);
-    if (bookmarked) return [bookmarked];
-    if (/^[0-9a-f]{1,40}$/.test(name)) {
-      for (const field of ['changeId', 'commitId']) {
-        const ids = await revset.filterByIdPrefix(name, field);
-        if (ids.length > 0) return [...new Set(ids)];
-      }
-    }
+    // First as a whole: not every name can be written in a revset.
+    const named = await revset.findNamed(name);
+    if (named.length > 0) return named;
     return [...new Set(await revset.evaluate(name))];
   }
 
@@ -6786,6 +6777,14 @@ export async function createJJ(options) {
       await graph.load();
       await workingCopy.load();
       await userConfig.load();
+
+      const wanted = args.into || args.dest;
+      // As in jj: nothing changes, and there is nothing to undo.
+      if (wanted && wanted === (args.source || workingCopy.getCurrentChangeId())) {
+        const same = await graph.getChange(wanted);
+        if (!same) throw new JJError('CHANGE_NOT_FOUND', `Source change ${wanted} not found`);
+        return { ...same, conflicts: [] };
+      }
 
       // Capture disk state right before this squash mutates anything, so
       // undo()/redo()/operations.restore() can rewind past it — see issue
@@ -11716,8 +11715,9 @@ export async function createJJ(options) {
      */
     async diff(args = {}) {
       // v1.6: snapshot the working copy first so diffs against @ reflect
-      // out-of-band edits (only when diffing the working copy, i.e. no explicit `to`).
-      if (!args.to) {
+      // out-of-band edits, on either side.
+      await workingCopy.load();
+      if (!args.to || [args.from, args.to].includes(workingCopy.getCurrentChangeId())) {
         await autoSnapshotWorkingCopy();
       }
 
@@ -11736,14 +11736,18 @@ export async function createJJ(options) {
         fromChangeId = toChange.parents && toChange.parents.length > 0 ? toChange.parents[0] : null;
       }
 
-      const fromFiles = args.from
-        ? (await graph.getChange(fromChangeId))?.fileSnapshot || {}
-        : (await mergeParents(madeFrom(toChange))).fileSnapshot;
       // Diffing the working copy includes writes not yet recorded on the change.
       // Reading them here records nothing, so undo history is unaffected.
-      const toFiles = args.to
-        ? toChange.fileSnapshot || {}
-        : { ...toChange.fileSnapshot, ...(await snapshotFilesystem()) };
+      const filesNow = async (/** @type {any} */ change) => {
+        const recorded = change?.fileSnapshot || {};
+        if (change?.changeId !== workingCopy.getCurrentChangeId()) return recorded;
+        const disk = await contentWith(change, await snapshotFilesystem());
+        return { ...recorded, ...disk.fileSnapshot };
+      };
+      const fromFiles = args.from
+        ? await filesNow(await graph.getChange(fromChangeId))
+        : (await mergeParents(madeFrom(toChange))).fileSnapshot;
+      const toFiles = await filesNow(toChange);
 
       // Find all paths that changed
       const allPaths = new Set([...Object.keys(fromFiles), ...Object.keys(toFiles)]);
@@ -11953,6 +11957,8 @@ export async function createJJ(options) {
       if (!toChange) {
         throw new JJError('CHANGE_NOT_FOUND', `Target change ${toChangeId} not found`);
       }
+      const isOnDisk = toChangeId === workingCopy.getCurrentChangeId();
+      if (!isOnDisk) await recordWorkingCopy(); // `from` can be what is on disk
 
       // Default 'from' to parent
       let fromChangeId = args.from;
@@ -11977,8 +11983,14 @@ export async function createJJ(options) {
             path: filePath,
           });
         }
-        await resolveInRepository(filePath);
+        if (isOnDisk) await resolveInRepository(filePath);
         await contents.bytes(fromFiles[filePath]); // throws when it is not held
+      }
+      if (!isOnDisk) {
+        if (restoredPaths.length === 0) {
+          return { from: fromChangeId, to: toChangeId, restoredPaths };
+        }
+        return await jj._restoreInto(toChangeId, fromChangeId, restoredPaths, !args.from);
       }
 
       const fileSnapshot = await snapshotFilesystem({
@@ -12028,6 +12040,79 @@ export async function createJJ(options) {
         to: toChangeId,
         restoredPaths,
         ...(again.length > 0 && { conflicts: await withChanges(again) }),
+      };
+    },
+
+    /**
+     * restore() for a change that is not checked out. The changes above it follow.
+     *
+     * @param {string} toChangeId
+     * @param {string} fromChangeId
+     * @param {string[]} restoredPaths
+     * @param {boolean} isFromParents - All of them, and not only `fromChangeId`
+     * @returns {Promise<Object>} As restore()
+     */
+    async _restoreInto(toChangeId, fromChangeId, restoredPaths, isFromParents) {
+      const fileSnapshotBefore = await recordWorkingCopy(); // either change can get files by it
+      await conflicts.load();
+      const conflictsSnapshot = snapshotConflicts();
+      const change = /** @type {any} */ (await graph.getChange(toChangeId));
+      /** @type {Record<string, any>} */
+      const changeSnapshot = { [toChangeId]: structuredClone(change) };
+      const merged = isFromParents
+        ? await mergeParents(madeFrom(change), { id: toChangeId })
+        : null;
+      const from = merged || (await contentOf(await graph.getChange(fromChangeId)));
+      const names = [...new Set(restoredPaths.map(withoutLeadingSlash))];
+      const old = await contentOf(change);
+      /** @type {Record<string, string>} */
+      const files = {};
+      for (const [name, entry] of Object.entries(old.fileSnapshot)) {
+        // Not a file where a directory has to be, or the other way round.
+        if (!names.some((other) => isAt(name, other) || isAt(other, name))) files[name] = entry;
+      }
+      const executables = old.executables.filter((name) => entryOf(files, name) !== undefined);
+      for (const name of names) {
+        files[name] = /** @type {string} */ (entryOf(from.fileSnapshot, name));
+        if (from.executables.includes(name)) executables.push(name);
+      }
+      change.fileSnapshot = files;
+      change.executables = executables;
+      await graph.updateChange(change);
+      const found = await storeConflicts(
+        (merged?.conflicts || []).filter((conflict) =>
+          names.some((name) => isAt(name, conflict.path))
+        )
+      );
+      found.push(...(await rebaseChangesAbove(changeSnapshot, [toChangeId])));
+      await oplog.recordOperation({
+        timestamp: new Date().toISOString(),
+        user: await getUserOplogInfo(),
+        description: `restore ${names.length} path(s) from ${fromChangeId} into ${toChangeId}`,
+        parents: [],
+        changeSnapshot,
+        conflictsSnapshot,
+        conflictsSnapshotAfter: snapshotConflicts(),
+        view: {
+          bookmarks: {},
+          remoteBookmarks: {},
+          heads: await computeCurrentHeads(),
+          workingCopy: workingCopy.getCurrentChangeId(),
+          fileSnapshot: fileSnapshotBefore,
+        },
+      });
+      const current = workingCopy.getCurrentChangeId();
+      if (current in changeSnapshot) {
+        const now = /** @type {any} */ (await graph.getChange(current));
+        await warnKept(
+          await syncWorkingCopyFiles(now.fileSnapshot, now.legacySnapshot, {}, now.executables)
+        );
+      }
+      return {
+        from: fromChangeId,
+        to: toChangeId,
+        restoredPaths,
+        ...(found.length > 0 && { conflicts: await withChanges(found) }),
       };
     },
 
@@ -12430,6 +12515,7 @@ export async function createJJ(options) {
     'moveChange',
     'new',
     'parallelize',
+    '_restoreInto',
     'sign',
     'simplifyParents',
     'snapshot',

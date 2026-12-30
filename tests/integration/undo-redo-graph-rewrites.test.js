@@ -201,6 +201,7 @@ describe('issue #29 — undo/redo/restore revert graph rewrites', () => {
       const opsBefore = await jj.operations.list();
       const beforeSquash = opsBefore[0]; // newest first
 
+      await jj.new({ message: 'to squash' });
       await jj.write({ path: 'a.txt', data: 'a' });
       const source = await jj.describe({ message: 'to squash' });
       await jj.squash({ source: source.changeId, into: root });

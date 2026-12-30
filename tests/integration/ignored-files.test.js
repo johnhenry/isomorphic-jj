@@ -210,6 +210,25 @@ describe('what ignores a file', () => {
     expect(await recorded('own')).toBeUndefined();
   });
 
+  test('also info/exclude of the main repository, in a linked worktree', async () => {
+    const main = path.join(base, 'main');
+    const run = (...args) => execFileSync('git', args, { cwd: main, stdio: 'pipe' });
+    fs.mkdirSync(main);
+    run('init', '-q');
+    fs.writeFileSync(path.join(main, 'a'), 'a\n');
+    run('add', '.');
+    run('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qm', 'one');
+    run('worktree', 'add', '-q', path.join(base, 'linked'));
+    fs.mkdirSync(path.join(main, '.git/info'), { recursive: true });
+    fs.writeFileSync(path.join(main, '.git/info/exclude'), 'own\n');
+    dir = path.join(base, 'linked');
+    jj = await createJJ({ fs, dir });
+    await jj.init();
+    await change('one', { own: PRIVATE, other: 'other\n' });
+    expect(await recorded('other')).toBe('other\n');
+    expect(await recorded('own')).toBeUndefined();
+  });
+
   test('core.excludesFile replaces the default file', async () => {
     home('.config/git/ignore', 'cfg\n');
     home('.gitconfig', '[core]\n\texcludesFile = ~/none\n');

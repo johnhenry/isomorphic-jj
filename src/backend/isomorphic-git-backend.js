@@ -696,9 +696,13 @@ export class IsomorphicGitBackend {
     const texts = new Map([[gitdir, Promise.resolve(null)]]);
     // Before those of the repository, as a later rule wins.
     const excludes = (async () => {
-      const own = await this.fs.promises
-        .readFile(`${await this.gitDirectory()}/info/exclude`, 'utf8')
-        .catch(() => '');
+      const gitDirectory = await this.gitDirectory();
+      const read = (/** @type {string} */ name) =>
+        this.fs.promises.readFile(name, 'utf8').catch(() => '');
+      // In a linked worktree, the one of the main repository, as in Git.
+      const common = String(await read(`${gitDirectory}/commondir`)).trim();
+      const above = /^([\\/]|[A-Za-z]:)/.test(common) ? common : `${gitDirectory}/${common || '.'}`;
+      const own = await read(`${above}/info/exclude`);
       return markDots(`${await this.globalExcludes()}\n${own}`);
     })();
     texts.set(`${gitdir}/info/exclude`, excludes);

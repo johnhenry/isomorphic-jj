@@ -175,10 +175,12 @@ function tokenize(source) {
 
     // Bare symbol (identifier, hex change id, glob pattern, `base..tip`
     // range, etc.) — consume until a structural character.
+    // A `-` or `+` between two parts of a name belongs to it, as in jj: `a-b`, but not `a-`.
+    const isInName = (/** @type {number} */ at) =>
+      !SYMBOL_STOP_CHARS.has(source[at]) ||
+      ('-+'.includes(source[at]) && at > i && at + 1 < n && !SYMBOL_STOP_CHARS.has(source[at + 1]));
     let j = i;
-    while (j < n && !SYMBOL_STOP_CHARS.has(source[j])) {
-      j++;
-    }
+    while (j < n && isInName(j)) j++;
     if (j === i) {
       throw new JJError('INVALID_REVSET', `Unexpected character '${ch}' in revset expression`, {
         expression: source,
@@ -425,7 +427,7 @@ export class RevsetEngine {
    * @returns {string}
    */
   _suggestion() {
-    return 'Use @, @-, @+, bookmark(name), all(), builtin_log(), none(), root(), visible_heads(), ancestors(revset[, depth]), author(name), author_name(x), author_email(x), committer(x), committer_name(x), committer_email(x), subject(pattern), description(text), change_id(prefix), commit_id(prefix), empty(), mine(), merge(), merges(), forks(), signed(), divergent(), file(pattern), roots(revset), heads(revset), parents(revset), children(revset), first_parent(revset), first_ancestors(revset), fork_point(revset), merge_point(revset), exactly(revset, n), present(revset), coalesce(a, b, ...), latest(revset, [count]), tags([pattern]), remote_tags([pattern]), bookmarks([pattern]), last(N[dh]), since(date), between(start, end), descendants(rev[, depth]), common_ancestor(rev1, rev2), range(base..tip), diverge_point(rev1, rev2), connected(revset), operators (x-, x+), set operations (& | ~), or a direct change ID (git_refs()/git_head() still work but are deprecated — jj removed them in v0.43; use bookmarks()/tags()/@ instead)';
+    return 'Use @, @-, @+, the name of a tag or a bookmark, bookmark(name), all(), builtin_log(), none(), root(), visible_heads(), ancestors(revset[, depth]), author(name), author_name(x), author_email(x), committer(x), committer_name(x), committer_email(x), subject(pattern), description(text), change_id(prefix), commit_id(prefix), empty(), mine(), merge(), merges(), forks(), signed(), divergent(), file(pattern), roots(revset), heads(revset), parents(revset), children(revset), first_parent(revset), first_ancestors(revset), fork_point(revset), merge_point(revset), exactly(revset, n), present(revset), coalesce(a, b, ...), latest(revset, [count]), tags([pattern]), remote_tags([pattern]), bookmarks([pattern]), last(N[dh]), since(date), between(start, end), descendants(rev[, depth]), common_ancestor(rev1, rev2), range(base..tip), diverge_point(rev1, rev2), connected(revset), operators (x-, x+), set operations (& | ~), or a direct change ID (git_refs()/git_head() still work but are deprecated — jj removed them in v0.43; use bookmarks()/tags()/@ instead)';
   }
 
   /**
@@ -465,6 +467,8 @@ export class RevsetEngine {
       }
       case 'symbol': {
         if (!/^[0-9a-f]{32}$/.test(node.value)) {
+          const named = await this.findOne(node.value);
+          if (named) return await this.applySuffix([named], node.dir, node.depth);
           throw new JJError('INVALID_REVSET', `Invalid revset expression: ${node.value}`, {
             expression: node.value,
             suggestion: this._suggestion(),
@@ -501,6 +505,42 @@ export class RevsetEngine {
   }
 
   /**
+   * What a name without a function around it stands for, in the order of jj.
+   *
+   * @param {string} name - A tag, a bookmark, or the beginning of a change or commit ID
+   * @returns {Promise<string[]>} Change IDs, several for the beginning of more than one
+   */
+  async findNamed(name) {
+    if (/^[0-9a-f]{32}$/.test(name)) return [name];
+    const tagged = (await this.tagStore?.list())?.find(
+      (/** @type {any} */ tag) => tag.name === name
+    )?.changeId;
+    if (/^[0-9a-f]{32}$/.test(tagged)) return [tagged];
+    await this.bookmarkStore?.load();
+    const bookmarked = await this.bookmarkStore?.get(name);
+    if (bookmarked) return [bookmarked];
+    if (!/^[0-9a-f]{1,40}$/.test(name)) return [];
+    const ids = await this.filterByIdPrefix(name, 'changeId');
+    return [...new Set(ids.length > 0 ? ids : await this.filterByIdPrefix(name, 'commitId'))];
+  }
+
+  /**
+   * @param {string} name
+   * @returns {Promise<string|undefined>} The one change of that name
+   */
+  async findOne(name) {
+    const named = await this.findNamed(name);
+    if (named.length > 1) {
+      throw new JJError(
+        'AMBIGUOUS_ID',
+        `"${name}" is the beginning of ${named.length} IDs: ${named.join(', ')}`,
+        { expression: name, matches: named, suggestion: 'Use a longer beginning' }
+      );
+    }
+    return named[0];
+  }
+
+  /**
    * Apply a run of '-' (parents) or '+' (children) suffix operators to a seed
    * set, stepping generation-by-generation exactly like the previous
    * `@(-+)$` / `x(-+)$` handling.
@@ -530,6 +570,8 @@ export class RevsetEngine {
    * @returns {Promise<string[]>}
    */
   async evalRange(base, tip) {
+    base = (await this.findOne(base)) ?? base;
+    tip = (await this.findOne(tip)) ?? tip;
     const baseChange = await this.graph.getChange(base);
     const tipChange = await this.graph.getChange(tip);
 

@@ -968,11 +968,13 @@ Restore paths from another revision.
 {
   from?: string;         // Source revision (default: "@-")
   to?: string;           // Target revision (default: "@")
-  paths?: string[];      // Specific paths (default: all)
+  paths?: string[];      // Specific paths (default: all files of `from`)
 }
 ```
 
-**Returns**: `Promise<{ changeId: string }>`
+Files that `from` does not have stay as they are; `jj restore` removes them ([#165](https://github.com/johnhenry/isomorphic-jj/issues/165)). With `to`, the changes above that one follow.
+
+**Returns**: `Promise<{ from: string, to: string, restoredPaths: string[] }>`, and `conflicts` when there are any
 
 **Example**:
 ```javascript
@@ -2528,6 +2530,7 @@ Revsets are powerful query expressions for selecting changes. All methods that a
 
 | Revset | Description | Example |
 |--------|-------------|---------|
+| `name` | A tag, a bookmark, or the beginning of a change or commit ID, in this order | `main`, `main-` |
 | `bookmarks()` | All bookmarked changes | `bookmarks()` |
 | `bookmark(name)` | Specific bookmark | `bookmark("main")` |
 | `tags()` | All tagged changes | `tags()` |
