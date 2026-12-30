@@ -2321,7 +2321,12 @@ await jj.operations.restore({
 ---
 
 ### `jj.operations.revert(options)`
-Revert a specific operation (create inverse operation).
+Take back what one operation did, and keep what came after it. This is a new operation, so `undo()` works for it.
+
+- A description, an author, a bookmark or a tag goes back by itself, whatever else later operations did.
+- What the operation did to files, parents or whole changes, as `squash()`, `rebase()`, `abandon()` and `new()` do, goes back together. Changes that were made on top since then follow. A change that it created is abandoned.
+
+Throws `CANNOT_REVERT`, and changes nothing, when a later operation changed the same thing again, for the first operation, for `undo()` and `redo()`, for one that changed only files on disk (use `restore()`), and for one that changed workspaces, sparse patterns or Git remotes. `jj` keeps both versions in some of these cases, as a conflict or a divergent change.
 
 **CLI equivalent**: `jj operation revert`
 
@@ -2332,7 +2337,7 @@ Revert a specific operation (create inverse operation).
 }
 ```
 
-**Returns**: `Promise<{ operation: string }>`
+**Returns**: `Promise<{ reverted: string, description: string, inverseChanges: { bookmarks: object, tags: object } }>`
 
 **Example**:
 ```javascript
