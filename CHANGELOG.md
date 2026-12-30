@@ -14,6 +14,21 @@
   that were each other's ancestor. A parent of the `insertBefore` change that the new one does not
   replace stays a parent, as in `jj`. It was dropped, and the files of the changes above did not
   follow ([#109](https://github.com/johnhenry/isomorphic-jj/issues/109)).
+- `split()` puts what was on the change onto the second part, as `jj` does: the changes above it, its
+  bookmarks, and the working copies of other workspaces. They stayed on the first part, which had
+  all the files then. It refuses an option that it does not know with `INVALID_ARGUMENT`
+  ([#160](https://github.com/johnhenry/isomorphic-jj/issues/160)).
+
+### Fixed
+
+- `split({ paths })` splits: the first part has what the change did to these files and directories,
+  and the second has the rest. `paths` had no effect, and both parts had all the files
+  ([#160](https://github.com/johnhenry/isomorphic-jj/issues/160)).
+- `absorb({ paths })`, `absorb({ changeId })` and `absorb({ destination })` are limited to that.
+  They had no effect ([#160](https://github.com/johnhenry/isomorphic-jj/issues/160)).
+- `split()` and `duplicate()` record what is on disk first. After `merge()`, or an edit by another
+  program, the parts and the copy did not have it. The second part keeps which files are executable
+  ([#151](https://github.com/johnhenry/isomorphic-jj/issues/151)).
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
