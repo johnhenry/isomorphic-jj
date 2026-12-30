@@ -1387,7 +1387,7 @@ export async function createJJ(options) {
       if (names.length > 0) {
         const isRecorded = (/** @type {string} */ name) =>
           entryOf(recorded, name) !== undefined && !tracked.has(name) && isInSparse(name);
-        const mayAll = canGo || names.every((name) => remove.includes(name));
+        const mayAll = canGo || names.every((name) => remove.includes(name) || tracked.has(name));
         const all = mayAll && names.every((name) => toDelete.has(name) || isRecorded(name));
         if (all && !isUnreadable(entry) && (await contents.isHeld(entry))) {
           for (const name of names) {
@@ -3251,6 +3251,8 @@ export async function createJJ(options) {
   // "should work after edit()", which regressed against this). Fixing
   // #43(5) properly needs to account for that interaction rather than
   // duplicate it; left for a follow-up.
+
+  const isUndoOrRedo = (/** @type {any} */ op) => ['undo', 'redo'].includes(op.eventType);
 
   /**
    * Determine which operation a fresh undo() call should revert, matching
@@ -6552,7 +6554,7 @@ export async function createJJ(options) {
       if (
         reversal.fileSnapshot &&
         head.eventType === 'redo' &&
-        sinceUndo.every((op) => op.eventType === 'undo' || op.eventType === 'redo') &&
+        sinceUndo.every(isUndoOrRedo) &&
         head.view?.fileSnapshot
       ) {
         // This goes back to where the redo started, so with what was edited there and no
@@ -6706,9 +6708,10 @@ export async function createJJ(options) {
         }
       }
 
-      // Find the most recent undo operation that has not yet been redone.
+      // Find the most recent undo operation that has not yet been redone. What came after any
+      // other operation is on top of new work, which it must not replace.
       let undoOp = null;
-      for (let i = ops.length - 1; i >= 0; i--) {
+      for (let i = ops.length - 1; i >= 0 && isUndoOrRedo(ops[i]); i--) {
         if (ops[i].eventType === 'undo' && !alreadyRedone.has(ops[i].id)) {
           undoOp = ops[i];
           break;
@@ -6717,7 +6720,9 @@ export async function createJJ(options) {
 
       if (!undoOp) {
         throw new JJError('NOTHING_TO_REDO', 'No undone operations to redo', {
-          suggestion: 'redo() only reverses a preceding undo()',
+          suggestion:
+            'redo() only reverses an undo() that no other operation came after. For an older one, ' +
+            'see operations.list(), and operations.restore() to the operation before it',
         });
       }
 
@@ -6811,6 +6816,12 @@ export async function createJJ(options) {
         eventType: 'redo',
         redoOf: undoOp.id,
         changeSnapshot: undoChangeSnapshot,
+        // As the operation did, so undo() has to know them again.
+        created: (targetOp?.created || []).filter(
+          (/** @type {string} */ name) =>
+            entryOf(diskSnapshotBeforeThisOp, name) === undefined &&
+            entryOf(undoOp.redoFileSnapshot, name) !== undefined
+        ),
         parents: [],
         view: {
           ...redoneView,
@@ -7174,6 +7185,8 @@ export async function createJJ(options) {
         // undo()/redo() of the restore bring the changes back.
         const hiddenChanges = await computeRestoreHiddenChanges(ops, targetOp);
 
+        const checkedOut = await graph.getChange(workingCopy.getCurrentChangeId());
+
         // Record this restoration as a new operation
         await oplog.recordOperation({
           timestamp: new Date().toISOString(),
@@ -7181,6 +7194,12 @@ export async function createJJ(options) {
           description: `restore to operation ${args.operation}`,
           parents: [],
           changeSnapshot,
+          // This writes them and the change does not have them, so undo() has to know them.
+          created: Object.keys(reversal.fileSnapshot || {}).filter(
+            (name) =>
+              entryOf(diskSnapshotBeforeThisOp, name) === undefined &&
+              entryOf(checkedOut?.fileSnapshot, name) === undefined
+          ),
           view: { ...targetOp.view, fileSnapshot: diskSnapshotBeforeThisOp, hiddenChanges },
         });
 
