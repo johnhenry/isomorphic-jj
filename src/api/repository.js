@@ -5147,6 +5147,24 @@ export async function createJJ(options) {
         parents = [workingCopy.getCurrentChangeId()];
       }
       for (const id of parents || []) await assertChange(id);
+      if (args.insertBefore) {
+        const target = args.insertBefore;
+        await assertChange(target);
+        const isLoop = (/** @type {string} */ id) =>
+          id === target || graph.getAncestors(id).includes(target);
+        if (parents.some(isLoop)) {
+          throw new JJError(
+            'INVALID_OPERATION',
+            `Cannot insert a change after ${args.insertAfter.slice(0, 8)} and before ` +
+              `${target.slice(0, 8)}: that one is below it already`,
+            {
+              insertAfter: args.insertAfter,
+              insertBefore: target,
+              suggestion: 'insertAfter names the lower change, and insertBefore the upper one',
+            }
+          );
+        }
+      }
 
       const first = parents?.length > 0 ? await graph.getChange(parents[0]) : null;
       /** @type {Record<string, string>} */
@@ -5240,12 +5258,43 @@ export async function createJJ(options) {
       await graph.addChange(newChange); // Middleware will sync to Git
       const newConflicts = await storeConflicts(merged?.conflicts || []);
 
-      // Handle insertBefore: rebase target to have new change as parent
+      // As in jj, the new change takes the place of its own parents below the target. The other
+      // parents of that stay.
       if (args.insertBefore) {
         const targetChange = await graph.getChange(args.insertBefore);
-        changeSnapshot[args.insertBefore] = structuredClone(targetChange);
-        targetChange.parents = [newChangeId];
+        const old = structuredClone(targetChange);
+        const under = (await parentsOf(targetChange)).map((/** @type {string} */ id) =>
+          parents.includes(id) ? newChangeId : id
+        );
+        const targetParents = [...new Set([...under, newChangeId])];
+        const was = await mergeParents(madeFrom(old));
+        targetChange.parents = targetParents;
+        if (targetParents.length > 1 && !(old.parents?.length > 1)) targetChange.isMerged = true;
+        const now = await mergeParents(madeFrom(targetChange), { id: old.changeId });
+        // Not for a change imported from Git that has its history in the commit only.
+        const isMoved =
+          (old.parents?.length > 0 || !(old.importedParents?.length > 0)) &&
+          !isSameContent(was, now);
+        if (isMoved) {
+          await conflicts.load();
+          const own = await contentOf(old);
+          const replayed = await mergeFiles(
+            { id: old.parents?.[0], files: was.fileSnapshot },
+            { id: old.changeId, files: own.fileSnapshot, executables: own.executables },
+            { id: newChangeId, files: now.fileSnapshot, executables: now.executables }
+          );
+          targetChange.fileSnapshot = replayed.files;
+          targetChange.executables = replayed.conflicts.reduce(
+            keptExecutables,
+            replayExecutables(own, was, now)
+          );
+          newConflicts.push(...(await storeConflicts(now.conflicts)), ...replayed.conflicts);
+        }
         await graph.updateChange(targetChange);
+        /** @type {Record<string, any>} */
+        const above = { [old.changeId]: old };
+        if (isMoved) newConflicts.push(...(await rebaseChangesAbove(above, [old.changeId])));
+        for (const [id, record] of Object.entries(above)) changeSnapshot[id] ??= record;
       }
 
       await workingCopy.setCurrentChange(newChangeId);
@@ -5273,7 +5322,7 @@ export async function createJJ(options) {
         view: {
           bookmarks: {},
           remoteBookmarks: {},
-          heads: joined ? await computeCurrentHeads() : [newChangeId],
+          heads: joined || args.insertBefore ? await computeCurrentHeads() : [newChangeId],
           workingCopy: newChangeId,
           fileSnapshot, // Store filesystem state before operation
         },
@@ -12664,6 +12713,10 @@ export async function createJJ(options) {
     ],
     describe: [alias, ['message', 'author', 'metadata', 'preserveSnapshot']],
     metaedit: [alias, ['author', 'committer', 'description', 'message', 'resetChangeId']],
+    new: [
+      ['parents', 'from', 'insertAfter', 'insertBefore'],
+      ['message', 'preserveSnapshot'],
+    ],
     redo: [[], []],
     restore: [['from'], ['to'], ['paths']],
     sign: [alias, ['backend', 'key']],

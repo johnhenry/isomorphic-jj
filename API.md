@@ -627,12 +627,16 @@ Create a new change.
 {
   message?: string;           // Change description
   parents?: string[];         // Parent change IDs (default: ["@"])
+  from?: string;              // One parent, as a change ID or a name
   insertAfter?: string;       // Insert as child of this change
   insertBefore?: string;      // Insert as parent of this change
+  preserveSnapshot?: boolean; // Do not record the edits on disk in the current change
 }
 ```
 
 **Returns**: `Promise<{ changeId: string, conflicts?: Conflict[] }>`
+
+With both `insertAfter` and `insertBefore`, the new change takes the place of `insertAfter` below the other change, as in `jj`. A parent of that change which is not `insertAfter` stays a parent, and the files of the changes above follow. If `insertBefore` is already below `insertAfter`, that would be a loop: `INVALID_OPERATION`. When none of `parents`, `from`, `insertAfter` and `insertBefore` is given, an option that `new()` does not know throws `INVALID_ARGUMENT`.
 
 With several `parents`, the change starts with the files of all of them, merged as in `jj`. Where they differ on the same lines, or where one has a file and another one a directory, there is a conflict: it is in `conflicts` and in `conflicts.list()`, and a text gets markers. What such a change did itself is what `diff()`, `squash()`, `rebase()` and `restore()` compare with that merge, and not with the first parent.
 
