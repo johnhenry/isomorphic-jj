@@ -634,7 +634,7 @@ Create a new change.
 
 **Returns**: `Promise<{ changeId: string, conflicts?: Conflict[] }>`
 
-With several `parents`, the change starts with the files of all of them, merged as in `jj`. Where they differ on the same lines, or where one has a file and another one a directory, there is a conflict: it is in `conflicts` and in `conflicts.list()`, and a text gets markers. What such a change did itself is what `diff()`, `squash()`, `rebase()` and `restore()` compare with that merge, and not with the first parent.
+With several `parents`, the change starts with the files of all of them, merged as in `jj`. Where they differ on the same lines, or where one has a file and another one a directory, there is a conflict: it is in `conflicts` and in `conflicts.list()`, and a text gets markers. In a shallow Git clone that does not have the common commit, every file that differs is a conflict; its `message` says so. What such a change did itself is what `diff()`, `squash()`, `rebase()` and `restore()` compare with that merge, and not with the first parent.
 
 **Example**:
 ```javascript

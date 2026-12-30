@@ -2005,6 +2005,19 @@ export async function createJJ(options) {
         { id: parentId, files: right.fileSnapshot, executables: right.executables },
         false
       );
+      const isCutOff = async (/** @type {Iterable<string>} */ ids) => {
+        for (const from of ids) {
+          if (!baseGraph.nodes.has(from) && !(await gitBackend?.readHistory?.(from))) return true;
+        }
+        return false;
+      };
+      if (merged.conflicts.length > 0 && (await isCutOff(bases.length > 0 ? bases : below))) {
+        for (const conflict of merged.conflicts) {
+          conflict.message +=
+            '. The Git clone is shallow and does not have the common commit, so the whole files ' +
+            'were compared. Run "git fetch --unshallow" and merge again to compare the changes';
+        }
+      }
       executables = merged.conflicts.reduce(keptExecutables, replayExecutables(left, base, right));
       fileSnapshot = merged.files;
       found.push(...merged.conflicts);
