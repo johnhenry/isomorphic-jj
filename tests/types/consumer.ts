@@ -36,6 +36,8 @@ export async function consumer(fs: any) {
   jj.mergeDrivers.register({ '*.yaml': yamlDriver, '*.md': { driver: markdownDriver } });
 
   const open = await jj.conflicts.list();
+  await jj.amend({ change: open[0]!.conflictId, message: 'x' });
+  await jj.squash({ from: '@', into: '@-', message: 'x' });
   await jj.conflicts.resolve({ conflictId: open[0]!.conflictId, strategy: 'ours' });
   await jj.conflicts.resolveAll({ strategy: 'theirs' });
   const markers: string = await jj.conflicts.markers({ conflictId: 'c' });

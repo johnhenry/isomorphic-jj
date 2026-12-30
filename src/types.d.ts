@@ -469,6 +469,8 @@ export interface DescribeArgs {
   changeId?: ChangeID;
   /** Older spelling of `changeId`. */
   revision?: ChangeID;
+  /** Alias for `changeId`. */
+  change?: ChangeID;
   author?: User;
   metadata?: Record<string, any>;
 }
@@ -489,6 +491,14 @@ export interface NewArgs {
  */
 export interface AmendArgs {
   message?: string;
+  /** Change to describe (default: the working-copy change). */
+  changeId?: ChangeID;
+  /** Alias for `changeId`. */
+  change?: ChangeID;
+  /** Alias for `changeId`. */
+  revision?: ChangeID;
+  author?: User;
+  metadata?: Record<string, any>;
 }
 
 /**
@@ -512,9 +522,18 @@ export interface EditArgs {
  * Squash changes arguments
  */
 export interface SquashArgs {
+  /** Change to take from (default: the working-copy change). */
   source?: ChangeID;
+  /** Alias for `source`. */
+  from?: ChangeID;
+  /** Change that gets it (default: the parent of the working-copy change). */
   dest?: ChangeID;
+  /** Alias for `dest`. */
   into?: ChangeID;
+  /** Alias for `dest`. */
+  to?: ChangeID;
+  /** New description of `dest`. */
+  message?: string;
 }
 
 /**
@@ -610,8 +629,8 @@ export interface ObslogOptions {
  * Undo options
  */
 export interface UndoOptions {
-  /** @deprecated Has no effect: each call undoes one operation. */
-  count?: number;
+  /** @deprecated Refused: each call undoes one operation. */
+  count?: never;
 }
 
 /**

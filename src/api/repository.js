@@ -224,6 +224,8 @@ export async function createJJ(options) {
 
   /** WorkingCopy.own at a snapshot from disk. @type {WeakMap<object, Record<string, any>>} */
   const ownAt = new WeakMap();
+  /** Which of its files were executable. @type {WeakMap<Record<string, string>, string[]>} */
+  const executablesAt = new WeakMap();
 
   /**
    * What decided whether files were recorded in a snapshot decides whether they may go.
@@ -461,6 +463,9 @@ export async function createJJ(options) {
       ...(ownAt.has(operation.view?.fileSnapshot) && {
         own: ownAt.get(operation.view.fileSnapshot),
       }),
+      ...(executablesAt.has(operation.view?.fileSnapshot) && {
+        executables: executablesAt.get(operation.view.fileSnapshot),
+      }),
       ...(createdChanges.length > 0 && { createdChanges }),
       stateBefore,
       snapshotFormat: SNAPSHOT_FORMAT,
@@ -690,6 +695,10 @@ export async function createJJ(options) {
     await workingCopy.expectFiles(links);
     await workingCopy.rememberExecutables(executables);
     await workingCopy.rememberModes(modes);
+    executablesAt.set(
+      fileSnapshot,
+      Object.keys(fileSnapshot).filter((name) => workingCopy.wasExecutable(name))
+    );
     const known = new Set(trackedFiles);
     const untracked = Object.keys(fileSnapshot).filter((name) => !known.has(name));
     if (untracked.length > 0) untrackedIn.set(fileSnapshot, untracked);
@@ -2461,6 +2470,7 @@ export async function createJJ(options) {
    *   changeSnapshotToApply: Record<string, any>,
    *   fileSnapshot: Record<string, string>|undefined,
    *   untracked: string[], own: Record<string, any>,
+   *   executables: string[]|undefined,
    *   touched: string[],
    *   legacyFiles: boolean,
    *   conflictsSnapshot: any,
@@ -2479,6 +2489,10 @@ export async function createJJ(options) {
     let untracked = [];
     /** @type {Record<string, any>} */
     let own = {};
+    /** undefined for an operation that did not record it. @type {string[]|undefined} */
+    let executables;
+    /** Of those in contentBefore. @type {string[]} */
+    const executablesBefore = [];
     /** Files that were created, or replaced, without being tracked. @type {Set<string>} */
     const touched = new Set();
     /** What was in them. @type {Record<string, string>} */
@@ -2517,6 +2531,7 @@ export async function createJJ(options) {
         fileSnapshot = op.view.fileSnapshot;
         untracked = op.untracked || [];
         own = op.own || {};
+        executables = op.executables;
         legacyFiles = op.snapshotFormat !== SNAPSHOT_FORMAT;
       }
 
@@ -2524,7 +2539,9 @@ export async function createJJ(options) {
         if (touched.has(name)) continue;
         touched.add(name);
         const entry = entryOf(op.view?.fileSnapshot, name);
-        if (entry !== undefined) contentBefore[name] = entry;
+        if (entry === undefined) continue;
+        contentBefore[name] = entry;
+        if (op.executables?.includes(name)) executablesBefore.push(name);
       }
 
       if (conflictsSnapshot === undefined && op.conflictsSnapshot != null) {
@@ -2539,7 +2556,12 @@ export async function createJJ(options) {
       );
       if (more.length > 0) {
         fileSnapshot = { ...fileSnapshot, ...Object.fromEntries(more) };
-        untracked = [...untracked, ...more.map(([name]) => name)];
+        const added = more.map(([name]) => name);
+        untracked = [...untracked, ...added];
+        executables &&= [
+          ...executables,
+          ...executablesBefore.filter((name) => added.includes(name)),
+        ];
       }
     }
 
@@ -2562,6 +2584,7 @@ export async function createJJ(options) {
       fileSnapshot,
       untracked,
       own,
+      executables,
       touched: [...touched],
       legacyFiles,
       conflictsSnapshot,
@@ -4858,9 +4881,8 @@ export async function createJJ(options) {
      */
     async describe(args = {}) {
       // Documented option is `changeId`; `revision` is the older spelling.
-      if (args.changeId && !args.revision) {
-        args = { ...args, revision: args.changeId };
-      }
+      const named = args.revision || args.changeId || args.change;
+      if (named) args = { ...args, revision: named };
 
       await graph.load();
       await workingCopy.load();
@@ -5665,7 +5687,7 @@ export async function createJJ(options) {
         preserveSnapshot: args.preserveSnapshot,
       });
       return await this.new({
-        message: args.nextMessage,
+        message: args.nextMessage ?? args.newMessage,
         preserveSnapshot: args.preserveSnapshot,
       });
     },
@@ -5885,6 +5907,7 @@ export async function createJJ(options) {
         reversal.fileSnapshot = head.view.fileSnapshot;
         reversal.untracked = head.untracked || [];
         reversal.own = head.own || {};
+        reversal.executables = head.executables;
         reversal.touched = [...(head.untracked || []), ...(head.created || [])];
         reversal.legacyFiles = head.snapshotFormat !== SNAPSHOT_FORMAT;
       }
@@ -5981,7 +6004,7 @@ export async function createJJ(options) {
               reversal.fileSnapshot,
               reversal.legacyFiles,
               diskSnapshotBeforeThisOp,
-              undefined,
+              reversal.executables,
               {
                 untracked: reversal.untracked,
                 remove: reversal.touched,
@@ -6150,7 +6173,7 @@ export async function createJJ(options) {
               undoOp.redoFileSnapshot,
               legacyFiles,
               diskSnapshotBeforeThisOp,
-              undefined,
+              undoOp.executables,
               { untracked: undoOp.untracked, remove: replaces, own: undoOp.own || {} }
             );
       await warnKept(kept);
@@ -6515,7 +6538,7 @@ export async function createJJ(options) {
                 reversal.fileSnapshot,
                 reversal.legacyFiles,
                 diskSnapshotBeforeThisOp,
-                undefined,
+                reversal.executables,
                 {
                   untracked: reversal.untracked,
                   remove: reversal.touched,
@@ -6760,6 +6783,12 @@ export async function createJJ(options) {
      * @param {Record<string, any>} args - Arguments
      */
     async squash(args = {}) {
+      // The names that jj has.
+      args = {
+        ...args,
+        source: args.source || args.from,
+        dest: args.into || args.dest || args.to,
+      };
       // Check for interactive mode (not supported)
       if (args.interactive) {
         throw new JJError(
@@ -6778,12 +6807,14 @@ export async function createJJ(options) {
       await workingCopy.load();
       await userConfig.load();
 
-      const wanted = args.into || args.dest;
-      // As in jj: nothing changes, and there is nothing to undo.
+      const wanted = args.dest;
+      // As in jj: nothing moves. Without a message, there is nothing to undo either.
       if (wanted && wanted === (args.source || workingCopy.getCurrentChangeId())) {
         const same = await graph.getChange(wanted);
         if (!same) throw new JJError('CHANGE_NOT_FOUND', `Source change ${wanted} not found`);
-        return { ...same, conflicts: [] };
+        if (!args.message) return { ...same, conflicts: [] };
+        const described = await jj.describe({ changeId: wanted, message: args.message });
+        return { ...described, conflicts: [] };
       }
 
       // Capture disk state right before this squash mutates anything, so
@@ -6795,8 +6826,7 @@ export async function createJJ(options) {
       // restore to "edit tip" lost `style.css`).
       const fileSnapshotBefore = await recordWorkingCopy();
 
-      // Support 'into' as alias for 'dest' (matches JJ CLI)
-      const dest = args.into || args.dest;
+      const dest = args.dest;
 
       // Default source to @ (working copy) if not provided
       const source = args.source || workingCopy.getCurrentChangeId();
@@ -6889,7 +6919,8 @@ export async function createJJ(options) {
       }
 
       // Update description of dest to indicate squash (middleware will sync to Git)
-      destChange.description += `\n\n(squashed from ${source.slice(0, 8)})`;
+      if (args.message) destChange.description = args.message;
+      else destChange.description += `\n\n(squashed from ${source.slice(0, 8)})`;
       await graph.updateChange(destChange);
       // The source is gone: the changes above it go onto its parents, as in abandon().
       const destBefore = changeSnapshot[destChangeId];
@@ -12572,7 +12603,7 @@ export async function createJJ(options) {
     sign: alias,
     simplifyParents: ['revision'],
     split: [...alias, 'target'],
-    squash: ['source', 'dest', 'into'],
+    squash: ['source', 'from', 'dest', 'into', 'to'],
     'tag.create': [...alias, 'target'],
     'tag.set': [...alias, 'target'],
     unabandon: alias,
@@ -12614,6 +12645,61 @@ export async function createJJ(options) {
     };
   }
 
+  // These rewrite or remove something, and take a default for what is not named. With a name
+  // that they do not know, that would be another change than the caller means.
+  // First the names for each change, then the others.
+  /** @type {Record<string, string[][]>} */
+  const knownNames = {
+    abandon: [alias, ['restoreDescendants']],
+    absorb: [
+      ['changeId', 'destination'],
+      ['dryRun', 'paths'],
+    ],
+    amend: [alias, ['message', 'author', 'metadata', 'preserveSnapshot']],
+    'bookmark.advance': [[...alias, 'target', 'to'], ['name']],
+    'bookmark.create': [[...alias, 'target'], ['name']],
+    commit: [
+      [],
+      ['message', 'author', 'metadata', 'nextMessage', 'newMessage', 'preserveSnapshot'],
+    ],
+    describe: [alias, ['message', 'author', 'metadata', 'preserveSnapshot']],
+    metaedit: [alias, ['author', 'committer', 'description', 'message', 'resetChangeId']],
+    redo: [[], []],
+    restore: [['from'], ['to'], ['paths']],
+    sign: [alias, ['backend', 'key']],
+    squash: [
+      ['source', 'from'],
+      ['dest', 'into', 'to'],
+      ['message', 'interactive'],
+    ],
+    'tag.create': [[...alias, 'target'], ['name']],
+    'tag.set': [[...alias, 'target'], ['name']],
+    undo: [[], []],
+    unsign: [alias, []],
+  };
+  for (const [name, groups] of Object.entries(knownNames)) {
+    const [key, space] = name.split('.').reverse();
+    const holder = space ? jj[space] : jj;
+    const method = holder[key];
+    const known = groups.flat();
+    holder[key] = async function (/** @type {any[]} */ ...args) {
+      const given = Object(args[0]) === args[0] ? args[0] : {};
+      const unknown = Object.keys(given).find((at) => !known.includes(at));
+      const isNamed = groups.slice(0, -1).every((names) => names.some((at) => given[at]));
+      if (unknown !== undefined && !isNamed) {
+        const takes = known.length > 0 ? `It takes ${known.join(', ')}` : 'It takes no options';
+        throw new JJError('INVALID_ARGUMENT', `${name}() does not know "${unknown}". ${takes}`, {
+          argument: unknown,
+          suggestion:
+            name === 'undo' || name === 'redo'
+              ? `Each call goes one operation further: call ${name}() again`
+              : takes,
+        });
+      }
+      return method.apply(this, args);
+    };
+  }
+
   // The methods that work on a default change, or on everything, when they get no
   // arguments. Anything but an object looked like that to them, for example a change ID.
   /** @type {Record<string, string>} */
@@ -12635,9 +12721,11 @@ export async function createJJ(options) {
     obslog: 'changeId',
     'operations.list': 'limit',
     prev: 'offset',
+    redo: '',
     restore: 'paths',
     sign: 'changeId',
     squash: 'source, dest',
+    undo: '',
     unsign: 'changeId',
   };
   for (const [name, example] of Object.entries(examples)) {
@@ -12649,8 +12737,11 @@ export async function createJJ(options) {
       // What `flag && { ... }` gives, and an empty name.
       if (given === false || given === '') return method.call(this);
       if (given !== undefined && (Object(given) !== given || Array.isArray(given))) {
-        throw new JJError('INVALID_ARGUMENT', `${name}() takes an object, or nothing`, {
-          suggestion: `For example ${name}({ ${example} })`,
+        const what = example ? 'an object, or nothing' : 'nothing';
+        throw new JJError('INVALID_ARGUMENT', `${name}() takes ${what}`, {
+          suggestion: example
+            ? `For example ${name}({ ${example} })`
+            : `Each call goes one operation further: call ${name}() again`,
         });
       }
       return method.apply(this, args);
