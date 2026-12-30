@@ -45,51 +45,43 @@ describe('WorkspaceManager', () => {
       expect(dirExists).toBe(true);
     });
 
-    // The .git/.jj pointer files store POSIX-style paths; skip on Windows where
-    // the on-disk separators differ.
-    (process.platform === 'win32' ? it.skip : it)(
-      'should create .git file pointing to main repo',
-      async () => {
-        await workspaces.add({
-          path: '/test/workspace1',
-          name: 'wt1',
-        });
+    it('should create .git file pointing to main repo', async () => {
+      await workspaces.add({
+        path: '/test/workspace1',
+        name: 'wt1',
+      });
 
-        // .git file should exist
-        const gitFileExists = await fs.promises
-          .stat('/test/workspace1/.git')
-          .then((stat) => stat.isFile())
-          .catch(() => false);
-        expect(gitFileExists).toBe(true);
+      // .git file should exist
+      const gitFileExists = await fs.promises
+        .stat('/test/workspace1/.git')
+        .then((stat) => stat.isFile())
+        .catch(() => false);
+      expect(gitFileExists).toBe(true);
 
-        // .git file should contain gitdir path
-        const gitFileContent = await fs.promises.readFile('/test/workspace1/.git', 'utf8');
-        expect(gitFileContent).toContain('gitdir:');
-        expect(gitFileContent).toContain('/test/repo/.git');
-      }
-    );
+      // .git file should contain gitdir path
+      const gitFileContent = await fs.promises.readFile('/test/workspace1/.git', 'utf8');
+      expect(gitFileContent).toContain('gitdir:');
+      expect(gitFileContent).toContain('/test/repo/.git');
+    });
 
-    (process.platform === 'win32' ? it.skip : it)(
-      'should create .jj file pointing to main repo',
-      async () => {
-        await workspaces.add({
-          path: '/test/workspace1',
-          name: 'wt1',
-        });
+    it('should create .jj file pointing to main repo', async () => {
+      await workspaces.add({
+        path: '/test/workspace1',
+        name: 'wt1',
+      });
 
-        // .jj file should exist
-        const jjFileExists = await fs.promises
-          .stat('/test/workspace1/.jj')
-          .then((stat) => stat.isFile())
-          .catch(() => false);
-        expect(jjFileExists).toBe(true);
+      // .jj file should exist
+      const jjFileExists = await fs.promises
+        .stat('/test/workspace1/.jj')
+        .then((stat) => stat.isFile())
+        .catch(() => false);
+      expect(jjFileExists).toBe(true);
 
-        // .jj file should contain jjdir path
-        const jjFileContent = await fs.promises.readFile('/test/workspace1/.jj', 'utf8');
-        expect(jjFileContent).toContain('jjdir:');
-        expect(jjFileContent).toContain('/test/repo/.jj');
-      }
-    );
+      // .jj file should contain jjdir path
+      const jjFileContent = await fs.promises.readFile('/test/workspace1/.jj', 'utf8');
+      expect(jjFileContent).toContain('jjdir:');
+      expect(jjFileContent).toContain('/test/repo/.jj');
+    });
 
     it('should use absolute paths for workspace markers', async () => {
       await workspaces.add({
