@@ -3474,6 +3474,26 @@ export async function createJJ(options) {
   };
 
   /**
+   * Throw when the commit that git.init() would start from is not in the Git repository, for
+   * example after a copy without all objects. Nothing has been made then.
+   */
+  const assertHeadIsThere = async () => {
+    if (!gitBackend.readCommitFiles || !gitBackend.hasObject) return;
+    if (!(await contents.lstat(path.join(dir, '.git')).catch(() => null))) return;
+    const commitId = await gitBackend.readRef('HEAD').catch(() => null);
+    if (!commitId || (await gitBackend.hasObject(commitId))) return;
+    throw new JJError(
+      'GIT_OBJECT_MISSING',
+      `The commit ${commitId}, which HEAD is at, is missing`,
+      {
+        dir,
+        commitId,
+        suggestion: 'Run "git fsck" to see what else is missing, or use a fresh clone',
+      }
+    );
+  };
+
+  /**
    * init() starts with an empty graph, so running it again would drop every change.
    * Only one that stopped halfway can run again: it has recorded no operation yet.
    */
@@ -3486,8 +3506,35 @@ export async function createJJ(options) {
 
     const metadata = await contents.lstat(path.join(dir, '.jj'));
     if (!metadata) return;
-    if (!metadata.isFile?.()) {
+    const madeByJj = () =>
+      new JJError('ALREADY_INITIALIZED', `There is a repository made by jj in ${dir}`, {
+        dir,
+        suggestion:
+          'isomorphic-jj cannot open it, and jj could not open it either after init(). ' +
+          'Use a clone made with git',
+      });
+    if (metadata.isFile?.()) {
+      const workspace = await has('repo').then(
+        () => null,
+        (error) => error
+      );
+      if (workspace?.code === 'NOT_MAIN_WORKSPACE') {
+        throw new JJError('ALREADY_INITIALIZED', workspace.message, { dir, ...workspace.context });
+      }
+    } else {
+      // In a second workspace of jj, a file leads to the repository.
+      if ((await contents.lstat(path.join(dir, '.jj/repo')))?.isFile?.()) throw madeByJj();
       if (!(await has('repo/store/graph.json'))) {
+        // The changes can still be found in the log.
+        if ((await read('repo/op_log/oplog.jsonl'))?.trim()) {
+          throw new JJError('ALREADY_INITIALIZED', `The repository in ${dir} is damaged`, {
+            dir,
+            suggestion:
+              'Its graph.json is missing, and the operation log is there. Put .jj back from a ' +
+              'backup, or move .jj away and run init() again: that keeps your files and the Git ' +
+              'commits, but not the operation log',
+          });
+        }
         // A git.init() that stopped halfway makes op_log before the other directories.
         const heads = path.join(dir, '.jj/repo/op_heads/heads');
         if (await has('repo/op_log')) return;
@@ -3500,12 +3547,7 @@ export async function createJJ(options) {
         const operations = await list(path.join(dir, '.jj/repo/op_store/operations'));
         const isUsed = await has('repo/workspace_store'); // Only jj makes it
         if (index.join() === 'type' && operations.length === 1 && !isUsed) return;
-        throw new JJError('ALREADY_INITIALIZED', `There is a repository made by jj in ${dir}`, {
-          dir,
-          suggestion:
-            'isomorphic-jj cannot open it, and jj could not open it either after init(). ' +
-            'Use a clone made with git',
-        });
+        throw madeByJj();
       }
       if (!(await has(`working_copy/${workingCopy.workspaceId}/state.json`))) {
         const operations = await read('repo/op_log/oplog.jsonl');
@@ -8776,6 +8818,7 @@ export async function createJJ(options) {
         await assertOwnMetadata(options.fs, dir);
         await assertNotInitialized();
         await gitBackend.checkRepository?.();
+        await assertHeadIsThere();
         await storage.init();
 
         // Initialize Git backend

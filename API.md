@@ -1662,6 +1662,8 @@ const workspace = await jj.workspace.add({
 });
 ```
 
+Open the main repository to work with it. `createJJ()` with the directory of another workspace throws `NOT_MAIN_WORKSPACE` at the first call, and names the directory to open.
+
 ---
 
 ### `jj.workspace.list()`
@@ -1814,6 +1816,7 @@ Throws, and changes nothing:
 - `ALREADY_INITIALIZED` when there is a `.jj` repository, also one made by `jj`. Open
   your own with `createJJ()`. One that an earlier `init()` did not finish is started
   again.
+- `GIT_OBJECT_MISSING` when the commit that `HEAD` is at is not in the repository.
 - `GIT_WORKTREE_NOT_SUPPORTED` in a directory made by `git worktree add`.
 - `GIT_FORMAT_NOT_SUPPORTED` for a Git repository with SHA-256 object IDs or a reftable.
 - `GIT_SPARSE_CHECKOUT` when `git sparse-checkout` left files out of the directory, or Git was
