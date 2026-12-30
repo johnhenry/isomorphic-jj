@@ -1755,10 +1755,13 @@ export async function createJJ(options) {
    * @param {{ fileSnapshot: Record<string, string>, executables: string[] }} own
    * @param {{ fileSnapshot: Record<string, string>, executables: string[] }} was - The parent
    * @param {{ fileSnapshot: Record<string, string>, executables: string[] }} now - The parent
-   * @returns {{ fileSnapshot: Record<string, string>, executables: string[], both: string[] }}
-   *   `both` has the names for which that was so
+   * @returns {{ fileSnapshot: Record<string, string>, executables: string[], both: string[], kept: string[] }}
+   *   `both` has the names for which that was so. `kept` has the other files that both changed
+   *   and that cannot be merged: there the descendant's version, or that of the lines, stays
    */
   const replayFiles = (own, was, now) => {
+    /** @type {string[]} */
+    const kept = [];
     /** @type {Record<string, string>} */
     let fileSnapshot = {};
     let executables = replayExecutables(own, was, now);
@@ -1768,13 +1771,16 @@ export async function createJJ(options) {
       // What the parent did not change stays, also in a merge that lacks it.
       const entry = old === onto ? mine : replayFile(mine, old, onto);
       if (entry !== undefined) fileSnapshot[name] = entry;
+      const isTwice = old !== onto && mine !== old && mine !== onto;
+      if (isTwice && mergeCleanly(old, mine, onto) === null) kept.push(name);
     }
     const both = findBoth(Object.keys(fileSnapshot));
     for (const name of both) {
       fileSnapshot = withFilesAt(fileSnapshot, name, filesAt(own.fileSnapshot, name));
       executables = executablesWith(executables, name, own.executables);
     }
-    return { fileSnapshot, executables, both };
+    const isInBoth = (/** @type {string} */ file) => both.some((name) => isAt(file, name));
+    return { fileSnapshot, executables, both, kept: kept.filter((file) => !isInBoth(file)) };
   };
 
   /**
@@ -1868,6 +1874,19 @@ export async function createJJ(options) {
       return isShared && olds.every((mode) => mode === after) ? before : after;
     });
     return { fileSnapshot, executables };
+  };
+
+  /**
+   * What the running method reports as `keptVersions`: `<change ID>/<path>` -> path. Not set when
+   * it does not report that.
+   *
+   * @type {Map<string, string>|undefined}
+   */
+  let keptVersions;
+
+  /** @param {string} changeId @param {string[]} names */
+  const noteKept = (changeId, names) => {
+    for (const name of names) keptVersions?.set(`${changeId}/${name}`, name);
   };
 
   /**
@@ -1973,6 +1992,7 @@ export async function createJJ(options) {
         const own = { fileSnapshot, executables };
         const replayed = replayFiles(own, was, now);
         ({ fileSnapshot, executables } = replayed);
+        noteKept(changeId, replayed.kept);
         const gets = (/** @type {any} */ { path: name }) => {
           const entry = entryOf(now.fileSnapshot, name);
           return entry !== entryOf(was.fileSnapshot, name) && entry === entryOf(fileSnapshot, name);
@@ -8887,6 +8907,7 @@ export async function createJJ(options) {
           const own = { fileSnapshot, executables };
           const replayed = replayFiles(own, was, now);
           ({ fileSnapshot, executables } = replayed);
+          noteKept(descendantId, replayed.kept);
           await addReplayConflicts(
             replayed.both,
             { id: parentId, files: was.fileSnapshot },
@@ -13475,6 +13496,31 @@ export async function createJJ(options) {
         return await method.apply(this, args);
       } finally {
         checkedHead = outer;
+      }
+    };
+  }
+
+  // Methods that can give the changes above one other files, themselves or because they first
+  // record what is on disk. The outermost one reports where such a change kept its version.
+  for (const name of [
+    ...['abandon', 'absorb', 'amend', 'backout', 'commit', 'converge', 'describe', 'edit'],
+    ...['merge', 'metaedit', 'move', 'moveChange', 'new', 'parallelize', 'rebase', 'restore'],
+    ...['revert', 'simplifyParents', 'snapshot', 'split', 'squash', 'status', 'unabandon'],
+  ]) {
+    const method = jj[name];
+    jj[name] = async function (/** @type {any[]} */ ...args) {
+      if (keptVersions) return await method.apply(this, args);
+      keptVersions = new Map();
+      try {
+        const result = await method.apply(this, args);
+        if (keptVersions.size === 0) return result;
+        const found = [...keptVersions].map(([key, file]) => ({
+          changeId: key.slice(0, -file.length - 1),
+          path: file,
+        }));
+        return { ...result, keptVersions: found };
+      } finally {
+        keptVersions = undefined;
       }
     };
   }
