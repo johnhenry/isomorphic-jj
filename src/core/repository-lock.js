@@ -142,6 +142,8 @@ export class RepositoryLock {
           }
         } catch (error) {
           if (error.code === 'LOCKED') throw error;
+          // Of guardMetadata(): it refuses to write anything in this .jj.
+          if (error instanceof JJError) return null;
           // Windows says so for a moment too, while another program looks at a file.
           if (DENIED.includes(error.code)) {
             if (error.code === 'EROFS' || this.isDenied || ++denied > 2) {
