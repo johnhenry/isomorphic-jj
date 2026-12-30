@@ -296,13 +296,14 @@ test('a directory outside the sparse patterns', async () => {
   const base = await make(null, { 'src/a': '1\n', 'd/f': '1\n' });
   const turn = await make([base], { d: 'file\n' });
   await jj.new({ parents: [base] });
-  await jj.sparse.set({ patterns: ['src'] });
+  await jj.sparse.set({ patterns: ['src/**'] });
   await jj.write({ path: 'src/a', data: '2\n' });
   await jj.describe({ message: 'sparse' });
   const sparse = checkedOut();
 
   await jj.rebase({ changeId: sparse, newParent: turn });
-  expect(warn.mock.calls.join('\n')).toMatch(/another file or directory in the place: d\/f/);
+  // The change has d/f from its parent, and did not touch it, so it takes what is there now.
+  expect(warn).not.toHaveBeenCalled();
   const { commitId } = await jj.graph.getChange(sparse);
   const files = await git.listFiles({ fs, dir, ref: commitId });
   expect(files).toContain('d');

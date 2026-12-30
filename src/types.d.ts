@@ -1126,6 +1126,16 @@ export interface SparseRemoveArgs {
 }
 
 /**
+ * Result of the methods that change the sparse patterns
+ */
+export interface SparseResult {
+  /** The patterns now; empty means every file */
+  patterns: string[];
+  /** Files left as they are on disk, where another program changed them */
+  notRestored?: string[];
+}
+
+/**
  * Merge driver for custom file merging
  */
 export type MergeDriver = (context: {
@@ -1663,11 +1673,11 @@ export interface JJ extends EventTarget {
   // Sparse checkout
   sparse: {
     list(): Promise<string[]>;
-    set(args: SparseSetArgs): Promise<void>;
-    add(args: SparseAddArgs): Promise<void>;
-    remove(args: SparseRemoveArgs): Promise<void>;
-    reset(): Promise<void>;
-    clear(): Promise<void>;
+    set(args: SparseSetArgs): Promise<SparseResult>;
+    add(args: SparseAddArgs): Promise<SparseResult>;
+    remove(args: SparseRemoveArgs): Promise<SparseResult>;
+    reset(): Promise<SparseResult>;
+    clear(): Promise<SparseResult>;
   };
 
   // Tags (immutable references; `set` is the v1.5 upsert)
