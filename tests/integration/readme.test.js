@@ -371,7 +371,8 @@ describe('README examples', () => {
 
   for (const [heading, list] of Object.entries(cases)) {
     list.forEach((check, index) => {
-      test(`${heading} (${index + 1})`, () => check(blocks[heading][index]));
+      // One of them makes nine repositories, which can take over 30 seconds on Windows.
+      test(`${heading} (${index + 1})`, () => check(blocks[heading][index]), 120000);
     });
   }
 });
