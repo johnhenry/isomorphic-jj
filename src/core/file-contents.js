@@ -103,6 +103,7 @@ export function linksLast(names, files) {
   /** @type {Set<string>} */
   const sorted = new Set(names.filter((name) => !links.has(name)));
   for (const name of links.keys()) {
+    /** @type {string[]} */
     const waiting = [];
     /** @type {string|undefined} */
     let next = name;

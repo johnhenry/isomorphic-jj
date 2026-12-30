@@ -3726,19 +3726,7 @@ export async function createJJ(options) {
    */
   async function resolveOneChange(name) {
     if (/^[0-9a-f]{32}$/.test(name)) return name;
-    await bookmarks.load();
-    const bookmarked = await bookmarks.get(name);
-    if (bookmarked) return bookmarked;
-    const tagged = (await tags.list()).find((tag) => tag.name === name)?.changeId;
-    if (/^[0-9a-f]{32}$/.test(tagged)) return tagged;
-    /** @type {string[]} */
-    let ids = [];
-    if (/^[0-9a-f]{1,40}$/.test(name)) {
-      ids = await revset.filterByIdPrefix(name, 'changeId');
-      if (ids.length === 0) ids = await revset.filterByIdPrefix(name, 'commitId');
-    }
-    if (ids.length === 0) ids = await revset.evaluate(name);
-    ids = [...new Set(ids)];
+    const ids = await resolveChanges(name);
     if (ids.length !== 1) {
       throw new JJError('INVALID_REVSET', `"${name}" has to be one change, got ${ids.length}`, {
         expression: name,
@@ -3747,6 +3735,25 @@ export async function createJJ(options) {
       });
     }
     return ids[0];
+  }
+
+  /**
+   * @param {string} name - As for resolveOneChange()
+   * @returns {Promise<string[]>} Change IDs, none or several when it is not the name of one
+   */
+  async function resolveChanges(name) {
+    await bookmarks.load();
+    const bookmarked = await bookmarks.get(name);
+    if (bookmarked) return [bookmarked];
+    const tagged = (await tags.list()).find((tag) => tag.name === name)?.changeId;
+    if (/^[0-9a-f]{32}$/.test(tagged)) return [tagged];
+    if (/^[0-9a-f]{1,40}$/.test(name)) {
+      for (const field of ['changeId', 'commitId']) {
+        const ids = await revset.filterByIdPrefix(name, field);
+        if (ids.length > 0) return [...new Set(ids)];
+      }
+    }
+    return [...new Set(await revset.evaluate(name))];
   }
 
   /**
@@ -5124,6 +5131,7 @@ export async function createJJ(options) {
       } else {
         parents = [workingCopy.getCurrentChangeId()];
       }
+      for (const id of parents || []) await assertChange(id);
 
       const first = parents?.length > 0 ? await graph.getChange(parents[0]) : null;
       /** @type {Record<string, string>} */
@@ -5576,7 +5584,7 @@ export async function createJJ(options) {
       } else {
         // Try to resolve as revset
         try {
-          const changes = await revset.evaluate(args.change);
+          const changes = await resolveChanges(args.change);
           if (changes.length > 1) {
             // An id-prefix (or other) revset that matches more than one
             // change must not silently pick a "winner" — see issue #13.
@@ -10463,6 +10471,7 @@ export async function createJJ(options) {
           });
         }
 
+        await assertChange(changeId);
         await bookmarks.set(args.name, changeId);
         await bookmarks.save();
 
@@ -10517,6 +10526,7 @@ export async function createJJ(options) {
           throw new JJError('NOT_FOUND', `Bookmark ${args.name} not found`);
         }
 
+        await assertChange(args.to);
         await bookmarks.move(args.name, args.to);
 
         // Record operation

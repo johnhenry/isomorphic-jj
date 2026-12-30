@@ -1228,7 +1228,9 @@ export interface JJ extends EventTarget {
     resetChangeId?: boolean;
   }): Promise<Change>;
   /** `conflicts` is there when several parents differ. */
-  new(args?: NewArgs): Promise<Change & { conflicts?: Conflict[] }>;
+  // With quotes, as TypeScript reads `new (...)` here as a constructor.
+  // prettier-ignore
+  'new'(args?: NewArgs): Promise<Change & { conflicts?: Conflict[] }>;
   amend(args?: AmendArgs): Promise<Change>;
   commit(args?: CommitArgs): Promise<Change>;
   edit(args: EditArgs): Promise<void>;
