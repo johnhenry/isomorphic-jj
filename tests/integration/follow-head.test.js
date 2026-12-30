@@ -297,7 +297,8 @@ it('when the process ends halfway, the next command does the rest', async () => 
   fs.cpSync(dir, saved, { recursive: true });
   try {
     let isDone = false;
-    for (let limit = 0; !isDone; limit++) {
+    let limit = 0;
+    for (; !isDone; limit++) {
       fs.rmSync(dir, { recursive: true, force: true });
       fs.cpSync(saved, dir, { recursive: true });
       const stopped = await createJJ({ fs: stopping(limit), dir, git, followHead: true });
@@ -325,7 +326,7 @@ it('when the process ends halfway, the next command does the rest', async () => 
         old: old.fileSnapshot,
       });
     }
-    expect(isDone).toBe(true);
+    expect(limit).toBeGreaterThan(10); // it did stop halfway
   } finally {
     fs.rmSync(saved, { recursive: true, force: true });
   }
