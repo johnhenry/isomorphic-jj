@@ -6808,11 +6808,13 @@ export async function createJJ(options) {
       await userConfig.load();
 
       const wanted = args.dest;
-      // As in jj: nothing changes, and there is nothing to undo.
+      // As in jj: nothing moves. Without a message, there is nothing to undo either.
       if (wanted && wanted === (args.source || workingCopy.getCurrentChangeId())) {
         const same = await graph.getChange(wanted);
         if (!same) throw new JJError('CHANGE_NOT_FOUND', `Source change ${wanted} not found`);
-        return { ...same, conflicts: [] };
+        if (!args.message) return { ...same, conflicts: [] };
+        const described = await jj.describe({ changeId: wanted, message: args.message });
+        return { ...described, conflicts: [] };
       }
 
       // Capture disk state right before this squash mutates anything, so
@@ -12653,6 +12655,7 @@ export async function createJJ(options) {
       ['changeId', 'destination'],
       ['dryRun', 'paths'],
     ],
+    amend: [alias, ['message', 'author', 'metadata', 'preserveSnapshot']],
     'bookmark.advance': [[...alias, 'target', 'to'], ['name']],
     'bookmark.create': [[...alias, 'target'], ['name']],
     commit: [

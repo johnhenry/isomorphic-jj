@@ -10,7 +10,7 @@
   that the method takes is named. The same goes for `squash()`, `restore()`, `describe()`,
   `amend()`, `metaedit()`, `commit()`, `sign()`, `unsign()`, `absorb()`, `bookmark.create()`,
   `bookmark.advance()`, `tag.create()` and `tag.set()`. The error has the name, and what the method
-  takes.
+  takes. An unknown name with the value `undefined` throws too.
 - `undo()` and `redo()` refuse arguments. `undo({ count })` and `undo({ steps })` had no effect: one
   operation was undone. Call it once for each operation
   ([#80](https://github.com/johnhenry/isomorphic-jj/issues/80)).

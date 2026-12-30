@@ -694,7 +694,7 @@ Convenience method: describe current change and create a new one.
 ```javascript
 await jj.commit({
   message: 'Implement login form',
-  newMessage: 'Start logout functionality'
+  nextMessage: 'Start logout functionality'
 });
 ```
 
@@ -772,7 +772,7 @@ Combine changes together.
 ```typescript
 {
   from?: string;         // Source change (default: "@")
-  into?: string;         // Target change (default: parent of from)
+  into?: string;         // Target change (default: parent of "@"; needed when from is another change)
   message?: string;      // New description for combined change
 }
 ```

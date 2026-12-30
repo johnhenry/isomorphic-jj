@@ -491,6 +491,14 @@ export interface NewArgs {
  */
 export interface AmendArgs {
   message?: string;
+  /** Change to describe (default: the working-copy change). */
+  changeId?: ChangeID;
+  /** Alias for `changeId`. */
+  change?: ChangeID;
+  /** Alias for `changeId`. */
+  revision?: ChangeID;
+  author?: User;
+  metadata?: Record<string, any>;
 }
 
 /**

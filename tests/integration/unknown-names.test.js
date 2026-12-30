@@ -41,6 +41,7 @@ it.each([
   ['bookmark.create', { name: 'x', id: 'one' }],
   ['bookmark.delete', { bookmark: 'main' }],
   ['commit', { changeId: 'one', message: 'x' }],
+  ['commit', { message: 'x', paths: undefined }],
   ['describe', { id: 'one', message: 'x' }],
   ['edit', { id: 'one' }],
   ['metaedit', { id: 'one', message: 'x' }],
@@ -73,6 +74,7 @@ it('names the word, and what the method takes', async () => {
   await expect(jj.abandon({ id: one })).rejects.toThrow(
     'abandon() does not know "id". It takes changeId, change, revision, restoreDescendants'
   );
+  await expect(jj.amend({ msg: 'x' })).rejects.toThrow('amend() does not know "msg"');
   await expect(jj.undo({ steps: 2 })).rejects.toThrow('undo() does not know "steps"');
 });
 
@@ -94,6 +96,14 @@ it.each([
     description: 'both',
     fileSnapshot: { f: 'two' },
   });
+});
+
+it('squash() of a change into itself still sets the message', async () => {
+  const result = await jj.squash({ into: '@', message: 'new' });
+  expect(result).toMatchObject({ description: 'new', conflicts: [], fileSnapshot: { f: 'two' } });
+  expect((await jj.log()).map(({ description }) => description)).toContain('new');
+  await jj.undo();
+  expect((await jj.log()).map(({ description }) => description)).toContain('two');
 });
 
 it('describe({ change }) and amend({ change }) take the change named', async () => {
