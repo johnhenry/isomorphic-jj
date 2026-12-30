@@ -144,6 +144,10 @@
 
 - `git.import()` finds the branches that `git gc` packed, branches with a `/` in the name on Windows,
   and both on a filesystem whose `readdir()` does not know `recursive` ([#192](https://github.com/johnhenry/isomorphic-jj/issues/192)).
+### Fixed
+
+- Temporary files that a killed process left under `.jj` are deleted when the repository is opened, once
+  they are older than a day ([#89](https://github.com/johnhenry/isomorphic-jj/issues/89)).
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
