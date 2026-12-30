@@ -3283,7 +3283,8 @@ export async function createJJ(options) {
         // `index`, and an operation of its own as soon as it does anything there.
         const index = await list(path.join(dir, '.jj/repo/index'));
         const operations = await list(path.join(dir, '.jj/repo/op_store/operations'));
-        if (index.join() === 'type' && operations.length === 1) return;
+        const isUsed = await has('repo/workspace_store'); // Only jj makes it
+        if (index.join() === 'type' && operations.length === 1 && !isUsed) return;
         throw new JJError('ALREADY_INITIALIZED', `There is a repository made by jj in ${dir}`, {
           dir,
           suggestion:
@@ -8601,7 +8602,20 @@ export async function createJJ(options) {
             suggestion: 'Clone into another directory. To update this repository, use git.fetch()',
           });
         }
+        // Before the download, as git.init() would refuse it after that.
+        if (await contents.lstat(path.join(fullCloneDir, '.jj'))) {
+          throw new JJError('ALREADY_INITIALIZED', `There is a .jj in ${fullCloneDir} already`, {
+            path: fullCloneDir,
+            suggestion: 'Clone into another directory',
+          });
+        }
         const wasThere = Boolean(await contents.lstat(fullCloneDir));
+
+        // The directory that it is called from need not be a repository.
+        const state = path.join(dir, `.jj/working_copy/${workingCopy.workspaceId}/state.json`);
+        const isRepository = Boolean(await contents.lstat(state));
+        const user = isRepository ? await getUserOplogInfo() : null;
+        if (isRepository) await workingCopy.load();
 
         // Clone using isomorphic-git
         try {
@@ -8638,11 +8652,6 @@ export async function createJJ(options) {
           });
         }
 
-        // The directory that it is called from need not be a repository.
-        const state = path.join(dir, `.jj/working_copy/${workingCopy.workspaceId}/state.json`);
-        const isRepository = Boolean(await contents.lstat(state));
-        const user = isRepository ? await getUserOplogInfo() : null;
-
         // Make a repository of it, on top of the commit that is checked out
         try {
           // A backend that was passed in belongs to this directory.
@@ -8658,8 +8667,7 @@ export async function createJJ(options) {
 
         // Record operation
         if (user) {
-          await workingCopy.load();
-          await oplog.recordOperation({
+          const operation = {
             timestamp: new Date().toISOString(),
             user,
             description: `git clone from ${args.url}`,
@@ -8671,6 +8679,13 @@ export async function createJJ(options) {
               heads: [],
               workingCopy: workingCopy.getCurrentChangeId(),
             },
+          };
+          await oplog.recordOperation(operation).catch((/** @type {any} */ error) => {
+            throw new JJError(
+              error.code ?? 'STORAGE_WRITE_FAILED',
+              `Cloned into ${fullCloneDir}, but not recorded in ${dir}: ${error.message}`,
+              { left: fullCloneDir, originalError: error }
+            );
           });
         }
 

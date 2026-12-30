@@ -25,6 +25,9 @@
   `workspace.remove()` and the methods that only throw are declared.
   `background.disableAutoSnapshot()` never existed and is gone
   ([#140](https://github.com/johnhenry/isomorphic-jj/issues/140)).
+- `git.clone()` into a directory that has a `.jj` throws before the download and leaves nothing
+  there. When only the operation of the calling repository cannot be recorded, the error names
+  the clone in `context.left`.
 - Windows: `workspace.remove()` never deletes the top of a drive or a share, also with `force`.
 - Windows: a link to a directory works when both come back in one step. It was made before the
   directory, and Windows then takes it for a link to a file.
