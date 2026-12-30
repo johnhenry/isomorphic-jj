@@ -127,6 +127,16 @@
   are inside again as the change has them. One that another program changed meanwhile stays, and is in
   `notRestored` ([#154](https://github.com/johnhenry/isomorphic-jj/issues/154), [#78](https://github.com/johnhenry/isomorphic-jj/issues/78)).
 
+- The revset `x..` has every visible change that is not below `x`, as in `jj`. It had only those above
+  `x`; `x::` without `x` itself is that ([#165](https://github.com/johnhenry/isomorphic-jj/issues/165)).
+
+### Fixed
+
+- Revsets take a range with any expression on its sides, such as `main..@`, `@..main`, `main-..main`
+  and `(a | b)..`, the operator `::`, such as `main::`, `::main` and `main::@`, a name in quotes, such as
+  `"my name"-`, and `~x` for all changes but `x`, all as in `jj`
+  ([#165](https://github.com/johnhenry/isomorphic-jj/issues/165)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed
