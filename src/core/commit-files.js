@@ -26,7 +26,7 @@ import {
 } from './file-contents.js';
 import { findBoth, isAt } from './file-or-directory.js';
 import { utf8Decode } from '../utils/bytes.js';
-import { isWorkingCopyPath } from '../utils/validation.js';
+import { isTreePath, isWorkingCopyPath } from '../utils/validation.js';
 
 /** @typedef {{ oid: string, mode: string }} GitFile */
 /**
@@ -233,7 +233,8 @@ export class CommitFiles {
 
   /**
    * Older versions recorded names that Git does not check out, such as `git~1`,
-   * and names with a leading slash.
+   * and names with a leading slash. Others are all right in Git, but isomorphic-git refuses
+   * them, see isTreePath().
    *
    * @param {Record<string, string>|undefined} fileSnapshot
    * @returns {{ snapshot: Record<string, string>|undefined, refused: string[] }}
@@ -245,7 +246,8 @@ export class CommitFiles {
       withoutLeadingSlash(name),
       entry,
     ]);
-    const isRight = (/** @type {[string, string]} */ [name]) => isWorkingCopyPath(name, false);
+    const isRight = (/** @type {[string, string]} */ [name]) =>
+      isWorkingCopyPath(name, false) && isTreePath(name);
     return {
       snapshot: Object.fromEntries(entries.filter(isRight)),
       refused: entries.filter((entry) => !isRight(entry)).map(([name]) => name),
@@ -271,7 +273,9 @@ export class CommitFiles {
     const base = own || (isMerged ? undefined : parents[0]);
     const { snapshot, refused } = this.checkNames(change.fileSnapshot);
     if (refused.length > 0) {
-      console.warn(`Left out of the Git commit, as Git refuses such names: ${refused.join(', ')}`);
+      console.warn(
+        `Left out of the Git commit, as Git or isomorphic-git refuses such names: ${refused.join(', ')}`
+      );
     }
     if (!snapshot) {
       if (!own && isCommitId(change.commitId)) {
