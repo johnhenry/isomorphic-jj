@@ -570,6 +570,7 @@ describe('issue #82 — commits from Git and from older versions', () => {
           );
         });
         await stopped;
+        fs.rmSync(path.join(dir, '.jj/repo/lock'), { recursive: true }); // of a dead process
       }
       jj = await open();
       await jj.status();

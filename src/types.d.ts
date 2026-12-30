@@ -354,6 +354,12 @@ export interface CreateJJOptions {
    * Defaults to `true`; set `false` to only track files written via jj.write().
    */
   autoSnapshot?: boolean;
+
+  /**
+   * How long a method waits for another process, or another instance, that works on the
+   * repository, in milliseconds. After that it throws `LOCKED`. Defaults to 60000.
+   */
+  lockTimeout?: number;
 }
 
 /**

@@ -349,6 +349,7 @@ class JJError extends Error {
 - `STORAGE_ERROR` - Filesystem or storage error
 - `STORAGE_READ_FAILED` - Failed to read from storage
 - `STORAGE_WRITE_FAILED` - Failed to write to storage
+- `LOCKED` - Another process, or another instance, was at work on the repository for longer than `lockTimeout`
 - `UNSUPPORTED_OPERATION` - Operation not supported in current environment
 - `VALIDATION_ERROR` - Validation failed
 - `OPERATION_NOT_FOUND` - Operation not found in log
