@@ -3718,7 +3718,7 @@ export async function createJJ(options) {
   const revset = new RevsetEngine(graph, workingCopy, userConfig, bookmarks, tags, oplog);
 
   /**
-   * The one change a caller named: a change ID, a bookmark or tag name, the beginning of a
+   * The one change a caller named: a change ID, a tag or bookmark name, the beginning of a
    * change or commit ID, or a revset with a single result. A name wins over a revset of the
    * same text (`a-b` is a valid bookmark name).
    *
@@ -3743,11 +3743,12 @@ export async function createJJ(options) {
    * @returns {Promise<string[]>} Change IDs, none or several when it is not the name of one
    */
   async function resolveChanges(name) {
+    // The order of jj, which has the tag first too.
+    const tagged = (await tags.list()).find((tag) => tag.name === name)?.changeId;
+    if (/^[0-9a-f]{32}$/.test(tagged)) return [tagged];
     await bookmarks.load();
     const bookmarked = await bookmarks.get(name);
     if (bookmarked) return [bookmarked];
-    const tagged = (await tags.list()).find((tag) => tag.name === name)?.changeId;
-    if (/^[0-9a-f]{32}$/.test(tagged)) return [tagged];
     if (/^[0-9a-f]{1,40}$/.test(name)) {
       for (const field of ['changeId', 'commitId']) {
         const ids = await revset.filterByIdPrefix(name, field);
@@ -10855,8 +10856,8 @@ export async function createJJ(options) {
           });
         }
 
-        // Default to working copy if no changeId provided
-        let changeId = args.changeId;
+        // Default to working copy if no change is given
+        let changeId = args.changeId || args.change || args.revision || args.target;
         if (!changeId) {
           await workingCopy.load();
           changeId = workingCopy.getCurrentChangeId();
@@ -10903,7 +10904,7 @@ export async function createJJ(options) {
           });
         }
 
-        let changeId = args.changeId || args.change || args.revision;
+        let changeId = args.changeId || args.change || args.revision || args.target;
         if (!changeId || changeId === '@') {
           await workingCopy.load();
           changeId = workingCopy.getCurrentChangeId();
@@ -11221,7 +11222,7 @@ export async function createJJ(options) {
        */
       async files(changeId) {
         await graph.load();
-        const change = await graph.getChange(changeId);
+        const change = await graph.getChange(await nameOne(changeId));
         if (!change || !change.fileSnapshot) {
           return [];
         }
@@ -12478,7 +12479,7 @@ export async function createJJ(options) {
     moveChange: ['changeId', 'from', 'source', 'newParent', 'to', 'destination'],
     new: ['parents', 'from', 'insertAfter', 'insertBefore'],
     obslog: alias,
-    parallelize: ['changes'],
+    parallelize: ['changes', 'parent'],
     read: ['changeId'],
     readStream: ['changeId'],
     restore: ['from', 'to'],
@@ -12486,8 +12487,8 @@ export async function createJJ(options) {
     simplifyParents: ['revision'],
     split: [...alias, 'target'],
     squash: ['source', 'dest', 'into'],
-    'tag.create': alias,
-    'tag.set': alias,
+    'tag.create': [...alias, 'target'],
+    'tag.set': [...alias, 'target'],
     unabandon: alias,
     unsign: alias,
     'workspace.add': ['changeId'],
@@ -12511,6 +12512,7 @@ export async function createJJ(options) {
     const holder = space ? jj[space] : jj;
     const method = holder[key];
     holder[key] = async function (/** @type {any} */ given, /** @type {any[]} */ ...rest) {
+      if (name === 'converge' && typeof given === 'string') given = { changeId: given };
       if (Object(given) !== given) return method.call(this, given, ...rest);
       const args = { ...given };
       for (const at of keys) {

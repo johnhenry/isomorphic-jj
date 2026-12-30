@@ -6,8 +6,10 @@
 
 - Methods that take a change take any name for one: `@-`, a bookmark, a tag, the beginning of a
   change or commit ID, or a revset that gives one change. `tag.set()` and `tag.create()` stored
-  such a name as text, and most others threw `INVALID_CHANGE_ID`. A name for several changes, or
-  for none, throws
+  such a name as text, `tag.create()` tagged the working copy for
+  `{ revision }`, and most others threw `INVALID_CHANGE_ID`. A name for several changes, or
+  for none, throws. A tag wins over a bookmark with the same name, as in `jj`, now in `merge()`
+  too
   ([#142](https://github.com/johnhenry/isomorphic-jj/issues/142)).
 - `connected(x)` in a revset gives the changes of `x` and those between them, as in `jj`.
   `connected(a, b)`, which answers true or false, is deprecated

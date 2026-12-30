@@ -1642,6 +1642,9 @@ export interface JJ extends EventTarget {
     create(args: {
       name: string;
       changeId?: ChangeID;
+      change?: ChangeID;
+      revision?: ChangeID;
+      target?: ChangeID;
     }): Promise<{ name: string; changeId: ChangeID }>;
     /** Create or move a tag (matches `jj tag set`, v1.5). */
     set(args: {
@@ -1649,6 +1652,7 @@ export interface JJ extends EventTarget {
       changeId?: ChangeID;
       change?: ChangeID;
       revision?: ChangeID;
+      target?: ChangeID;
     }): Promise<{ name: string; changeId: ChangeID; updated: boolean }>;
     list(args?: { pattern?: string }): Promise<Array<{ name: string; changeId: ChangeID }>>;
     delete(args: { name: string }): Promise<{ deleted: string }>;

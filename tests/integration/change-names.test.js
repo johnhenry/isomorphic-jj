@@ -99,6 +99,25 @@ describe.each(CALLS)('%s()', (name, call) => {
   );
 });
 
+it('a tag wins over a bookmark with the same name, as in jj', async () => {
+  await jj.bookmark.set({ name: 'same', changeId: ids.one });
+  expect((await jj.show({ change: 'same' })).changeId).toBe(ids.one);
+  await jj.tag.create({ name: 'same', changeId: ids.two });
+  expect((await jj.show({ change: 'same' })).changeId).toBe(ids.two);
+  expect((await jj.new({ parents: ['same'] })).parents).toEqual([ids.two]);
+});
+
+it.each(['changeId', 'change', 'revision', 'target'])('tag.create() reads %s', async (key) => {
+  expect(await jj.tag.create({ name: 'x', [key]: 'a-b' })).toMatchObject({ changeId: ids.two });
+  expect(await jj.tag.list({ pattern: 'x' })).toMatchObject([{ changeId: ids.two }]);
+});
+
+it('the parent of parallelize() can be a name', async () => {
+  const root = (await jj.revset.evaluate('root()'))[0];
+  const result = await jj.parallelize({ changes: ['@-', '@'], parent: 'root()' });
+  expect(result.parent).toBe(root);
+});
+
 it('@ reads what is on disk, as without a change', async () => {
   await jj.write({ path: 'late.txt', data: 'late' });
   expect(await jj.read({ path: 'late.txt', changeId: '@' })).toBe('late');
