@@ -822,12 +822,15 @@ Make two changes of one. The change keeps its ID and gets `description1`, and a 
 ```typescript
 {
   changeId: string;      // Change to split
-  description1: string;  // Description of the first part
-  description2: string;  // Description of the second part, on top
+  description1?: string; // Description of the first part
+  description2?: string; // Description of the second part, on top
+  paths?: string[];      // Files and directories for the first part
 }
 ```
 
-Both changes have all the files for now. `paths` is accepted and has no effect yet ([#160](https://github.com/johnhenry/isomorphic-jj/issues/160)): take out by hand what does not belong into the first part, with `edit()`, `remove()` and `describe()`.
+With `paths`, the first part has only what the change did to these files and directories, and the second part has the rest. A name is taken as it is, there are no patterns. Without `paths`, the first part has everything, and the second does nothing. When the change does nothing to the paths, the first part is empty, and there is a warning.
+
+As in `jj`, everything that was on the change goes onto the second part: the changes above it, its bookmarks, and the working copy. No file on disk changes. An option that `split()` does not know throws `INVALID_ARGUMENT`.
 
 **Returns**: `Promise<{ original: Change, new: Change }>`
 
@@ -836,7 +839,8 @@ Both changes have all the files for now. `paths` is accepted and has no effect y
 const { original, new: second } = await jj.split({
   changeId: '@',
   description1: 'Feature',
-  description2: 'Tests for the feature'
+  description2: 'Tests for the feature',
+  paths: ['src']
 });
 ```
 
@@ -1065,7 +1069,9 @@ Automatically merge working copy changes into their ancestor changes based on li
 **Parameters**:
 ```typescript
 {
-  dryRun?: boolean;  // Preview changes without applying (default: false)
+  dryRun?: boolean;      // Preview changes without applying (default: false)
+  changeId?: string;     // Absorb only into this change (also `destination`)
+  paths?: string[];      // Absorb only these files and directories
 }
 ```
 

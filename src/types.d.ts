@@ -541,9 +541,12 @@ export interface SquashArgs {
  */
 export interface SplitArgs {
   changeId: ChangeID;
-  description1: string;
-  description2: string;
-  /** Has no effect yet: both changes get all files (issue #160). */
+  description1?: string;
+  description2?: string;
+  /**
+   * Files and directories for the first part. The second part, on top, has the rest.
+   * Without it, the first part has all, and the second does nothing.
+   */
   paths?: string[];
 }
 
@@ -1033,13 +1036,13 @@ export interface MergeResult {
  * Absorb operation arguments
  */
 export interface AbsorbArgs {
-  /** Change to absorb into (optional, defaults to working copy parent) */
+  /** Absorb only into this change (default: all the ancestors that wrote the lines) */
   changeId?: ChangeID;
-  /** Destination change to absorb into (alias for changeId) */
+  /** The same as `changeId` */
   destination?: ChangeID;
   /** Dry run mode - don't apply changes */
   dryRun?: boolean;
-  /** Specific paths to absorb */
+  /** Absorb only these files and directories */
   paths?: string[];
 }
 

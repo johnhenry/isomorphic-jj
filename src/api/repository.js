@@ -1948,6 +1948,61 @@ export async function createJJ(options) {
   };
 
   /**
+   * @param {any} given - Files and directories. All, when it is undefined
+   * @param {string} method - For the error
+   * @returns {(file: string) => boolean}
+   */
+  const matcherOf = (given, method) => {
+    if (given === undefined) return () => true;
+    if (!Array.isArray(given) || given.some((name) => typeof name !== 'string')) {
+      throw new JJError('INVALID_ARGUMENT', `${method}() takes the paths as a list of strings`, {
+        suggestion: `For example ${method}({ paths: ['src', 'README.md'] })`,
+      });
+    }
+    const names = given.map((name) => name.replace(/^(\.\/+)+/, '').replace(/\/+$/, ''));
+    return (file) => names.some((name) => name === '' || name === '.' || isAt(file, name));
+  };
+
+  /**
+   * What a change has when it does only what it did to some paths.
+   *
+   * @param {any} change
+   * @param {{ fileSnapshot: Record<string, string>, executables: string[] }} whole - What it has
+   * @param {(file: string) => boolean} isAsked
+   * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[] }>}
+   */
+  const takePaths = async (change, whole, isAsked) => {
+    const parents = change.parents?.length > 0 ? madeFrom(change) : await parentsOf(change);
+    const base = await mergeParents(parents, { id: change.changeId });
+    /** @type {string[]} */
+    let both = [];
+    const isIn = (/** @type {string} */ file) =>
+      isAsked(file) || both.some((name) => isAt(file, name));
+    const take = () => {
+      const pick = (/** @type {Record<string, string>} */ files, /** @type {boolean} */ wanted) =>
+        Object.entries(files).filter(([file]) => isIn(file) === wanted);
+      return Object.fromEntries([
+        ...pick(base.fileSnapshot, false),
+        ...pick(whole.fileSnapshot, true),
+      ]);
+    };
+    let fileSnapshot = take();
+    // A file cannot go without the directory that it replaces, or the other way round.
+    both = findBoth(Object.keys(fileSnapshot));
+    if (both.length > 0) fileSnapshot = take();
+    const executables = Object.keys(fileSnapshot).filter((file) =>
+      (isIn(file) ? whole : base).executables.includes(file)
+    );
+    if (isSameContent({ fileSnapshot, executables }, base)) {
+      console.warn(
+        `The first part of ${change.changeId.slice(0, 8)} is empty: ` +
+          'the change does nothing to these paths'
+      );
+    }
+    return { fileSnapshot, executables };
+  };
+
+  /**
    * What a change on top of these has before it does anything: the files of its parents,
    * merged one after the other, as in jj.
    *
@@ -7672,13 +7727,18 @@ export async function createJJ(options) {
      * but text goes as a whole to the ancestor that wrote the file last. What has no
      * clear place stays in the working copy. The files on disk do not change.
      *
-     * @param {Record<string, any>} [args] - Optional arguments
+     * @param {Record<string, any>} [args] - Optional arguments. `changeId` or `destination`: only into
+     *   this change. `paths`: only these files and directories
      * @returns {Promise<Object>} Result with affected changes
      */
     async absorb(args = {}) {
       await graph.load();
       await workingCopy.load();
       await userConfig.load();
+
+      const into = args.changeId || args.destination;
+      if (into) await assertChange(into);
+      const isAsked = matcherOf(args.paths, 'absorb');
 
       const workingChangeId = workingCopy.getCurrentChangeId();
       let workingChange = await graph.getChange(workingChangeId);
@@ -7746,6 +7806,8 @@ export async function createJJ(options) {
         }
       }
 
+      for (const name of Object.keys(modifiedFiles)) if (!isAsked(name)) delete modifiedFiles[name];
+
       if (Object.keys(modifiedFiles).length === 0) {
         return {
           absorbed: args.dryRun ? undefined : false,
@@ -7803,6 +7865,9 @@ export async function createJJ(options) {
         }
       }
 
+      for (const id of Object.keys(ancestorModifications)) {
+        if (into && id !== into) delete ancestorModifications[id];
+      }
       const affectedChanges = Object.keys(ancestorModifications);
 
       if (affectedChanges.length === 0) {
@@ -8305,9 +8370,13 @@ export async function createJJ(options) {
     },
 
     /**
-     * Split a change into multiple changes (simplified v0.2 implementation)
+     * Split a change in two, as `jj split` does. The change keeps its ID and is the first part,
+     * with what it did to `paths`. The second part is a new change on top that has the rest, and
+     * so all the files of the change before. What was on the change goes onto the second part:
+     * the changes above it, its bookmarks and the working copies. No file on disk changes.
      *
-     * @param {Record<string, any>} args - Arguments
+     * @param {Record<string, any>} args - Arguments. `paths`: files and directories for the first
+     *   part. Without it, the first part has all, and the second part does nothing
      */
     async split(args) {
       // Normalize: accept common parameter aliases
@@ -8333,57 +8402,107 @@ export async function createJJ(options) {
         );
       }
 
+      const isAsked = matcherOf(args.paths, 'split');
+
       await graph.load();
       await workingCopy.load();
 
-      const originalChange = await graph.getChange(args.changeId);
-
-      if (!originalChange) {
-        throw new JJError('CHANGE_NOT_FOUND', `Change ${args.changeId} not found`);
+      const { changeId } = args;
+      if (!(await graph.getChange(changeId))) {
+        throw new JJError('CHANGE_NOT_FOUND', `Change ${changeId} not found`);
       }
 
-      const currentWorkingCopyId = workingCopy.getCurrentChangeId();
-      const isSplittingWorkingCopy = args.changeId === currentWorkingCopyId;
+      const filesBefore = await recordWorkingCopy();
+      const originalChange = await graph.getChange(changeId);
+      /** @type {Record<string, any>} */
+      const changeSnapshot = { [changeId]: structuredClone(originalChange) };
+      const whole = await contentOf(originalChange);
+      const first = args.paths && (await takePaths(originalChange, whole, isAsked));
 
-      // Create first split change (keep original ID) - middleware will sync to Git
-      originalChange.description = args.description1 || originalChange.description + ' (part 1)';
-      await graph.updateChange(originalChange);
-
-      // Create second split change as new change on top - middleware will sync to Git
       const newChangeId = generateChangeId();
+      const description1 = args.description1 || originalChange.description + ' (part 1)';
       const newChange = {
         changeId: newChangeId,
         commitId: '0000000000000000000000000000000000000000',
-        parents: [args.changeId],
+        parents: [changeId],
         tree: originalChange.tree,
         author: originalChange.author,
         committer: originalChange.committer,
-        description: args.description2 || originalChange.description + ' (part 2)',
-        // The first part keeps all the content, so the second has the same.
-        fileSnapshot: { ...(await filesOf(originalChange)) },
+        description: args.description2 || description1 + ' (part 2)',
+        fileSnapshot: { ...whole.fileSnapshot },
+        executables: [...whole.executables],
+        ...(originalChange.outsideSparse && {
+          outsideSparse: structuredClone(originalChange.outsideSparse),
+        }),
         timestamp: new Date().toISOString(),
       };
 
+      // The part with all the files comes first, so that a change has them at any time.
+      const children = graph.getChildren(changeId);
       await graph.addChange(newChange);
+      for (const id of children) {
+        const child = await graph.getChange(id);
+        if (!child) continue;
+        changeSnapshot[id] = structuredClone(child);
+        child.parents = child.parents.map((/** @type {string} */ parent) =>
+          parent === changeId ? newChangeId : parent
+        );
+        await graph.updateChange(child);
+      }
+      originalChange.description = description1;
+      if (first) {
+        originalChange.fileSnapshot = first.fileSnapshot;
+        originalChange.executables = first.executables;
+      }
+      await graph.updateChange(originalChange);
 
-      // If splitting the working copy, move to the second (child) commit
-      let newWorkingCopyId = currentWorkingCopyId;
-      if (isSplittingWorkingCopy) {
+      // A conflict between a file and a directory is in the list with its change.
+      await conflicts.load();
+      const conflictsWere = snapshotConflicts();
+      const moved = conflicts
+        .listConflicts({ resolved: false })
+        .filter(
+          ({ files, changeId: id, path: name }) =>
+            files &&
+            id === changeId &&
+            first &&
+            JSON.stringify(filesAt(first.fileSnapshot, name)) !==
+              JSON.stringify(filesAt(whole.fileSnapshot, name))
+        );
+      if (moved.length > 0) {
+        conflictsBefore ??= conflictsWere;
+        for (const conflict of moved) conflict.changeId = newChangeId;
+        await conflicts.save();
+      }
+
+      await bookmarks.load();
+      for (const { name, changeId: target } of await bookmarks.list()) {
+        if (target === changeId) await bookmarks.move(name, newChangeId);
+      }
+      await workspaces.load();
+      const others = /** @type {any[]} */ (workspaces.list()).filter(
+        (workspace) => workspace.changeId === changeId
+      );
+      for (const workspace of others) workspace.changeId = newChangeId;
+      if (others.length > 0) await workspaces.save();
+
+      if (workingCopy.getCurrentChangeId() === changeId) {
         await workingCopy.setCurrentChange(newChangeId);
-        newWorkingCopyId = newChangeId;
       }
 
       // Record operation
       await oplog.recordOperation({
         timestamp: new Date().toISOString(),
         user: await getUserOplogInfo(),
-        description: `split change ${args.changeId.slice(0, 8)}`,
+        description: `split change ${changeId.slice(0, 8)}`,
         parents: [],
+        changeSnapshot,
         view: {
           bookmarks: {},
           remoteBookmarks: {},
-          heads: [newChangeId],
-          workingCopy: newWorkingCopyId,
+          heads: await computeCurrentHeads(),
+          workingCopy: workingCopy.getCurrentChangeId(),
+          fileSnapshot: filesBefore,
         },
       });
 
@@ -11918,6 +12037,7 @@ export async function createJJ(options) {
       await workingCopy.load();
       await userConfig.load();
 
+      const filesBefore = await recordWorkingCopy();
       // Support both changeId (singular) and changes (plural)
       const changesToDup =
         args.changes || (args.changeId ? [args.changeId] : [workingCopy.getCurrentChangeId()]);
@@ -11959,6 +12079,7 @@ export async function createJJ(options) {
         description: `duplicate ${changesToDup.length} change(s)`,
         parents: [],
         view: {
+          fileSnapshot: filesBefore,
           bookmarks: {},
           remoteBookmarks: {},
           heads: duplicatedChanges.map((d) => d.duplicate),
@@ -12578,6 +12699,7 @@ export async function createJJ(options) {
   /** @type {Record<string, string[]>} */
   const changeArguments = {
     abandon: alias,
+    absorb: ['changeId', 'destination'],
     backout: [...alias, 'target'], // and revert(), which calls it
     'bisect.start': ['good', 'bad'],
     'bookmark.advance': [...alias, 'target', 'to'],
@@ -12667,6 +12789,10 @@ export async function createJJ(options) {
     redo: [[], []],
     restore: [['from'], ['to'], ['paths']],
     sign: [alias, ['backend', 'key']],
+    split: [
+      [...alias, 'target'],
+      ['description1', 'description2', 'paths', 'interactive'],
+    ],
     squash: [
       ['source', 'from'],
       ['dest', 'into', 'to'],
@@ -12685,7 +12811,9 @@ export async function createJJ(options) {
     holder[key] = async function (/** @type {any[]} */ ...args) {
       const given = Object(args[0]) === args[0] ? args[0] : {};
       const unknown = Object.keys(given).find((at) => !known.includes(at));
-      const isNamed = groups.slice(0, -1).every((names) => names.some((at) => given[at]));
+      // split() refuses them always: without its paths, it does something else.
+      const isNamed =
+        name !== 'split' && groups.slice(0, -1).every((names) => names.some((at) => given[at]));
       if (unknown !== undefined && !isNamed) {
         const takes = known.length > 0 ? `It takes ${known.join(', ')}` : 'It takes no options';
         throw new JJError('INVALID_ARGUMENT', `${name}() does not know "${unknown}". ${takes}`, {
