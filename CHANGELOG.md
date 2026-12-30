@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 — 2026-12-26 — Undo keeps every file, Git commits match their changes, and links stay links
+## 2.0.0 — 2026-12-30 — Undo keeps every file, Git commits match their changes, and links stay links
 
 Before you upgrade:
 
