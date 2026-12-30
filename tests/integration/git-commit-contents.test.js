@@ -71,7 +71,7 @@ const contentOf = async ({ fileSnapshot = {}, executables = [] }) => {
   return found;
 };
 
-/** What is on disk. A link to nothing is not part of a snapshot. */
+/** What is on disk. */
 const diskOf = async (root = dir, prefix = '') => {
   const found = {};
   for (const name of await fs.promises.readdir(root)) {
@@ -80,7 +80,6 @@ const diskOf = async (root = dir, prefix = '') => {
     const stats = await fs.promises.lstat(full);
     if (stats.isDirectory()) Object.assign(found, await diskOf(full, `${prefix}${name}/`));
     else if (stats.isSymbolicLink()) {
-      if (!fs.existsSync(full)) continue;
       const target = Buffer.from(await fs.promises.readlink(full));
       found[prefix + name] = describeFile('120000', target);
     } else {
@@ -214,17 +213,19 @@ describe('issue #82 — a commit has the content of its change', () => {
     await put('ok.txt', 'ok');
     await jj.describe({ message: 'one' });
     const before = await change(current());
+    await jj.new();
     const record = { ...before, fileSnapshot: { 'lost.txt': '\0isomorphic-jj:unreadable' } };
     await expect(jj.graph.updateChange(record)).rejects.toMatchObject({
       code: 'GIT_SYNC_FAILED',
       message: expect.stringContaining('lost.txt'),
       context: { files: ['lost.txt'] },
     });
-    // Exporting says so again: the commit is not that of the change.
+    // Exporting says so again: the commit is not that of the change. (For the change that is
+    // checked out it records what is on disk.)
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    await jj.bookmark.set({ name: 'main', target: current() });
+    await jj.bookmark.set({ name: 'main', target: before.changeId });
     const { mismatched } = await jj.git.export();
-    expect(mismatched).toMatchObject([{ changeId: current(), files: ['lost.txt'] }]);
+    expect(mismatched).toMatchObject([{ changeId: before.changeId, files: ['lost.txt'] }]);
     expect(warn.mock.calls.join()).toContain('lost.txt');
   });
 });

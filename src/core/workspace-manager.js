@@ -11,7 +11,14 @@ import { JJError } from '../utils/errors.js';
 import { validateChangeId } from '../utils/validation.js';
 import { generateId } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
+import { lstat } from '../utils/lstat.js';
 import { mkdirp } from '../utils/mkdirp.js';
+import { withSlashes, withoutTrailingSlash } from '../utils/validation.js';
+
+/** @param {string} place */
+const isAbsolute = (place) => /^(\/|[a-z]:\/)/i.test(withSlashes(place));
+/** @param {string} place */
+const goesUp = (place) => place.split(/[/\\]/).includes('..');
 
 export class WorkspaceManager {
   /**
@@ -90,11 +97,31 @@ export class WorkspaceManager {
       validateChangeId(args.changeId);
     }
 
+    // `..` in it, or a start in the current directory of the process, would mean
+    // another place later.
+    let place = path.withoutPrefix(args.path);
+    if (goesUp(place) || !isAbsolute(place)) {
+      await mkdirp(this.fs, place);
+      place = (await this._realPath(place)) ?? place;
+    }
+
     // Check if path already exists as a workspace
     for (const workspace of this.workspaces.values()) {
-      if (workspace.path === args.path) {
-        throw new JJError('WORKSPACE_EXISTS', `Workspace already exists at ${args.path}`, {
-          path: args.path,
+      if (workspace.path === place) {
+        throw new JJError('WORKSPACE_EXISTS', `Workspace already exists at ${place}`, {
+          path: place,
+        });
+      }
+    }
+
+    // They are written below, and writing would follow a link.
+    for (const name of ['.git', '.jj']) {
+      const fullPath = path.join(place, name);
+      const stats = await lstat(this.fs, fullPath).catch(() => null);
+      if (stats?.isSymbolicLink?.()) {
+        throw new JJError('LINKED_METADATA', `${fullPath} is a symbolic link`, {
+          path: fullPath,
+          suggestion: 'Remove the link, or use another directory',
         });
       }
     }
@@ -103,13 +130,13 @@ export class WorkspaceManager {
     const workspace = {
       id: workspaceId,
       name: args.name || `workspace-${workspaceId.slice(0, 8)}`,
-      path: args.path,
+      path: place,
       changeId: args.changeId || null,
       created: new Date().toISOString(),
     };
 
     // Create workspace directory
-    await mkdirp(this.fs, args.path);
+    await mkdirp(this.fs, place);
 
     // Create workspace-specific working_copy directory in .jj
     const workspaceCopyDir = path.join(this.repoDir, '.jj', 'working_copy', workspaceId);
@@ -118,16 +145,16 @@ export class WorkspaceManager {
     // Create .git file pointing to main repo's .git directory
     // This allows Git tools to work in the workspace
     // IMPORTANT: Must use absolute paths for Git compatibility
-    const gitFilePath = path.join(args.path, '.git');
-    const mainGitDir = path.resolve(this.repoDir, '.git');
+    const gitFilePath = path.join(place, '.git');
+    const mainGitDir = await this._pointer('.git');
     const gitFileContent = `gitdir: ${mainGitDir}\n`;
     await this.fs.promises.writeFile(gitFilePath, gitFileContent, 'utf8');
 
     // Create .jj file pointing to main repo's .jj directory
     // This allows JJ tools to work in the workspace
     // IMPORTANT: Must use absolute paths for JJ CLI compatibility
-    const jjFilePath = path.join(args.path, '.jj');
-    const mainJJDir = path.resolve(this.repoDir, '.jj');
+    const jjFilePath = path.join(place, '.jj');
+    const mainJJDir = await this._pointer('.jj');
     const jjFileContent = `jjdir: ${mainJJDir}\n`;
     await this.fs.promises.writeFile(jjFilePath, jjFileContent, 'utf8');
 
@@ -141,7 +168,8 @@ export class WorkspaceManager {
    * Remove a workspace
    *
    * @param {string} workspaceId - Workspace ID to remove
-   * @param {boolean} [force=false] - Force removal even if files exist
+   * @param {boolean | ((place: string) => Promise<boolean>)} [force=false] - Force removal
+   *   even if files exist. A function decides with the directory that would be deleted
    */
   async remove(workspaceId, force = false) {
     if (workspaceId === 'default') {
@@ -157,39 +185,135 @@ export class WorkspaceManager {
       });
     }
 
-    // Check if directory is empty (unless force is true)
-    if (!force) {
-      try {
-        const files = await this.fs.promises.readdir(workspace.path);
-        if (files.length > 0) {
-          throw new JJError('WORKSPACE_NOT_EMPTY', `Workspace at ${workspace.path} is not empty`, {
-            path: workspace.path,
-            suggestion: 'Use force=true to remove anyway',
-          });
-        }
-      } catch (error) {
-        if (error.code !== 'ENOENT') {
-          throw error;
-        }
+    // Everything from here on uses this one path, so that what is checked is what is deleted.
+    const place = await this._findOwn(workspace);
+    if (place !== null) {
+      const isForced = typeof force === 'function' ? await force(place) : force;
+      if (!isForced && !(await this._isEmpty(place))) {
+        throw new JJError('WORKSPACE_NOT_EMPTY', `Workspace at ${workspace.path} is not empty`, {
+          path: workspace.path,
+          suggestion: 'Use force=true to remove anyway',
+        });
       }
-    }
-
-    // Remove the workspace directory and all its contents
-    try {
-      await this.fs.promises.rm(workspace.path, { recursive: true, force: true });
-    } catch (error) {
-      // Ignore errors if directory doesn't exist
-      if (error.code !== 'ENOENT') {
-        throw new JJError(
-          'WORKSPACE_REMOVAL_FAILED',
-          `Failed to remove workspace directory: ${error.message}`,
-          { path: workspace.path, originalError: error.message }
-        );
+      // Remove the workspace directory and all its contents
+      try {
+        await this.fs.promises.rm(place, { recursive: true, force: true });
+      } catch (error) {
+        // Ignore errors if directory doesn't exist
+        if (error.code !== 'ENOENT') {
+          throw new JJError(
+            'WORKSPACE_REMOVAL_FAILED',
+            `Failed to remove workspace directory: ${error.message}`,
+            { path: workspace.path, originalError: error.message }
+          );
+        }
       }
     }
 
     this.workspaces.delete(workspaceId);
     await this.save();
+  }
+
+  /**
+   * @param {string} place
+   * @returns {Promise<boolean>} Also true when it is not there
+   */
+  async _isEmpty(place) {
+    try {
+      return (await this.fs.promises.readdir(place)).length === 0;
+    } catch (error) {
+      if (error.code === 'ENOENT') return true;
+      throw error;
+    }
+  }
+
+  /**
+   * @param {string} place
+   * @returns {Promise<string|null>} Without links and `..`, null when it is not known
+   */
+  async _realPath(place) {
+    const real = await Promise.resolve(this.fs.promises.realpath?.(place)).catch(() => null);
+    return real ? withSlashes(real) : null;
+  }
+
+  /**
+   * @param {string} name - `.jj` or `.git`
+   * @returns {Promise<string>} What the file with that name in a workspace leads to
+   */
+  async _pointer(name) {
+    const root = this.repoDir;
+    if (isAbsolute(root) && !goesUp(root)) return path.join(withSlashes(root), name);
+    const real = await this._realPath(root);
+    return real ? path.join(real, name) : path.resolve(root, name);
+  }
+
+  /**
+   * Find the directory of a workspace, and throw unless it is one that add() made for
+   * this repository. The list of workspaces alone is not enough to delete a directory.
+   *
+   * @param {{ path: string }} workspace
+   * @returns {Promise<string|null>} Its real path, null when there is nothing
+   */
+  async _findOwn(workspace) {
+    const refused = (/** @type {string} */ reason) =>
+      new JJError('NOT_A_WORKSPACE', `${workspace.path} was not deleted: ${reason}`, {
+        path: workspace.path,
+        suggestion:
+          'Look at the directory and delete it yourself if you do not need it, and use ' +
+          'workspace.forget() to take it off the list',
+      });
+    if (typeof workspace.path !== 'string' || goesUp(workspace.path)) {
+      throw refused('its path goes up with ".."');
+    }
+    // Not `C:` for `C:/`: that is the current directory of the drive.
+    const given = withoutTrailingSlash(withSlashes(workspace.path)).replace(/^$|^[a-z]:$/i, '$&/');
+    try {
+      await lstat(this.fs, given);
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null; // Gone already
+      throw error;
+    }
+
+    const root = (await this._realPath(this.repoDir)) ?? path.join(withSlashes(this.repoDir));
+    const isIn = (/** @type {string} */ inner, /** @type {string} */ outer) =>
+      `${inner}/`.startsWith(`${outer.replace(/\/$/, '')}/`);
+    // A link further up is an ordinary thing, /tmp on macOS is one. One that can come
+    // with the repository is not, and neither is one that cannot be followed.
+    for (let at = given; at !== path.dirname(at); at = path.dirname(at)) {
+      if (!(await lstat(this.fs, at)).isSymbolicLink?.()) continue;
+      const above = await this._realPath(path.dirname(at));
+      if (at === given || above === null || isIn(above, root)) {
+        throw refused(`${at} is a symbolic link`);
+      }
+    }
+    const place = (await this._realPath(given)) ?? given;
+    if (isIn(root, place)) throw refused('the repository is in it');
+
+    for (const [name, prefix] of [
+      ['.jj', 'jjdir: '],
+      ['.git', 'gitdir: '],
+    ]) {
+      const fullPath = path.join(place, name);
+      const stats = await lstat(this.fs, fullPath).catch(() => null);
+      if (!stats && name === '.git') continue;
+      const text = stats?.isFile() ? String(await this.fs.promises.readFile(fullPath, 'utf8')) : '';
+      const target = text.startsWith(prefix) ? text.slice(prefix.length).trim() : '';
+      const own = [
+        path.join(root, name),
+        await this._pointer(name),
+        path.resolve(this.repoDir, name), // what earlier versions wrote for a relative directory
+      ];
+      // add() never writes a relative path, so one like that is not followed. An absolute
+      // one can name the repository in another way than it was opened now.
+      const isOwn =
+        own.includes(target) ||
+        (isAbsolute(target) &&
+          !goesUp(target) &&
+          target.endsWith(`/${name}`) &&
+          (await this._realPath(path.dirname(target))) === root);
+      if (!isOwn) throw refused(`${name} there does not lead to this repository`);
+    }
+    return place;
   }
 
   /**

@@ -423,7 +423,9 @@ Initialize a new JJ repository.
 }
 ```
 
-**Returns**: `Promise<{ changeId: string }>`
+**Returns**: `Promise<void>`
+
+Throws `ALREADY_INITIALIZED` when there is a repository. With a `git` option it does the same as [`jj.git.init()`](#jjgitinitoptions).
 
 **Example**:
 ```javascript
@@ -630,7 +632,9 @@ Create a new change.
 }
 ```
 
-**Returns**: `Promise<{ changeId: string }>`
+**Returns**: `Promise<{ changeId: string, conflicts?: Conflict[] }>`
+
+With several `parents`, the change starts with the files of all of them, merged as in `jj`. Where they differ on the same lines, or where one has a file and another one a directory, there is a conflict: it is in `conflicts` and in `conflicts.list()`, and a text gets markers. What such a change did itself is what `diff()`, `squash()`, `rebase()` and `restore()` compare with that merge, and not with the first parent.
 
 **Example**:
 ```javascript
@@ -708,7 +712,49 @@ Make a change the working copy.
 }
 ```
 
-**Returns**: `Promise<{ changeId: string }>`
+**Returns**: `Promise<{ changeId: string, notRestored?: string[], ... }>`
+
+Files on disk that nothing tracks can be in the way of a file or a directory of the change.
+They are recorded in the change that you leave and then replaced, and a warning names them;
+`undo()` brings them back. Nothing is touched, and `notRestored` and a warning name the
+files of the change that are not on disk, when something there
+
+- is ignored, and the change that you leave does not track it,
+- belongs to a nested repository, or is in `node_modules`,
+- cannot be read, is over 2 GiB, or is a pipe or a socket,
+- or is not tracked, with `autoSnapshot: false`.
+
+For an ignored file, and with `autoSnapshot: false` for one that is not tracked, that is safe:
+your file stays on disk, no command puts it in a change, `status()` has it in `notRecorded`, and
+the change keeps its own version of the file. To get that version, move your file somewhere else and call
+`restore({ from: changeId, paths })` with the ID of the change; to put yours in the change, call
+`write({ path, data, track: true })`. For the others, the next command records what is on disk
+under the names in the change instead, or the change without them. To keep that out, call
+`undo()` before any other command, move them somewhere else, and try again. The warning says
+which of the two it is.
+
+**Ignored files belong to the working copy and not to a change**, as in `jj`. An ignored file
+that nothing tracks stays on disk as it is when you check out another change, and no change
+has it. Ignored are the names in `.gitignore`, `.git/info/exclude` and Git's own global file
+(`core.excludesFile`, or `~/.config/git/ignore`). A file that a change tracks stays tracked when
+a rule names it later. When a command takes a rule away, the files it named stay out, with a
+warning; when you take it away yourself, they are recorded like any new file.
+
+`new()`, `abandon()`,
+`undo()`, `redo()` and `operations.restore()` do the same; `merge()` and `restore()` throw
+`FILE_RESTORE_FAILED` instead and change nothing.
+
+**The changes above** the one you edit get the same edits. A merge keeps what the change
+takes back when another parent of the merge did the same and still does: a line, a file, a
+deletion or a file mode. When you replace it with something new, or take back only a part of
+the lines that both added, the merge has a conflict, as in `jj`. `squash()` and `abandon()`
+are the same.
+
+A merge that 1.15.0 or earlier made can lack work of its other parents. It gets the
+new version there, or keeps all of the lines, without a conflict. One step that takes such a
+line back and also changes the lines next to it, into more or fewer lines, counts as something
+new, so the line goes from that merge too. To keep it, first take the line back and call
+`describe()`, then change the lines next to it. The other order does not help.
 
 **Example**:
 ```javascript
@@ -731,7 +777,27 @@ Combine changes together.
 }
 ```
 
-**Returns**: `Promise<{ changeId: string }>`
+**Returns**: `Promise<{ changeId: string, conflicts: Conflict[], ... }>`, the target
+change. When both changes edited the same lines of a file, the file gets conflict
+markers, and `conflicts` lists it. Of a binary file the target keeps its version.
+
+The changes above both changes are rebased. Edits to different lines of a file are put
+together. Where a change above edited the same lines, added a file with the same name, or
+edited a file that has a conflict now, its own version stays and no conflict is recorded.
+A change above that does not edit a file with a conflict gets the markers too, and
+`changes` of the conflict names it. All this also goes for `rebase()`.
+
+For a new file with the same name, and a file that has a conflict now, its own version is
+its whole old file. The diff of that change can then also take back other lines that came
+from below. Look at it with `diff()` once the conflict is resolved.
+
+When one side has a file or a link where the other side has a directory, the change keeps
+its own, with everything that it has there: the target in `squash()`, the rebased change in
+`rebase()`, and a change above both. That is a conflict of type `path`, whose `message`
+says which side was kept. Any command that carries an edit to the changes above can record
+one; it prints a warning then. See [conflicts.resolve()](#jjconflictsresolveoptions).
+
+With `autoSnapshot: false`, files that nothing tracks stay on disk and are not recorded.
 
 **Example**:
 ```javascript
@@ -805,26 +871,27 @@ await jj.rebase({
 ---
 
 ### `jj.abandon(options?)`
-Mark changes as abandoned.
+Mark changes as abandoned. The changes above go onto the parents of the abandoned one, and lose what it did: a file that it added is not in them any more, and not on disk when the checked-out change is one of them. One that edited the same lines, or deleted the file, keeps its own version, and no conflict is recorded. `undo()` brings it all back.
 
 **CLI equivalent**: `jj abandon`
 
 **Parameters**:
 ```typescript
 {
-  changeId?: string | string[];  // Changes to abandon (default: "@")
+  changeId?: string;             // Change to abandon (default: "@")
+  restoreDescendants?: boolean;  // Leave the files of the changes above as they are (default: false)
 }
 ```
 
-**Returns**: `Promise<{ changeIds: string[] }>`
+**Returns**: the abandoned change, with `newWorkingCopyChangeId` when it was checked out, and `conflicts` when there are any
 
 **Example**:
 ```javascript
 // Abandon current change
 await jj.abandon();
 
-// Abandon specific changes
-await jj.abandon({ changeId: ['old-1', 'old-2'] });
+// Abandon a specific change
+await jj.abandon({ changeId: 'old-1' });
 ```
 
 ---
@@ -949,7 +1016,8 @@ Make changes siblings (parallel branches).
 ```typescript
 {
   changes: string[];     // Changes to make siblings (minimum 2)
-  parent?: string;       // Common parent (default: parent of first change)
+  parent?: string;       // Common parent, below all of them (default: the common
+                         // ancestor; of changes on top of each other, the parent of the lowest)
 }
 ```
 
@@ -1029,6 +1097,9 @@ console.log(preview.wouldAbsorb); // true
 4. Added lines between lines of two ancestors stay in the working copy. So do lines
    that replace lines of two ancestors, unless there are as many new lines as old ones
 5. Descendants of the updated ancestors get the same lines
+
+Ancestors that are pushed already are changed too. In particular, `absorb()` right after
+`git.init()` in an existing Git repository can rewrite the commit that was checked out.
 
 A binary file goes as a whole to the ancestor that wrote it last. Files on disk do not
 change.
@@ -1156,10 +1227,14 @@ Write file to working copy.
   path: string;          // File path
   data: string | Uint8Array;  // File content
   encoding?: string;     // Text encoding (default: 'utf-8')
+  track?: boolean;       // Put an ignored file in the change too (default: false)
 }
 ```
 
 **Returns**: `Promise<void>`
+
+A file that `.gitignore` names, and that the change does not track, is written to disk only. With
+`track: true` it is in the change, as with `jj file track --include-ignored`.
 
 **Example**:
 ```javascript
@@ -1244,10 +1319,18 @@ Move or rename a file.
 {
   from: string;          // Source path
   to: string;            // Destination path
+  track?: boolean;       // Keep tracking it under an ignored name (default: false)
 }
 ```
 
 **Returns**: `Promise<void>`
+
+Under a name that `.gitignore` has, the file is not in the change any more, and a warning says
+so. With `track: true` it stays in the change.
+
+An ignored file that you move onto a name that the change tracks replaces that file, so its
+content gets into the change and its commit with the next command. A warning names both files
+before anything is moved. `undo()` before that command takes the move back.
 
 **Example**:
 ```javascript
@@ -1344,11 +1427,11 @@ await jj.file.chmod({
 ---
 
 ### `jj.file.track()`, `jj.file.untrack()`
-**Not needed in JavaScript** - files are automatically tracked.
+**Not needed in JavaScript** - files that are not ignored are tracked automatically.
 
 **CLI equivalent**: `jj file track`, `jj file untrack`
 
-These methods throw helpful errors explaining that explicit file tracking is not needed in JavaScript environments. Files are automatically tracked when written with `jj.write()` and untracked when removed with `jj.remove()`.
+These methods throw helpful errors explaining that explicit file tracking is not needed in JavaScript environments. Files are automatically tracked when written with `jj.write()` and untracked when removed with `jj.remove()`. That does not go for an ignored name that the change does not track: `jj.write()` puts such a file on disk only. To track it, call `jj.write({ path, data, track: true })`; `jj.writeStream()` and `jj.move()` take `track: true` too.
 
 ---
 
@@ -1702,7 +1785,28 @@ await jj.workspace.forget({ name: 'external-workspace' });
 ## Git Operations
 
 ### `jj.git.init(options?)`
-Initialize Git backend.
+Create `.jj`, and `.git` when there is none.
+
+In a Git repository that has commits, the working copy becomes a new change on top of
+the commit that is checked out. No branch moves, and the Git index and your files stay
+as they are; only `.jj/` is added to `.gitignore`. The next command that records the
+change, such as `describe()`, makes a commit on top of it and moves the current branch
+there. Later ones make that commit again, as `git commit --amend` does, and `new()` adds
+one. With a detached `HEAD`, only `HEAD` moves.
+
+Throws, and changes nothing:
+- `ALREADY_INITIALIZED` when there is a `.jj` repository, also one made by `jj`. Open
+  your own with `createJJ()`. One that an earlier `init()` did not finish is started
+  again.
+- `GIT_WORKTREE_NOT_SUPPORTED` in a directory made by `git worktree add`.
+- `GIT_FORMAT_NOT_SUPPORTED` for a Git repository with SHA-256 object IDs or a reftable.
+- `GIT_SPARSE_CHECKOUT` when `git sparse-checkout` left files out of the directory. The
+  next commit would delete them. All methods that make commits throw it too. Run
+  `git sparse-checkout disable` first.
+
+The commit that was checked out is a change like any other afterwards. `edit()` alone
+leaves its commit as it is. `absorb()`, `squash()`, or `describe()` of that change can
+rewrite it, also when it is pushed already; the remote then rejects the next push.
 
 **CLI equivalent**: `jj git init`
 
@@ -1772,7 +1876,24 @@ await jj.git.import();
 await jj.git.export();
 ```
 
-A Git commit is made from the files recorded in its change, with `.gitignore` applied to files that Git does not track yet. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`.
+`git.export()` records the working copy first, as `describe()` does, so the branches get what `merge()`, `restore()` and `write()` did. **So a bookmark on the working-copy change also gets every new file in the directory that is not ignored, such as a scratch file or an `.env` that no `.gitignore` names, and the removal of files you deleted.** With `autoSnapshot: false`, files that nothing tracks are left out. It does not record anything, and prints a warning, after a commit made with Git that the working copy is not on, or in a sparse checkout made with Git. `git.push()` sends the branches as they are: call `git.export()` before it.
+
+The branch that is checked out follows the working copy. A bookmark stays where it is until you move it. When the two have come apart and the bookmark was not moved since the last import or export, `git.export()` leaves the branch alone and returns `left: [{ ref, commitId, bookmarkCommitId }]`. It prints a warning unless the branch is the checked-out one with your newer changes. `bookmark.move()` or `git.import()` brings the bookmark to the branch, and `git.export({ force: 'main' })`, or a list of names, takes the branch to the bookmark, which takes the other commits off it.
+
+**Commits made with Git**: after `git commit`, `git commit --amend`, `git merge`, `git rebase`, `git pull`, or a switch to a branch with commits of its own, `HEAD` is at a commit that the working copy is not on top of. The next commit would take that one off the branch, so `describe()`, `commit()`, `new()` and the other methods that make commits throw `GIT_HEAD_MOVED` and change nothing. `status()` and `diff()` work, but do not record files then. Go on from the commit like this:
+
+```javascript
+await jj.git.import();
+const commitId = '…'; // error.context.commitId, or `git rev-parse HEAD`
+const change = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === commitId);
+await jj.new({ parents: [change.changeId] });
+```
+
+`git.import()` alone is not enough: the working copy has to be on top of the commit. Instead of `new()`, `rebase({ changeId, newParent })` puts your change on it. Do not use `edit()` on an imported commit you want to keep: the next command that records something makes the commit again, with "Imported from Git ref ..." and your name in place of its message and author ([#124](https://github.com/johnhenry/isomorphic-jj/issues/124)). `undo()` of `new()` or `rebase()` protects the commit again.
+
+What you changed since the last `describe()` is in the change that was checked out before, also when the Git commit has it too. A switch to an older branch, a new branch and `git reset` to an earlier commit need none of this.
+
+A Git commit has exactly the files that its change tracks. An ignored file is tracked only when Git tracked it before `git.init()` or in an imported commit, or when you asked for it with `track: true`, so any other one stays out, also when a parent has a file with that name. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`. They also print a warning for every change whose files have the markers of an unresolved conflict, because its commit has them too.
 
 ---
 
@@ -1878,12 +1999,17 @@ List all conflicts in working copy.
 {
   conflictId: string;
   path: string;
-  type: 'content' | 'add-add' | 'delete-modify' | 'modify-delete';
+  type: 'content' | 'path' | 'add-add' | 'delete-modify' | 'modify-delete';
   sides: Array<{
     name: string;        // 'ours' | 'theirs' | 'base'
     content: string;
     changeId: string;
   }>;
+  changes?: string[];    // The changes in which the file has the conflict markers
+  files?: {              // Type 'path' only: what each side has there, by file path
+    left: Record<string, string>;   // Kept
+    right: Record<string, string>;
+  };
 }
 ```
 
@@ -1952,7 +2078,13 @@ console.log(markers);
 ---
 
 ### `jj.conflicts.resolve(options)`
-Resolve a single conflict.
+Resolve a single conflict, in every change that has its markers. The file on disk is
+written when the checked-out change is one of them.
+
+A conflict of type `path`, between a file and a directory, has no markers, and
+`conflicts.markers()` throws `INVALID_CONFLICT_TYPE` for it. `strategy: 'ours'` leaves the
+change as it is, and `strategy: 'theirs'` puts the other side in the place; the changes above
+follow. With `resolution`, there is a file with that content.
 
 **CLI equivalent**: N/A (programmatic API)
 
@@ -2483,11 +2615,15 @@ stream.pipe(destination);
 ### `jj.writeStream(options)`
 Write file as a stream.
 
+Like `write()`, it records an operation first, with the content that the file has now, so
+`undo()` brings that back.
+
 **Parameters**:
 ```typescript
 {
   path: string;
   encoding?: string;
+  track?: boolean;       // As for write()
 }
 ```
 

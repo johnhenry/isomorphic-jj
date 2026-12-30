@@ -1,9 +1,57 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 — 2026-12-30 — Undo keeps every file, Git commits match their changes, and links stay links
+
+Before you upgrade:
+
+- There is no way back to 1.x for a repository with a symbolic link, a binary file or a
+  file over 1 MB. Copy its `.jj` first if you may want one.
+- `init()` and `git.init()` throw `ALREADY_INITIALIZED` in an existing repository. If
+  your program calls one at every start, handle that error.
+- A change that you edit or reword gets a new Git commit, and so does every change above
+  it. When they were pushed, the next push needs force.
+- `isomorphic-git` has to be 1.45.3 or later.
+- `createJJ()` refuses a repository when Git tracks its `.jj`, or when `.jj` or something
+  in it is a symbolic link.
+- A symbolic link to a directory is recorded as a link. The files behind it, which 1.x
+  recorded and committed, are not part of the repository any more.
+- Ignored files are not part of a change any more. They stay on disk when you check out
+  another one, and `write()` of an ignored name needs `track: true` to get into a commit.
+- `abandon()` takes the work of the change out of the changes above it, and off the disk when
+  the checked-out change is above it. `abandon({ changeId, restoreDescendants: true })` does
+  what it did before.
+- `new()` with several parents has the files of all of them, and conflicts where they
+  differ. It had those of the first one only.
+- `git.export()` can leave a branch where it is. Look at `left` in the result, and give
+  `force: 'main'` to export that one anyway.
+- A string, an array, a number or `null` in the place of the arguments object throws
+  `INVALID_ARGUMENT`. `abandon('id')` abandoned the working copy; write
+  `abandon({ changeId: 'id' })`.
 
 ### Changed
 
+- `abandon()` takes what the change did out of the changes above it too, as `jj` does. They
+  kept its files, so its work turned up in the first of them. When the checked-out change
+  is above it, files go from the disk as well; what is on disk is recorded first, and
+  `undo()` brings everything back. `abandon({ changeId, restoreDescendants: true })` leaves
+  the files of the changes above as they are, as before
+  ([#116](https://github.com/johnhenry/isomorphic-jj/issues/116)).
+- `abandon('id')` throws `INVALID_ARGUMENT`. Methods that can go without arguments took
+  anything but an object for none, so this one abandoned the working copy and not the
+  change with that ID. The same goes for `describe()`, `squash()`, `new()`, `diff()`,
+  `log()` and the others of that kind, and for arrays and numbers. `null` threw a
+  `TypeError`, and gives the same error now. `false` and an empty string still count as
+  nothing given, so `log(flag && { ... })` works
+  ([#72](https://github.com/johnhenry/isomorphic-jj/issues/72)).
+- `init()` and `git.init()` throw `ALREADY_INITIALIZED` when there is a `.jj`
+  repository already. They replaced its changes and its operation log with empty
+  ones. `createJJ()` alone opens a repository. In a directory made by
+  `git worktree add`, `git.init()` throws `GIT_WORKTREE_NOT_SUPPORTED`; commits made
+  there did not reach the branch. It throws `GIT_FORMAT_NOT_SUPPORTED` for SHA-256
+  object IDs and for a reftable, which isomorphic-git cannot read. If your program
+  calls `init()` at every start, let it go on after `ALREADY_INITIALIZED`; the README
+  has an example
+  ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
 - `merge()` throws `INVALID_ARGUMENT` when `dest` names a change other than the
   working copy. It always merged into the working copy and ignored `dest`
   ([#68](https://github.com/johnhenry/isomorphic-jj/issues/68)).
@@ -22,12 +70,13 @@
   `.jj/repo/store/files/` when an operation is recorded, one copy per distinct
   content. In `change.fileSnapshot` and in conflict sides, such a file is a
   reference that starts with a NUL character; `read({ path, changeId })` returns
-  its content. From the first such file on, `graph.json` has `"version": 2`, and
-  1.15.0 and earlier throw `STORAGE_VERSION_MISMATCH` for the repository, because
-  they would write the reference into the file. There is no way back to those
-  versions then. Their `write()`, `moveFile()` and `remove()` still change the file
-  on disk.
-  A repository with only text files of up to 1 MB stays at version 1
+  its content. A symbolic link is a reference too. From the first such file or link
+  on, `graph.json` has `"version": 2`, and 1.15.0 and earlier throw
+  `STORAGE_VERSION_MISMATCH` for the repository, because they would write the
+  reference into the file. **One symbolic link is enough, and there is no way back
+  to those versions then.** Their `write()`, `moveFile()` and `remove()` still change
+  the file on disk. A repository without links, with only text files of up to 1 MB,
+  stays at version 1
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - `undo()`, `redo()` and `operations.restore()` throw `CANNOT_UNDO`, list the
   `files`, and change nothing when the content to put back is not there: an
@@ -41,7 +90,8 @@
   recorded; keep such files outside the repository directory
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - `merge()` reports a conflict when an untracked file has the name of a file that
-  the source adds with other content. It replaced the untracked file
+  the source adds with other content, and throws `FILE_RESTORE_FAILED` when it is ignored.
+  It replaced the file
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - Snapshot keys are validated: a path that is absolute, has a `..` part, or is in
   `.git` or `.jj` is not part of a snapshot. The same goes for names that Windows
@@ -51,6 +101,50 @@
   such a file, the snapshot prints a warning and `status()` lists it in
   `notRecorded`
   ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
+- A symbolic link is recorded and committed as a link, as Git does, also when it
+  leads to a directory or to nothing. Links to directories were followed, and the
+  files behind them recorded and committed as files of the repository. In a
+  repository where that happened, the next snapshot of the working copy records the
+  link instead. Earlier changes and commits keep the files: look for them with
+  `git log --all -- <link>/`, and for links that lead out of the repository also in
+  what you have pushed. When you check out such an earlier change with `edit()`, it
+  puts those files in a directory in the place of the link, and does not touch what
+  the link leads to; `undo()` brings the link back. A link that you put in the place
+  of a tracked directory is recorded in the change you leave, also with
+  `autoSnapshot: false`.
+- A `.gitignore` that is a symbolic link is not read. Git does not read one either.
+- `write()`, `writeStream()`, `moveFile()`, `remove()`, `restore()` and
+  `file.chmod()` throw `INVALID_PATH` for a path behind a linked directory, and
+  `write()`, `writeStream()` and `file.chmod()` also for a link that leads out of
+  the repository. `edit()`, `undo()`, `redo()` and `merge()` do not write or delete
+  there. `write()` to a link to a file in the repository still changes that file,
+  and `restore()` replaces the link itself.
+- `createJJ()`, `init()` and `git.init()` throw `LINKED_METADATA` when `.jj`, or
+  something in it, is a symbolic link, and nothing is read or written through one.
+  `workspace.add()` throws it for a `.git` or `.jj` that is a link. If you linked
+  `.jj` on purpose, for example to another disk, make it a real directory, or move
+  the whole repository there and open it by its real path. A `.jj` file, as in a
+  workspace, still works.
+- They throw `TRACKED_METADATA` when Git tracks `.jj`, and so does an open repository after
+  a pull that brings one: the state in it may be made up by someone else. That is also so
+  for a repository in a subdirectory of the one that tracks its `.jj`. Take it out of Git
+  with `git rm -r --cached .jj` and commit that. Unless the files are your own, delete the
+  directory too. When the Git index does not tell, they refuse as well: with
+  `GIT_INDEX_DAMAGED` when it cannot be read, and with `TRACKED_METADATA` and a message that
+  says so when it is a sparse index that does not list the files of the directory. For that
+  one, run `git sparse-checkout reapply --no-sparse-index`.
+- `workspace.remove()` throws `NOT_A_WORKSPACE` and deletes nothing, also with
+  `force`, when the `.jj` and `.git` files in the directory do not lead to this
+  repository, or when the path of the workspace has `..` or a symbolic link of the
+  repository in it. That is also so after you moved the repository: delete the directory
+  yourself then, and use `workspace.forget()`.
+- `git.clone()` throws `CLONE_FAILED`, lists the `files`, and removes the clone when
+  the repository has an entry named `.jj` at any depth, or another name that is
+  reserved. `jj` refuses it as well.
+- The peer dependency `isomorphic-git` has to be 1.45.3 or later. Earlier versions
+  write to files outside a repository when they check out certain commits
+  (GHSA-9qw7-j9xw-fv9c, GHSA-cw2g-2vwq-88w6, GHSA-6fxm-h49m-4fg3,
+  GHSA-pvh8-4vwp-j58p, and a link whose name differs only in case, fixed in 1.45.3).
 - When a change gets a new Git commit, its descendants get one too, so that each
   commit has the commit of the parent change as its parent. **Rewording or editing a
   change that you have pushed rewrites its commit and those of all its descendants,
@@ -85,6 +179,194 @@
 
 ### Fixed
 
+- `squash()` merges a file that both changes edited, as `jj` does, and records a conflict
+  when both edited the same lines. It replaced the file with the one of the source, so
+  newer work in the target was gone. It returns `conflicts`, as `rebase()` does
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- `new({ parents: [a, b] })` has the files of all parents, as in `jj`. It had those of `a`
+  only, so its commit looked as if the merge took back what `b` did. Where the parents
+  differ there is a conflict, also when one has a file and the other a directory; `new()`
+  returns `conflicts` then. `diff()`, `squash()`, `rebase()`, `restore()` and `absorb()`
+  compare a change that has several parents with what these are together
+  ([#117](https://github.com/johnhenry/isomorphic-jj/issues/117),
+  [#130](https://github.com/johnhenry/isomorphic-jj/issues/130)).
+- When a parent of a merge changes, by `edit()`, `squash()`, `abandon()` or another command,
+  the merge gets the difference between what its parents are together before and after, as
+  in `jj`. What both parents did stays in the merge when only one of them takes it back. A
+  conflict between the parents goes when they agree again, and comes when they do not any
+  more. That includes lines that both had added, of which one parent now has only a part,
+  and a shared line that one of them replaces
+  ([#117](https://github.com/johnhenry/isomorphic-jj/issues/117),
+  [#130](https://github.com/johnhenry/isomorphic-jj/issues/130)).
+- A merge that 1.15.0 or earlier made keeps the files it has, and is compared with its first
+  parent as before. It gets no conflict markers when a parent changes: it keeps what both
+  parents did, line by line, while one of them still does it. API.md has the details under
+  `edit()`
+  ([#117](https://github.com/johnhenry/isomorphic-jj/issues/117)).
+- When `squash()`, `rebase()` and `abandon()` update the changes above: where such a change
+  edited the same lines, added a file with the same name, or edited a file that has a
+  conflict now, its own version stays and no conflict is recorded. One that does not edit
+  the file with the conflict gets the markers too. `changes` of a conflict names all
+  changes with its markers, and `conflicts.resolve()` and `conflicts.resolveAll()` resolve
+  it in all of them. `restore()` that puts back the markers of a merge lists the conflict
+  again, and `abandon()` takes the conflicts of the change off the list. `git.export()` and
+  `git.push()` print a warning for a commit with such markers. For a merge above, see the
+  entries before this one
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- `rebase()` puts edits to different lines of a file together. It reported a conflict for
+  every file that both sides had edited
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- `new({ parents })` records an untracked file that it writes over, in the change it
+  leaves, as `edit()` does
+  ([#119](https://github.com/johnhenry/isomorphic-jj/issues/119)).
+- `squash()` and `rebase()` carry the new files to the changes above, as `jj` does.
+  Those kept the files they had, so their commits looked as if they took the squashed
+  or rebased work back
+  ([#114](https://github.com/johnhenry/isomorphic-jj/issues/114)).
+- Data loss: `squash()`, `rebase()` and `moveChange()` of the working copy took back
+  changes that no `describe()` or `commit()` had recorded yet: edited files got their
+  old content, and files made with `write()` were deleted. They record the working copy
+  first now, `squash()` as an operation of its own. All earlier versions do it. `undo()` as the
+  next operation brings the files back, and later on `operations.restore()` to the
+  operation before does
+  ([#105](https://github.com/johnhenry/isomorphic-jj/issues/105)).
+- `squash()` into the change that is checked out writes the files of the source to disk.
+  The next `describe()` dropped them from the change
+  ([#105](https://github.com/johnhenry/isomorphic-jj/issues/105)).
+- `abandon()` of the checked-out change is one operation. It was two, so after one
+  `undo()` the abandoned change was checked out, and new work went into it. Where an
+  earlier version already recorded the two, it still takes two `undo()`
+  ([#80](https://github.com/johnhenry/isomorphic-jj/issues/80)).
+- `git.init()` and the methods that make commits throw `GIT_SPARSE_CHECKOUT` when
+  `git sparse-checkout` left files out of the directory. The next commit would delete
+  those files. Run `git sparse-checkout disable` first. The library's own `sparse.set()`
+  is not affected.
+- `git.import()` works as the first call after `createJJ()`. It set the bookmarks and
+  then threw `WORKING_COPY_NOT_LOADED`
+  ([#103](https://github.com/johnhenry/isomorphic-jj/issues/103)).
+- A commit that Git made is not taken off its branch any more. After `git commit`,
+  `--amend`, `merge`, `rebase` or `pull`, the next `describe()` moved the branch to a
+  commit without it, also when it was someone else's. All methods that make commits
+  throw `GIT_HEAD_MOVED` then, before they change anything. Call `git.import()`, and
+  then `new({ parents: [changeId] })` with the change that has the commit in the error.
+  `git.import()` alone is not enough, and `undo()` of that `new()` protects it again.
+  An existing repository is protected from its first new commit on. `git.import()` also
+  imports the commit of a detached `HEAD`
+  ([#103](https://github.com/johnhenry/isomorphic-jj/issues/103)).
+- Data loss: `git.init()` and `init()` in a Git repository with commits moved the
+  checked-out branch to a new root commit, so the commits before were on no branch.
+  The working copy is now a change on top of the checked-out commit, and no branch
+  moves. All earlier versions do it. To get the commits back, find the old one with
+  `git reflog show <branch>`, or with `git fsck --lost-found` when there is no
+  reflog, and make a branch of it: `git branch before-jj <commit>`
+  ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
+- An `init()` that failed or was stopped halfway can be called again
+  ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
+- Committed links that lead to a directory or to nothing stay as they are after
+  `new()` and `edit()`, and a changed target is recorded
+  ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
+- `jj` can open a repository that `git.init()` made in a Git repository with commits. It
+  failed with "Invalid hash length"
+  ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
+- A change keeps its Git commit when nothing in it is different. `edit()` of a change
+  made from a commit of your own made that commit again
+  ([#92](https://github.com/johnhenry/isomorphic-jj/issues/92)).
+- An ignored file could get into a Git commit, and on a branch with the next export. All
+  earlier versions do it. A change recorded every file on disk, also the ignored ones, and
+  what was left out of its commit was worked out again for each commit. When a change took a
+  file away, `.gitignore` names it, and you put one with that name there again, for example a
+  private `cfg`, the next command committed it. So could `squash()`, `merge()`, `rebase()`,
+  `duplicate()` and `restore()` of a change that was made while an ignored file was on disk. A
+  change now has only the files that it tracks. One thing is as before, as in Git: a file that
+  the change tracks stays tracked, so when you delete it without `remove()`, and put a private
+  one there before a command such as `describe()` or `status()` recorded that, it counts as an
+  edit. That is also so when `edit()` or `undo()` is stopped halfway, for example by a kill,
+  and you put a private file there before the next command; a `status()` in between, before you
+  put it there, prevents it. To see whether it happened to you, look at
+  `git log --all --stat -- <file>`; a secret that was pushed has to be changed.
+- A file that only Git's global exclude file names (`core.excludesFile`, or
+  `~/.config/git/ignore`) was committed. It stays out now, as for Git. An exclude file that
+  cannot be read gives a warning. All these rules also hold when `createJJ()` is called
+  without `git`. On Windows the home directory is found as Git for Windows finds it.
+- On Windows, the target of a symbolic link or a junction is recorded with `/`, and without the
+  `\\?\` that can be before it, as Git for Windows does. `workspace.remove()` works for a
+  workspace on any drive, and a repository can be opened as `\\server\share\...` or
+  `\\?\C:\...`.
+- An instance that stays open reads the changes and the working-copy state again when another
+  instance or process wrote them. It went on with what it had read first, and wrote that back.
+  Two processes that write at the same moment are still not kept apart, as there is no lock
+  between them: an ignored file can still get into a commit then. See the README.
+- **Changed**: ignored files belong to the working copy and not to a change, as in `jj`.
+  - `edit()`, `new()` and `prev()` leave them on disk as they are. Before, each change had its
+    own copy, and going back to a change brought back the content from then. `undo()` still
+    does.
+  - `write()` and `writeStream()` of an ignored name that the change does not track write to
+    disk only, and `moveFile()` to such a name takes the file out of the change, with a
+    warning. `track: true` puts it in the change, as `jj file track --include-ignored` does.
+  - `moveFile()` of an ignored file onto a name that the change tracks puts its content in the
+    change and in its commit, as writing to that name does. A warning names both files.
+  - When a change has a file under the name of your ignored one, yours stays, a warning names
+    it, `status()` has it in `notRecorded`, and the change keeps its own version
+    ([#135](https://github.com/johnhenry/isomorphic-jj/issues/135)).
+  - A command that takes a rule out of `.gitignore`, such as `rebase()` or `restore()`, does not
+    put the files it named in the change. A warning names them.
+  - A repository of 1.15.0 or earlier is changed once, when it is opened: ignored files that
+    are not in the commit of their change are taken out of the change. A warning names those
+    that may have been tracked. The content from then is kept apart, in `.jj` only, and is put
+    on disk when you check out the change the next time and nothing has the name. This does not
+    change the storage version. In a repository without Git no commit tells which files were
+    tracked: one that was recorded first, and that `.gitignore` names later, is taken out of
+    the changes that have the rule. `write({ path, data, track: true })` keeps it in the change
+    that is checked out.
+
+- `merge()`, `squash()`, `restore()` and `converge()` keep a file that the
+  other change tracks when the `.gitignore` of the change it comes to names it, as
+  `git merge` does. An ignored file that nothing tracks still stays out
+  ([#136](https://github.com/johnhenry/isomorphic-jj/issues/136)).
+  The copy that `duplicate()` makes has the ignored files that the original tracks
+  ([#137](https://github.com/johnhenry/isomorphic-jj/issues/137)).
+- `write()`, `writeStream()`, `moveFile()` and `remove()` record the content that they
+  replace, also of an ignored file and, with `autoSnapshot: false`, of a file that nothing
+  tracks. `undo()` brings it back, and the file is not tracked then. `writeStream()` recorded
+  no operation at all, so there was nothing to undo
+  ([#139](https://github.com/johnhenry/isomorphic-jj/issues/139)).
+- `git.export()` records the working copy first. After `merge()`, `restore()` or
+  `write()` without another command, the branch had a commit without their result
+  ([#134](https://github.com/johnhenry/isomorphic-jj/issues/134)).
+- `parallelize()` gives each change its own work only, as in `jj`. A change kept the files
+  of those that were below it. A change above them goes onto all of them and keeps its
+  files. Where two of them edited the same lines there is a conflict, and the result has
+  `conflicts`. The working copy is recorded first, and brought in line afterwards. Without
+  `parent`, changes on top of each other go onto the parent of the lowest one, and a
+  `parent` that is one of the changes or on top of one throws `INVALID_ARGUMENT`. In both
+  cases a change became its own parent
+  ([#94](https://github.com/johnhenry/isomorphic-jj/issues/94)).
+- `backout()` and `revert()` take back what one change did and keep the work of later
+  ones. The new change had the files from before the reverted one, so everything after it
+  was gone in its commit too, and all files when that one was an imported commit. Where a
+  later change edited the same lines there is a conflict, and the result has `conflicts`.
+  The working copy is recorded first. Large and binary files keep their bytes, and a file
+  that the reverted change tracked comes back also when a `.gitignore` names it
+  ([#94](https://github.com/johnhenry/isomorphic-jj/issues/94)).
+- `git.export()` leaves a branch where it is when the branch got other commits and its
+  bookmark was not moved since the last `git.import()` or `git.export()`, as `jj` does. The
+  branch that is checked out follows the working copy and its bookmark does not, so
+  `git.export()` took the newer commits off it. The result names such branches in `left`,
+  and there is a warning when the branch has commits that are not on top of the bookmark.
+  A bookmark that you moved is exported as before, and `git.export({ force: 'main' })`
+  exports one that you did not. In a repository of 1.15.0 or earlier this starts after
+  the first `git.import()` or `git.export()`
+  ([#104](https://github.com/johnhenry/isomorphic-jj/issues/104)).
+- A change that goes onto the parents of an imported commit keeps the history of the
+  branch. Only the newest commit of a branch becomes a change. After `git.import()`,
+  `abandon()` or `squash()` of that one made root commits of the changes above it, and
+  `new({ insertBefore })` made one too and took all files out of the working copy. The
+  commits below it become changes when they are needed
+  ([#125](https://github.com/johnhenry/isomorphic-jj/issues/125)).
+- `write()`, `writeStream()` and `moveFile()` of a file work where an empty directory is, for
+  example the one that the last file was removed from. They failed with `EISDIR`. With
+  anything else in it, also an empty `.git` or `.jj`, nothing is removed. `.` as the name is
+  refused with `INVALID_PATH`.
 - `git.export()` and `git.push()` also report a commit without the latest files of its
   change when the program was stopped before it made the new commit, or when
   `createJJ()` was called without `git`
@@ -103,7 +385,7 @@
   UTF-8 with replacement characters. They now restore the exact bytes, symbolic
   links and the executable bit, and never change a file whose content is not
   recorded ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
-- `merge()`, conflict resolution, `restore()`, `absorb()` and `backout()` had the
+- `merge()`, conflict resolution, `restore()` and `absorb()` had the
   same problem with large and binary files. `undo()` of a `merge()` reverts the
   files it changed ([#77](https://github.com/johnhenry/isomorphic-jj/issues/77)).
 - An operation is recorded, with the files as they were, before it changes any
@@ -146,6 +428,38 @@
   `mismatched`; `describe({ changeId })` of the oldest one makes it and the later
   ones again. That does not remove anything from a remote
   ([#82](https://github.com/johnhenry/isomorphic-jj/issues/82)).
+- `describe()`, `commit()` and `new()` carry an edit in a change to the changes above
+  it, as `snapshot()` does. Those kept the old content, so they looked as if they
+  took the edit back. An edit in the second parent of a merge reaches the merge too,
+  also from `snapshot()` and `edit()`
+  ([#93](https://github.com/johnhenry/isomorphic-jj/issues/93)).
+- No command gives a change a file and a directory with the same name. When one change
+  makes a file or a link out of a directory that another change works in, or the other
+  way round, each change keeps its own, and a conflict of type `path` has the other side.
+  `rebase()` and `squash()` could leave a change with both, and 1.15.0 reported success
+  for it. Such a repository opens now: the directory is kept, the file is in a conflict,
+  and a warning says so
+  ([#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).
+- What is on disk stays when a command would have to put a file or a directory in its
+  place and it is ignored, in a nested repository, a pipe or a socket, over 2 GiB or not
+  readable. With `autoSnapshot: false`, so does everything that nothing tracks. `edit()`
+  and `new()` print a warning then. An ignored file, and with `autoSnapshot: false` one that
+  nothing tracks, stays out of the change; for the others the next command records what is on
+  disk under the names in the warning, or the change without them, so call `undo()` first to
+  keep that out. `merge()` and `restore()` throw
+  `FILE_RESTORE_FAILED` and change nothing. An ignored file that nothing tracked was
+  replaced, and recorded in the change that was left
+  ([#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).
+- A file that only its owner may read keeps its permissions when it is brought back
+  ([#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).
+- `edit()`, `new()`, `abandon()`, `undo()`, `redo()`, `restore()` and
+  `operations.restore()` can replace a directory by a file and a file by a directory.
+  They threw `EISDIR` or `ENOTDIR`, some of them halfway. What is in the way is recorded
+  completely and then replaced, or nothing there is touched. A warning names files that
+  nothing tracked, and `undo()` brings them back, also after a `redo()` that replaced
+  them. `status()` works after a directory was replaced by a file
+  ([#88](https://github.com/johnhenry/isomorphic-jj/issues/88),
+  [#127](https://github.com/johnhenry/isomorphic-jj/issues/127)).
 - `duplicate()` of a change that has its files only in its Git commit, as older versions
   imported them, gave the copy the files of the parent. `describe()` of the working copy
   by its change ID records deleted files, and one that throws `SNAPSHOT_FILE_FAILED` no

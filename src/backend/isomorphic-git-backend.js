@@ -7,12 +7,24 @@
 
 import git from 'isomorphic-git';
 import { JJError } from '../utils/errors.js';
+import { lstat } from '../utils/lstat.js';
 import { JJCheckout } from '../core/jj-checkout.js';
 import { JJTreeState } from '../core/jj-tree-state.js';
 import { JJOperationStore } from '../core/jj-operation-store.js';
 import { JJViewStore } from '../core/jj-view-store.js';
 import { randomHex } from '../utils/id-generation.js';
+import { assertOwnMetadata } from '../utils/metadata-fs.js';
 import { mkdirp } from '../utils/mkdirp.js';
+
+const DOTS_MARK = '\u0001';
+
+/**
+ * isIgnored() throws for a name such as `...`, which is an ordinary one. With a mark at its
+ * end, in the rules too, it gets an answer.
+ *
+ * @param {string} text - A path, or the text of a file with rules
+ */
+const markDots = (text) => text.replace(/(^|[/!])(\.{3,})(?=\/|[ \t\r]*$)/gm, `$1$2${DOTS_MARK}`);
 
 /**
  * Backend adapter for isomorphic-git
@@ -42,9 +54,15 @@ export class IsomorphicGitBackend {
       });
     }
 
+    /** Of globalExcludes(), to warn once. @type {Set<string>} */
+    this.unreadable = new Set();
+    /** Of ignoredFiles(). @type {Map<string, { by: string, is: boolean }>} */
+    this.ignoredBy = new Map();
     this.fs = fs;
     this.http = http;
     this.dir = dir;
+    /** By commit ID. @type {Map<string, { parents: string[], time: number }>} */
+    this.history = new Map();
   }
 
   /**
@@ -55,12 +73,21 @@ export class IsomorphicGitBackend {
    * @returns {Promise<void>}
    */
   async init(opts = {}) {
+    await this.checkRepository();
     try {
       await git.init({
         fs: this.fs,
         dir: this.dir,
         defaultBranch: opts.defaultBranch || 'main',
       });
+      // Left out above when an earlier init stopped before it.
+      const { promises } = this.fs;
+      const gitDir = await promises.stat(`${this.dir}/.git`);
+      if (gitDir.isDirectory() && !(await promises.stat(`${this.dir}/.git/HEAD`).catch(() => null)))
+        await promises.writeFile(
+          `${this.dir}/.git/HEAD`,
+          `ref: refs/heads/${opts.defaultBranch || 'main'}\n`
+        );
 
       // Create .jj/repo structure for jj CLI compatibility
       await this._createJJRepoStructure();
@@ -414,7 +441,7 @@ export class IsomorphicGitBackend {
    * Read a commit and list every file in its tree.
    *
    * @param {string} commitId
-   * @returns {Promise<{tree: string, parents: string[], files: Map<string, {oid: string, mode: string}>}>}
+   * @returns {Promise<{tree: string, parents: string[], files: Map<string, {oid: string, mode: string}>, message: string, author: any, committer: any}>}
    */
   async readCommitFiles(commitId) {
     const { fs, dir } = this;
@@ -429,7 +456,37 @@ export class IsomorphicGitBackend {
       }
     };
     await read(commit.tree, '');
-    return { tree: commit.tree, parents: commit.parent, files };
+    const { message, author, committer } = commit;
+    return { tree: commit.tree, parents: commit.parent, files, message, author, committer };
+  }
+
+  /**
+   * @param {string} commitId
+   * @param {string} ancestor
+   * @returns {Promise<boolean>} False also when the history is not there to tell
+   */
+  async descendsFrom(commitId, ancestor) {
+    const { fs, dir } = this;
+    return git.isDescendent({ fs, dir, oid: commitId, ancestor, depth: -1 }).catch(() => false);
+  }
+
+  /**
+   * @param {string} commitId
+   * @param {object} [cache] - The same one for all commits of a walk. Without it, the index
+   *   of a pack is read again for each
+   * @returns {Promise<{ parents: string[], time: number }|null>} null for a commit that a
+   *   shallow clone does not have
+   */
+  async readHistory(commitId, cache = {}) {
+    const { fs, dir } = this;
+    let found = this.history.get(commitId);
+    if (!found) {
+      const read = await git.readCommit({ fs, dir, cache, oid: commitId }).catch(() => null);
+      if (!read) return null;
+      found = { parents: read.commit.parent, time: read.commit.committer.timestamp };
+      this.history.set(commitId, found);
+    }
+    return found;
   }
 
   /**
@@ -438,13 +495,13 @@ export class IsomorphicGitBackend {
    * to the new one. Any other entry stays, whatever the user has staged there.
    *
    * @param {string} commitId
-   * @returns {Promise<void>}
+   * @returns {Promise<string|undefined>} The name of the branch that moved
    */
   async moveHead(commitId) {
     const { fs, dir } = this;
     const before = await git.resolveRef({ fs, dir, ref: 'HEAD' }).catch(() => null);
-    if (before === commitId) return;
-    const branch = await git.currentBranch({ fs, dir, fullname: true });
+    if (before === commitId) return undefined;
+    const branch = await this.currentBranch();
     await git.writeRef({ fs, dir, ref: branch || 'HEAD', value: commitId, force: true });
 
     // The index has no say in what a commit holds, so a problem with it is
@@ -475,6 +532,13 @@ export class IsomorphicGitBackend {
     } catch (error) {
       console.warn(`Could not update the Git index: ${error.message}`);
     }
+    return branch?.slice('refs/heads/'.length);
+  }
+
+  /** @returns {Promise<string|undefined>} Such as `refs/heads/main`, or none */
+  async currentBranch() {
+    const { fs, dir } = this;
+    return (await git.currentBranch({ fs, dir, fullname: true })) || undefined;
   }
 
   /**
@@ -489,6 +553,14 @@ export class IsomorphicGitBackend {
       await git.listFiles({ fs: this.fs, dir: this.dir });
       return true;
     } catch (error) {
+      const start = await this.fs.promises.readFile(file).catch(() => []);
+      if (String.fromCharCode(...start.slice(0, 4)) === 'DIRC' && start[7] === 4) {
+        throw new JJError('GIT_INDEX_DAMAGED', `The Git index ${file} has version 4`, {
+          path: file,
+          originalError: error,
+          suggestion: 'Run "git update-index --index-version 2". That keeps what is staged',
+        });
+      }
       throw new JJError('GIT_INDEX_DAMAGED', `Cannot read the Git index ${file}`, {
         path: file,
         originalError: error,
@@ -509,8 +581,104 @@ export class IsomorphicGitBackend {
   }
 
   /**
-   * Which of these files Git ignores, by the `.gitignore` files given and
-   * `.git/info/exclude`.
+   * The rules for all repositories of the user: `core.excludesFile`, or `git/ignore` in his
+   * configuration directory. Only where there are an environment and its files, so not in a
+   * browser. `includeIf` is not followed.
+   *
+   * @returns {Promise<string>}
+   */
+  async globalExcludes() {
+    const env = typeof process === 'undefined' ? undefined : process.env;
+    if (!env) return '';
+    // As Git for Windows: without HOME, a home directory on another drive goes first.
+    const onDrive = env.HOMEDRIVE && env.HOMEPATH && `${env.HOMEDRIVE}${env.HOMEPATH}`;
+    const isThere = async (/** @type {string} */ directory) =>
+      this.fs.promises.stat(directory).then(
+        (/** @type {any} */ stats) => stats.isDirectory(),
+        () => false
+      );
+    const home =
+      env.HOME || (onDrive && (await isThere(onDrive)) ? onDrive : undefined) || env.USERPROFILE;
+    const configHome = env.XDG_CONFIG_HOME || (home && `${home}/.config`);
+    /** @param {string} file @returns {Promise<string|null>} */
+    const read = async (file) => {
+      try {
+        return await this.fs.promises.readFile(file, 'utf8');
+      } catch (error) {
+        if (!['ENOENT', 'ENOTDIR'].includes(error.code) && !this.unreadable.has(file)) {
+          this.unreadable.add(file);
+          console.warn(
+            `Cannot read ${file} (${error.code || error.message}), so files that only it ignores are not ignored`
+          );
+        }
+        return null;
+      }
+    };
+    const expand = (/** @type {string} */ file, /** @type {string} */ from) => {
+      if (file.startsWith('~/')) return `${home}${file.slice(1)}`;
+      return /^([\\/]|[A-Za-z]:)/.test(file) ? file : `${from}/${file}`;
+    };
+    /** @param {string|undefined} file @param {number} [depth] @returns {Promise<string|null>} */
+    const settingIn = async (file, depth = 0) => {
+      const text = file && depth < 10 ? await read(file) : null;
+      if (text === null || !file) return null;
+      const readFile = async () => text;
+      const missing = async () => {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      };
+      const others = { writeFile: missing, mkdir: missing, rmdir: missing, unlink: missing };
+      const more = { readdir: missing, readlink: missing, symlink: missing, stat: missing };
+      const view = { promises: { ...others, ...more, lstat: missing, readFile } };
+      const from = file.replace(/[\\/][^\\/]*$/, '');
+      const all = async (/** @type {string} */ path) =>
+        (await git.getConfigAll({ fs: view, gitdir: '/', path }).catch(() => [])) || [];
+      const own = (await all('core.excludesFile')).pop();
+      if (own !== undefined) return own === '' ? '' : expand(String(own), this.dir);
+      for (const included of (await all('include.path')).reverse()) {
+        const found = await settingIn(expand(String(included), from), depth + 1);
+        if (found !== null) return found;
+      }
+      return null;
+    };
+    const programs = env.ProgramFiles || env.PROGRAMFILES;
+    const system =
+      env.GIT_CONFIG_SYSTEM !== undefined
+        ? [env.GIT_CONFIG_SYSTEM]
+        : [
+            '/etc/gitconfig',
+            '/usr/local/etc/gitconfig',
+            '/opt/homebrew/etc/gitconfig',
+            programs && `${programs}/Git/etc/gitconfig`,
+            // Git for Windows that is installed for one user.
+            env.LOCALAPPDATA && `${env.LOCALAPPDATA}/Programs/Git/etc/gitconfig`,
+          ];
+    const user =
+      env.GIT_CONFIG_GLOBAL !== undefined
+        ? [env.GIT_CONFIG_GLOBAL]
+        : [home && `${home}/.gitconfig`, configHome && `${configHome}/git/config`];
+    const hasSystem = !/^(1|true|yes|on)$/i.test(env.GIT_CONFIG_NOSYSTEM || '');
+    // The first that has the setting wins.
+    for (const file of [`${this.dir}/.git/config`, ...user, ...(hasSystem ? system : [])]) {
+      const found = await settingIn(file || undefined);
+      if (found !== null) return found === '' ? '' : ((await read(found)) ?? '');
+    }
+    return configHome ? ((await read(`${configHome}/git/ignore`)) ?? '') : '';
+  }
+
+  /**
+   * @returns {Promise<string>} The `.git` directory, also when `.git` is a file that names it
+   */
+  async gitDirectory() {
+    const own = `${this.dir}/.git`;
+    const text = await this.fs.promises.readFile(own, 'utf8').catch(() => '');
+    const target = /^gitdir: (.*)/.exec(String(text))?.[1].trim();
+    if (!target) return own;
+    return /^([\\/]|[A-Za-z]:)/.test(target) ? target : `${this.dir}/${target}`;
+  }
+
+  /**
+   * Which of these files Git ignores, by the `.gitignore` files given, `.git/info/exclude`
+   * and the rules for all repositories of the user.
    *
    * @param {Iterable<string>} files - Paths relative to the repository
    * @param {(path: string) => Promise<string|null>} readIgnoreFile - Text of a
@@ -521,14 +689,26 @@ export class IsomorphicGitBackend {
     const missing = async () => {
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     };
+    // A name of the view below. isomorphic-git writes the real one in another way on Windows,
+    // with other slashes, so what is read there would not be found.
+    const gitdir = '/.git';
     /** @type {Map<string, Promise<string|null>>} */
-    const texts = new Map();
-    const readFile = async (/** @type {string} */ fullPath) => {
+    const texts = new Map([[gitdir, Promise.resolve(null)]]);
+    // Before those of the repository, as a later rule wins.
+    const excludes = (async () => {
+      const own = await this.fs.promises
+        .readFile(`${await this.gitDirectory()}/info/exclude`, 'utf8')
+        .catch(() => '');
+      return markDots(`${await this.globalExcludes()}\n${own}`);
+    })();
+    texts.set(`${gitdir}/info/exclude`, excludes);
+    const readFile = async (/** @type {string} */ marked) => {
+      const fullPath = marked.split(DOTS_MARK).join('');
       if (!texts.has(fullPath)) {
         texts.set(
           fullPath,
           fullPath.endsWith('/.gitignore')
-            ? readIgnoreFile(fullPath.slice(1))
+            ? readIgnoreFile(fullPath.slice(1)).then((text) => text && markDots(text))
             : this.fs.promises.readFile(fullPath, 'utf8').catch(() => null)
         );
       }
@@ -546,10 +726,49 @@ export class IsomorphicGitBackend {
         ...{ readFile, stat, lstat: stat },
       },
     };
-    const gitdir = `${this.dir}/.git`;
+    const directoryOf = (/** @type {string} */ file) =>
+      file.slice(0, Math.max(file.lastIndexOf('/'), 0));
+    // Every command asks again for all ignored files on disk, which can be many.
+    /** @type {Map<string, Promise<string>>} */
+    const rules = new Map();
+    const rulesIn = async (/** @type {string} */ directory) => {
+      const above = directory ? await rulesFor(directoryOf(directory)) : await excludes;
+      const text = await readFile(`/${directory && `${directory}/`}.gitignore`).catch(() => '');
+      return text ? `${above}\0${directory}\0${text}` : above;
+    };
+    const rulesFor = (/** @type {string} */ directory) => {
+      if (!rules.has(directory)) rules.set(directory, rulesIn(directory));
+      return /** @type {Promise<string>} */ (rules.get(directory));
+    };
+    const isIgnored = async (/** @type {string} */ filepath) => {
+      const by = await rulesFor(directoryOf(filepath));
+      const known = this.ignoredBy.get(filepath);
+      if (known?.by === by) return known.is;
+      const is = await git.isIgnored({ fs: view, dir: '/', gitdir, filepath: markDots(filepath) });
+      if (this.ignoredBy.size >= 100000) this.ignoredBy.clear();
+      this.ignoredBy.set(filepath, { by, is });
+      return is;
+    };
+    // Everything in an ignored directory is ignored.
+    /** @type {Map<string, Promise<boolean>>} */
+    const directories = new Map([['', Promise.resolve(false)]]);
+    /** @type {(directory: string) => Promise<boolean>} */
+    const isDirectoryIgnored = (directory) => {
+      const known = directories.get(directory);
+      if (known) return known;
+      const found = isDirectoryIgnored(directoryOf(directory)).then(
+        (/** @type {boolean} */ above) => above || isIgnored(directory)
+      );
+      directories.set(directory, found);
+      return found;
+    };
     const ignored = new Set();
     for (const filepath of files) {
-      if (await git.isIgnored({ fs: view, dir: '/', gitdir, filepath })) ignored.add(filepath);
+      // Not a path in the repository. No rule is about it, and nothing writes it.
+      if (filepath.split('/').some((part) => ['', '.', '..'].includes(part))) continue;
+      if ((await isDirectoryIgnored(directoryOf(filepath))) || (await isIgnored(filepath))) {
+        ignored.add(filepath);
+      }
     }
     return ignored;
   }
@@ -563,6 +782,7 @@ export class IsomorphicGitBackend {
     try {
       // Get all files in the directory
       const files = await this._getAllFiles(this.dir);
+      await this._removeReplaced(files);
 
       // Add each file to the index
       for (const filepath of files) {
@@ -598,6 +818,28 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * Remove index entries that cannot exist next to the files on disk: those below a
+   * path that is a file or a link now, and those that are a directory now.
+   *
+   * @private
+   * @param {string[]} files - Paths on disk
+   */
+  async _removeReplaced(files) {
+    const present = new Set(files);
+    const directories = new Set();
+    const parentsOf = (/** @type {string} */ filepath) => {
+      const parts = filepath.split('/');
+      return parts.slice(1).map((_, index) => parts.slice(0, index + 1).join('/'));
+    };
+    for (const filepath of files) for (const parent of parentsOf(filepath)) directories.add(parent);
+    for (const filepath of await git.listFiles({ fs: this.fs, dir: this.dir })) {
+      if (directories.has(filepath) || parentsOf(filepath).some((parent) => present.has(parent))) {
+        await git.remove({ fs: this.fs, dir: this.dir, filepath });
+      }
+    }
+  }
+
+  /**
    * Get all files in a directory recursively (helper method)
    *
    * @private
@@ -620,8 +862,11 @@ export class IsomorphicGitBackend {
       }
 
       try {
-        const stats = await this.fs.promises.stat(fullPath);
-        if (stats.isDirectory && stats.isDirectory()) {
+        const stats = await lstat(this.fs, fullPath);
+        if (stats.isSymbolicLink?.()) {
+          // Committed as the link it is. Its target may be outside the repository.
+          files.push(relativePath);
+        } else if (stats.isDirectory && stats.isDirectory()) {
           // Recurse into subdirectories
           const subFiles = await this._getAllFiles(fullPath, relativePath);
           files.push(...subFiles);
@@ -859,10 +1104,100 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * Throw for a repository that isomorphic-git cannot work with. It would fail later,
+   * with an error that does not say why.
+   *
+   * @returns {Promise<void>}
+   */
+  async checkRepository() {
+    await this.checkSparseCheckout();
+    if (await this._isLinkedWorktree()) {
+      throw new JJError('GIT_WORKTREE_NOT_SUPPORTED', `${this.dir} is an additional Git worktree`, {
+        dir: this.dir,
+        suggestion:
+          'isomorphic-git does not see the branches of the repository from there. Use the ' +
+          'main worktree, and workspace.add() for more directories',
+      });
+    }
+    const { fs, dir } = this;
+    /** @type {Array<[string, string, string]>} */
+    const formats = [
+      ['extensions.objectformat', 'sha1', 'SHA-256 object IDs'],
+      ['extensions.refstorage', 'files', 'refs stored as a reftable'],
+    ];
+    for (const [setting, known, description] of formats) {
+      const value = await git.getConfig({ fs, dir, path: setting }).catch(() => undefined);
+      if (value === undefined || String(value).toLowerCase() === known) continue;
+      throw new JJError(
+        'GIT_FORMAT_NOT_SUPPORTED',
+        `The Git repository in ${dir} has ${description}, which isomorphic-git cannot read`,
+        { dir, suggestion: `Use a clone without that setting (${setting} = ${value})` }
+      );
+    }
+  }
+
+  /**
+   * Throw when `git sparse-checkout` leaves files out of the directory: they look like
+   * files that were deleted, and the next commit would delete them.
+   *
+   * @returns {Promise<void>}
+   */
+  async checkSparseCheckout() {
+    const gitDir = await this._gitDir();
+    let isSparse = false;
+    // The second one is where Git puts the setting. It counts more than the first.
+    for (const name of ['config', 'config.worktree']) {
+      const text = await this.fs.promises
+        .readFile(`${gitDir}/${name}`, 'utf8')
+        .catch((/** @type {any} */ error) => {
+          if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return '';
+          throw error;
+        });
+      const settings = String(text).matchAll(/^[ \t]*sparseCheckout\b[ \t]*(?:=[ \t]*"?(\w*))?/gim);
+      for (const [, value = 'true'] of settings) isSparse = /^(true|yes|on|[1-9]\d*)$/i.test(value);
+    }
+    if (!isSparse) return;
+    throw new JJError(
+      'GIT_SPARSE_CHECKOUT',
+      `Git has only some of the files of ${this.dir} checked out (git sparse-checkout), and ` +
+        'the next commit would delete the others, so nothing was changed',
+      { dir: this.dir, suggestion: 'Get all files with "git sparse-checkout disable"' }
+    );
+  }
+
+  /**
+   * @private
+   * @returns {Promise<string>} `.git`, or the directory that a `.git` file names
+   */
+  async _gitDir() {
+    const file = `${this.dir}/.git`;
+    const text = await this.fs.promises.readFile(file, 'utf8').catch(() => null);
+    if (text === null) return file;
+    const gitdir = String(text)
+      .replace(/^gitdir: /, '')
+      .trimEnd();
+    return /^([/\\]|[a-z]:)/i.test(gitdir) ? gitdir : `${this.dir}/${gitdir}`;
+  }
+
+  /**
+   * @private
+   * @returns {Promise<boolean>} Whether `git worktree add` made this directory
+   */
+  async _isLinkedWorktree() {
+    try {
+      await this.fs.promises.stat(`${await this._gitDir()}/commondir`);
+      return true;
+    } catch {
+      return false; // no .git yet, a directory, or the .git file of a submodule
+    }
+  }
+
+  /**
    * Create minimal .jj/repo structure for jj CLI compatibility
    * @private
    */
   async _createJJRepoStructure() {
+    await assertOwnMetadata(this.fs, this.dir);
     const jjDir = `${this.dir}/.jj`;
     const jjRepo = `${jjDir}/repo`;
 
@@ -905,20 +1240,8 @@ export class IsomorphicGitBackend {
     const viewId = randomHex(64);
     const emptyTreeId = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'; // Git's empty tree hash
 
-    // Get the initial commit from Git
-    let initialCommitId = '0000000000000000000000000000000000000000';
-    try {
-      const headOid = await git.resolveRef({
-        fs: this.fs,
-        dir: this.dir,
-        ref: 'HEAD',
-      });
-      if (headOid) {
-        initialCommitId = randomHex(64);
-      }
-    } catch (error) {
-      // No initial commit yet
-    }
+    // The root of jj. jj finds the commits of the Git repository itself.
+    const initialCommitId = '0000000000000000000000000000000000000000';
 
     // Create checkout file
     const checkout = new JJCheckout(this.fs, this.dir);
@@ -962,6 +1285,9 @@ export class IsomorphicGitBackend {
    */
   async _ensureGitignore() {
     const gitignorePath = `${this.dir}/.gitignore`;
+    // Not through a link. `.jj/.gitignore` keeps Git from seeing .jj as well.
+    const stats = await lstat(this.fs, gitignorePath).catch(() => null);
+    if (stats?.isSymbolicLink?.()) return;
     let content = '';
 
     try {

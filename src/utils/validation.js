@@ -32,8 +32,62 @@ export function validateChangeId(changeId) {
   }
 }
 
+/** @returns {boolean} */
+export const isWindows = () => globalThis.process?.platform === 'win32';
+
+/**
+ * @param {string} filePath
+ * @returns {string} With `/` for each `\\` on Windows. Elsewhere that is a character of a name
+ */
+export const withSlashes = (filePath) => (isWindows() ? filePath.replace(/\\/g, '/') : filePath);
+
+/**
+ * With a slash at the end the system takes a symbolic link for the directory it leads to.
+ *
+ * @param {string} filePath
+ * @returns {string}
+ */
+export const withoutTrailingSlash = (filePath) => {
+  let end = filePath.length;
+  while (filePath[end - 1] === '/' || filePath.slice(0, end).endsWith('/.')) end--;
+  return filePath.slice(0, end);
+};
+
 /** Characters that macOS ignores in file names. */
 const IGNORED_IN_NAMES = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+
+/**
+ * @param {string} name - One part of a path
+ * @returns {string} The name that macOS and Windows may take it for
+ */
+const plainName = (name) => {
+  const plain = name
+    .replace(IGNORED_IN_NAMES, '')
+    .split(':')[0]
+    .replace(/[. ]+$/, '')
+    .toLowerCase();
+  if (plain === 'git~1') return '.git';
+  return plain === 'jj~1' && isWindows() ? '.jj' : plain;
+};
+
+/**
+ * @param {string} name - One part of a path
+ * @returns {string} The same for all names that macOS or Windows may take for one another
+ */
+export const foldedName = (name) =>
+  name
+    .replace(IGNORED_IN_NAMES, '')
+    .replace(/[. ]+$/, '')
+    .normalize('NFD')
+    .toLowerCase()
+    .toUpperCase()
+    .normalize('NFD');
+
+/**
+ * @param {string} name - One part of a path
+ * @returns {boolean} True for `.jj`, under any spelling that macOS or Windows take for it
+ */
+export const isMetadataName = (name) => plainName(name) === '.jj';
 
 /**
  * A `:` is an ordinary character in a name, except on Windows, where `C:x` is a
@@ -46,13 +100,10 @@ const IGNORED_IN_NAMES = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
  */
 export function isWorkingCopyPath(filePath, onWindows = globalThis.process?.platform === 'win32') {
   if (filePath === '' || filePath.startsWith('/') || filePath.includes('\0')) return false;
+  if (filePath !== withoutTrailingSlash(filePath)) return false;
   return filePath.split(/[/\\]/).every((part) => {
     if (part === '..' || (onWindows && part.includes(':'))) return false;
-    const name = part
-      .replace(IGNORED_IN_NAMES, '')
-      .split(':')[0]
-      .replace(/[. ]+$/, '');
-    return !['.git', '.jj', 'git~1'].includes(name.toLowerCase());
+    return !['.git', '.jj'].includes(plainName(part));
   });
 }
 
@@ -86,12 +137,19 @@ export function validatePath(path) {
   }
 
   // Auto-normalize: strip leading slashes (common with REST APIs)
-  const normalizedPath = normalizePath(path);
+  const normalizedPath = withoutTrailingSlash(normalizePath(path));
 
   if (normalizedPath.split(/[/\\]/).includes('..')) {
     throw new JJError('INVALID_PATH', 'Path traversal (..) not allowed', {
       path: normalizedPath,
       suggestion: 'Use relative paths without .. components',
+    });
+  }
+
+  if (normalizedPath !== '' && normalizedPath.split(/[/\\]/).every((part) => /^\.?$/.test(part))) {
+    throw new JJError('INVALID_PATH', `Not a file, but the repository itself: ${path}`, {
+      path: normalizedPath,
+      suggestion: 'Give the name of a file in the repository',
     });
   }
 

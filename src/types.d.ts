@@ -183,6 +183,19 @@ export interface Conflict {
   message: string;
   resolved: boolean;
   timestamp: string;
+  /**
+   * The changes in which the file has the markers of this conflict: the one that got the
+   * conflict, and those above it that do not edit the file.
+   */
+  changes?: string[];
+  /**
+   * With type `'path'`: one side has a file or a link at `path`, and the other one a
+   * directory. The change `changeId` kept `left`. Each side has all files that it has
+   * there, by path.
+   */
+  files?: { left: FileSnapshot; right: FileSnapshot };
+  executables?: { left: string[]; right: string[] };
+  changeId?: ChangeID;
   /** Present when a merge driver attempted and failed to resolve this conflict. */
   driverFailed?: boolean;
   driverError?: string;
@@ -235,6 +248,7 @@ export interface Status {
   /**
    * Files in the repository directory whose name cannot be recorded, because
    * Windows or macOS would take it for something else (`git~1`, `.git.`).
+   * Also files of the user that nothing tracks, where the change has one of that name.
    */
   notRecorded: string[];
   conflicts: string[];
@@ -358,6 +372,11 @@ export interface InitOptions {
 export interface WriteArgs {
   path: string;
   data: Uint8Array | string;
+  /**
+   * Put the file in the change although `.gitignore` or another exclude file names it
+   * (matches `jj file track --include-ignored`). Without it such a file is only written to disk.
+   */
+  track?: boolean;
 }
 
 /**
@@ -374,7 +393,16 @@ export interface ReadArgs {
  */
 export interface MoveFileArgs {
   from: string;
+  /**
+   * When the change tracks this name, and `from` is an ignored file that it does not track,
+   * the content gets into the change and its commit. A warning names both files.
+   */
   to: string;
+  /**
+   * Put the file in the change although `.gitignore` or another exclude file names it
+   * (matches `jj file track --include-ignored`). Without it such a file is only written to disk.
+   */
+  track?: boolean;
 }
 
 /**
@@ -425,6 +453,11 @@ export interface ReadStreamArgs {
 export interface WriteStreamArgs {
   path: string;
   encoding?: string;
+  /**
+   * Put the file in the change although `.gitignore` or another exclude file names it
+   * (matches `jj file track --include-ignored`). Without it such a file is only written to disk.
+   */
+  track?: boolean;
 }
 
 /**
@@ -513,6 +546,11 @@ export interface AbandonArgs {
   revision?: ChangeID;
   /** Alias for `changeId`. */
   change?: ChangeID;
+  /**
+   * Leave the files of the changes above as they are. They have what the abandoned change
+   * did then (default: false).
+   */
+  restoreDescendants?: boolean;
 }
 
 /**
@@ -717,6 +755,8 @@ export interface RemotePushArgs {
  */
 export interface GitExportArgs {
   bookmark?: string;
+  /** Bookmarks whose branches go there, also when that takes other commits off them. */
+  force?: string | string[];
 }
 
 /**
@@ -1146,6 +1186,13 @@ export interface JJ extends EventTarget {
   mergeDrivers: MergeDriverRegistry;
 
   // Repository lifecycle
+  /**
+   * Rejects with `ALREADY_INITIALIZED` when there is a repository already: `createJJ()`
+   * is enough to open it. After an `init()` that did not finish, it can be called again.
+   * With a Git backend also with `GIT_WORKTREE_NOT_SUPPORTED` in an additional Git
+   * worktree, with `GIT_FORMAT_NOT_SUPPORTED` for SHA-256 object IDs or a reftable, and
+   * with `GIT_SPARSE_CHECKOUT` when `git sparse-checkout` left files out.
+   */
   init(opts?: InitOptions): Promise<void>;
 
   // File operations
@@ -1176,7 +1223,8 @@ export interface JJ extends EventTarget {
     message?: string;
     resetChangeId?: boolean;
   }): Promise<Change>;
-  new (args?: NewArgs): Promise<Change>;
+  /** `conflicts` is there when several parents differ. */
+  new (args?: NewArgs): Promise<Change & { conflicts?: Conflict[] }>;
   amend(args?: AmendArgs): Promise<Change>;
   commit(args?: CommitArgs): Promise<Change>;
   edit(args: EditArgs): Promise<void>;
@@ -1191,7 +1239,7 @@ export interface JJ extends EventTarget {
   snapshot(): Promise<{ added: string[]; modified: string[]; deleted: string[] }>;
 
   // History editing
-  squash(args: SquashArgs): Promise<void>;
+  squash(args?: SquashArgs): Promise<Change & { conflicts: Conflict[] }>;
   split(args: SplitArgs): Promise<SplitResult>;
   rebase(args: RebaseArgs): Promise<Change>;
   abandon(args: AbandonArgs): Promise<void>;
@@ -1227,6 +1275,8 @@ export interface JJ extends EventTarget {
     revertedFrom: ChangeID;
     backedOut: ChangeID;
     fileSnapshot: Record<string, string>;
+    /** When a later change edited the same lines. */
+    conflicts?: Conflict[];
   }>;
 
   /** @deprecated Use {@link JJ.revert}. Retained for backward compatibility. */
@@ -1241,6 +1291,8 @@ export interface JJ extends EventTarget {
     description: string;
     backedOut: ChangeID;
     fileSnapshot: Record<string, string>;
+    /** When a later change edited the same lines. */
+    conflicts?: Conflict[];
   }>;
 
   /** Sign a change, recording signature metadata (matches `jj sign`, v1.5). */
@@ -1367,13 +1419,18 @@ export interface JJ extends EventTarget {
 
   // Git operations (only available with Git backend)
   git?: {
+    /** Rejects as {@link JJ.init} does. */
     init(opts?: InitOptions): Promise<void>;
     fetch(args?: RemoteFetchArgs): Promise<void>;
     push(args?: RemotePushArgs): Promise<{ mismatched?: CommitMismatch[]; [key: string]: any }>;
+    /** Also needed to go on after `GIT_HEAD_MOVED`: a commit was made with Git. */
     import(): Promise<{ imported: string[] }>;
-    export(
-      args?: GitExportArgs
-    ): Promise<{ exported: string[]; mismatched?: CommitMismatch[] }>;
+    export(args?: GitExportArgs): Promise<{
+      exported: string[];
+      /** Branches with other commits than their bookmark, which was not moved: not changed */
+      left?: Array<{ ref: string; commitId: string; bookmarkCommitId: string }>;
+      mismatched?: CommitMismatch[];
+    }>;
     clone(args: GitCloneArgs): Promise<{ url: string; directory: string; ref: string }>;
     root(): Promise<{ root: string; gitDir: string }>;
     remote: {
@@ -1482,10 +1539,7 @@ export interface JJ extends EventTarget {
     set(args: ConfigSetArgs): Promise<{ name: string; value: any }>;
     list(): Promise<Record<string, any>>;
     /** Reload configuration, optionally merging programmatic overrides. */
-    load(opts?: {
-      workspace?: Record<string, any>;
-      override?: Record<string, any>;
-    }): Promise<void>;
+    load(opts?: { workspace?: Record<string, any>; override?: Record<string, any> }): Promise<void>;
   };
 
   // Diff operation
@@ -1514,6 +1568,8 @@ export interface JJ extends EventTarget {
     from: ChangeID;
     to: ChangeID;
     restoredPaths: string[];
+    /** When the files come from several parents that differ. */
+    conflicts?: Conflict[];
   }>;
   parallelize(args: ParallelizeArgs): Promise<{
     parallelized: Array<{
@@ -1523,6 +1579,8 @@ export interface JJ extends EventTarget {
       alreadyParallel?: boolean;
     }>;
     parent: ChangeID;
+    /** When two of them edited the same lines. */
+    conflicts?: Conflict[];
   }>;
 
   // Bisect operations

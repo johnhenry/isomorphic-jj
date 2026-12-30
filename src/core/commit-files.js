@@ -6,9 +6,10 @@
  * index: those belong to whatever is checked out now, and to the user
  * (issue #82).
  *
+ * A file is in the snapshot because it is tracked: what `.gitignore` names was left out
+ * before (see leaveOut() in repository.js), and is no question here.
+ *
  * A commit differs from the snapshot in these cases only:
- *   - a file that `.gitignore` names is left out, unless the change's previous
- *     commit or a parent's commit has it, as in Git;
  *   - files outside the sparse patterns, which a snapshot leaves out, are taken
  *     from the previous commit;
  *   - submodules, which a snapshot does not know, are taken from it too.
@@ -23,11 +24,15 @@ import {
   MAX_INLINE_TOTAL,
   withoutLeadingSlash,
 } from './file-contents.js';
+import { findBoth, isAt } from './file-or-directory.js';
 import { utf8Decode } from '../utils/bytes.js';
 import { isWorkingCopyPath } from '../utils/validation.js';
 
 /** @typedef {{ oid: string, mode: string }} GitFile */
-/** @typedef {{ tree: string, parents: string[], files: Map<string, GitFile> }} GitCommit */
+/**
+ * @typedef {{ tree: string, parents: string[], files: Map<string, GitFile>, message?: string,
+ *   author?: any, committer?: any }} GitCommit
+ */
 
 const EXECUTABLE = '100755';
 const SUBMODULE = '160000';
@@ -96,6 +101,28 @@ export class CommitFiles {
   }
 
   /**
+   * @param {any} change
+   * @param {string} tree
+   * @param {string[]} parents
+   * @returns {Promise<boolean>} Whether the commit it has already is the right one. The
+   *   time at which it was committed does not matter
+   */
+  async isCommitOf(change, tree, parents) {
+    const commit = await this.commitOf(change);
+    if (!commit?.author || commit.tree !== tree) return false;
+    const seconds = Math.floor(new Date(change.author.timestamp).getTime() / 1000);
+    const isPerson = (/** @type {any} */ a, /** @type {any} */ b) =>
+      a.name === b.name && a.email === b.email;
+    return (
+      commit.parents.join() === parents.join() &&
+      commit.message?.trimEnd() === change.description.trimEnd() &&
+      commit.author.timestamp === seconds &&
+      isPerson(commit.author, change.author) &&
+      isPerson(commit.committer, change.committer)
+    );
+  }
+
+  /**
    * `git gc` deletes objects that no ref leads to, also while this process runs.
    *
    * @param {string} oid
@@ -123,9 +150,20 @@ export class CommitFiles {
    * @returns {Promise<GitCommit[]>}
    */
   async parentCommits(change) {
+    const parents = (change.parents || []).map((/** @type {string} */ id) =>
+      this.graph.nodes.get(id)
+    );
+    return this.commitsWithIds(parents.map((/** @type {any} */ parent) => parent?.commitId));
+  }
+
+  /**
+   * @param {Array<string|undefined>} commitIds
+   * @returns {Promise<GitCommit[]>} Those that are there
+   */
+  async commitsWithIds(commitIds) {
     const commits = [];
-    for (const parentId of change.parents || []) {
-      const commit = await this.commitOf(this.graph.nodes.get(parentId));
+    for (const commitId of commitIds) {
+      const commit = await this.commitOf({ commitId });
       if (commit) commits.push(commit);
     }
     return commits;
@@ -149,11 +187,20 @@ export class CommitFiles {
   }
 
   /**
+   * @param {string} commitId
+   * @returns {Promise<Record<string, GitFile>>} The submodules in a commit
+   */
+  async submodulesIn(commitId) {
+    const { files } = (await this.commitOf({ commitId })) || { files: new Map() };
+    return Object.fromEntries([...files].filter(([, file]) => file.mode === SUBMODULE));
+  }
+
+  /**
    * The content of a change that was not recorded here: its snapshot as read
    * from its Git commit.
    *
    * @param {string} commitId
-   * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[], gitTree: string, gitParents: string[], importedParents: string[] }>}
+   * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[], gitTree: string, gitParents: string[], importedParents: string[], importedCommit: string }>}
    */
   async read(commitId) {
     const { tree, parents, files } = await this.backend.readCommitFiles(commitId);
@@ -180,6 +227,7 @@ export class CommitFiles {
       gitTree: tree,
       gitParents: parents,
       importedParents: parents,
+      importedCommit: commitId,
     };
   }
 
@@ -218,7 +266,9 @@ export class CommitFiles {
   async plan(change) {
     const own = await this.commitOf(change);
     const parents = await this.parentCommits(change);
-    const base = own || parents[0];
+    // What new() merged from several parents says itself what is outside of its snapshot.
+    const isMerged = !own && parents.length > 1 && change.outsideSparse;
+    const base = own || (isMerged ? undefined : parents[0]);
     const { snapshot, refused } = this.checkNames(change.fileSnapshot);
     if (refused.length > 0) {
       console.warn(`Left out of the Git commit, as Git refuses such names: ${refused.join(', ')}`);
@@ -243,43 +293,33 @@ export class CommitFiles {
     const names = Object.keys(snapshot);
     for (const [filePath, file] of base?.files || []) {
       if (file.mode !== SUBMODULE || entryOf(snapshot, filePath) !== undefined) continue;
-      if (!names.some((name) => name.startsWith(`${filePath}/`))) files.set(filePath, file);
+      const isInTheWay = names.some(
+        (name) => name.startsWith(`${filePath}/`) || filePath.startsWith(`${name}/`)
+      );
+      if (!isInTheWay) files.set(filePath, file);
     }
-
-    const tracked = (/** @type {string} */ name) =>
-      own?.files.has(name) || parents.some((commit) => commit.files.has(name));
-    const ignored = await this.backend.ignoredFiles(
-      names.filter((name) => !tracked(name)),
-      async (/** @type {string} */ name) => {
-        const entry = entryOf(snapshot, name);
-        if (entry !== undefined) return this.contents.text(entry).catch(() => null);
-        const outside = files.get(name);
-        return outside ? utf8Decode((await this.backend.getObject(outside.oid)).data) : null;
-      }
-    );
 
     const autocrlf = await this.backend.convertsLineEndings?.();
     const executables = change.executables && new Set(change.executables);
     /** @type {string[]} */
     const uncertain = [];
     for (const [filePath, entry] of Object.entries(snapshot)) {
-      if (ignored.has(filePath)) continue;
-      const before = own?.files.get(filePath) || parents[0]?.files.get(filePath);
+      const last = own?.files.get(filePath) || parents[0]?.files.get(filePath);
       const executable = executables
         ? executables.has(filePath)
-        : before
-          ? before.mode === EXECUTABLE
+        : last
+          ? last.mode === EXECUTABLE
           : this.workingCopy.wasExecutable(filePath);
       const mode = linkTarget(entry) !== null ? '120000' : executable ? EXECUTABLE : '100644';
 
       if (change.legacySnapshot && entry.includes('\ufffd')) {
         // What those versions made of a byte that is not UTF-8.
-        const text = before && utf8Decode((await this.backend.getObject(before.oid)).data);
+        const text = last && utf8Decode((await this.backend.getObject(last.oid)).data);
         const same = text && text.replace(/^\ufeff/, '') === entry.replace(/^\ufeff/, '');
         if (!same) uncertain.push(filePath);
         // Another version of the file is better than a damaged one.
-        if (before && text?.includes('\ufffd')) {
-          files.set(filePath, { oid: before.oid, mode });
+        if (last && text?.includes('\ufffd')) {
+          files.set(filePath, { oid: last.oid, mode });
           continue;
         }
       }
@@ -300,7 +340,7 @@ export class CommitFiles {
       }
       if (autocrlf && linkTarget(entry) === null) {
         // Like Git, leave a file alone that was committed with CRLF.
-        const data = before && (await this.backend.getObject(before.oid)).data;
+        const data = last && (await this.backend.getObject(last.oid)).data;
         if (!data || withoutCarriageReturns(data) === data) bytes = withoutCarriageReturns(bytes);
       }
       const oid = await this.backend.putObject('blob', bytes);
@@ -350,10 +390,25 @@ export class CommitFiles {
       }
     }
 
+    // The change made a file out of a directory, or the other way round.
+    const names = Object.keys(change.fileSnapshot || {});
+    const all = [...names, ...candidates];
+    const both = candidates.size > 0 ? findBoth(all) : [];
+    const inTheWay = new Set(
+      [...candidates].filter((filePath) => both.some((name) => isAt(filePath, name)))
+    );
+    if (inTheWay.size > 0) {
+      console.warn(
+        `Not in change ${change.changeId.slice(0, 8)} any more, as it has another file or ` +
+          `directory in the place: ${[...inTheWay].join(', ')}`
+      );
+    }
+
     /** @type {Record<string, GitFile>} */
     const kept = {};
     for (const filePath of candidates) {
       if (entryOf(change.fileSnapshot, filePath) !== undefined) continue;
+      if (inTheWay.has(filePath)) continue;
       kept[filePath] = base?.files.get(filePath) || change.outsideSparse[filePath];
     }
     if (Object.keys(kept).length > 0) change.outsideSparse = kept;

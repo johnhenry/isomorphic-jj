@@ -10,6 +10,7 @@
  * actually relies on.
  */
 import nodePath from 'node:path';
+import { readLink } from '../../../src/utils/lstat.js';
 import { join, dirname, resolve } from '../../../src/utils/posix-path.js';
 
 describe('posix-path', () => {
@@ -70,5 +71,72 @@ describe('posix-path', () => {
     it('resolves .git relative to an absolute repo dir', () => {
       expect(resolve('/repo', '.git')).toBe('/repo/.git');
     });
+  });
+
+  describe('on Windows', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    beforeEach(() => Object.defineProperty(process, 'platform', { ...platform, value: 'win32' }));
+    afterEach(() => Object.defineProperty(process, 'platform', platform));
+
+    it.each([
+      [['C:/repo', '.jj'], 'C:/repo/.jj'],
+      [['C:/repo', '../../..', 'x'], 'C:/x'],
+      [['C:', 'x'], 'C:/x'],
+      [['C:/'], 'C:/'],
+      [['C:/', '/a/b'], 'C:/a/b'],
+      [['C://.jj/repo/x'], 'C:/.jj/repo/x'],
+      [['//server/share//.jj/repo/x'], '//server/share/.jj/repo/x'],
+      [['C:\\a\\repo', '.jj'], 'C:\\a\\repo/.jj'],
+      [['//server/share/repo/', './.jj'], '//server/share/repo/.jj'],
+      [['//server/share', '..', 'x'], '//server/share/x'],
+      [['//?/C:/repo', 'x'], '//?/C:/repo/x'],
+      [['/', 'a/b'], '/a/b'],
+      [['/', '/a/b'], '/a/b'],
+      [['a', 'b/../c'], 'a/c'],
+    ])('join(...%j)', (parts, expected) => {
+      expect(join(...parts)).toBe(expected);
+    });
+
+    it.each([
+      ['C:/a/b', 'C:/a'],
+      ['C:/a', 'C:/'],
+      ['C:/', 'C:/'],
+      ['C://a', 'C:/'],
+      ['C://a/b/c', 'C:/a/b'],
+      ['//server/share//a', '//server/share/'],
+      ['//server/share/a', '//server/share/'],
+      ['//server/share/', '//server/share/'],
+      ['/a', '/'],
+      ['a/b', 'a'],
+      ['a', '.'],
+    ])('dirname(%j)', (place, expected) => {
+      expect(dirname(place)).toBe(expected);
+    });
+
+    it('resolve() begins at a drive or a share', () => {
+      expect(resolve('C:/a/../repo', '.jj')).toBe('C:/repo/.jj');
+      expect(resolve('//server/share/repo', '.jj')).toBe('//server/share/repo/.jj');
+      expect(resolve('repo', '.jj')).toBe('/repo/.jj');
+    });
+
+    it.each([
+      ['..\\out', '../out'],
+      ['C:\\out\\', 'C:/out'],
+      ['C:\\', 'C:/'],
+      ['\\\\?\\C:\\out', 'C:/out'],
+      ['\\??\\C:\\out\\', 'C:/out'],
+      ['\\\\server\\share\\x', '//server/share/x'],
+      ['\\\\?\\UNC\\server\\share\\x', '//server/share/x'],
+      ['\\\\?\\Volume{1-2}\\x', '//?/Volume{1-2}/x'],
+      ['\\out', '/out'],
+    ])('readLink() of %j', async (target, expected) => {
+      const fs = { promises: { readlink: async () => target } };
+      expect(await readLink(fs, 'l')).toBe(expected);
+    });
+  });
+
+  it('readLink() elsewhere: a backslash is a character of a name', async () => {
+    const fs = { promises: { readlink: async () => 'C:\\a/' } };
+    if (process.platform !== 'win32') expect(await readLink(fs, 'l')).toBe('C:\\a/');
   });
 });

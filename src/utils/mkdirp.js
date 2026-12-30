@@ -1,3 +1,6 @@
+import { volumeOf } from './posix-path.js';
+import { withSlashes } from './validation.js';
+
 /**
  * Recursive directory creation that works across filesystem backends.
  *
@@ -12,15 +15,20 @@
  * which is correct against both Node's `fs` and LightningFS (and is a
  * harmless no-op-per-segment against Node's `fs` too).
  *
+ * On Windows, a drive or a share is where it begins: neither can be created.
+ *
  * @param {any} fs - Filesystem implementation (isomorphic-git compatible;
  *   needs `fs.promises.mkdir(path)`)
  * @param {string} dirPath - Absolute, POSIX-style directory path to create
  * @returns {Promise<void>}
  */
 export async function mkdirp(fs, dirPath) {
-  const isAbsolute = dirPath.charCodeAt(0) === 47; // '/'
-  const prefix = isAbsolute ? '/' : '';
-  const segments = dirPath.split('/').filter(Boolean);
+  const given = withSlashes(dirPath);
+  const volume = volumeOf(given);
+  const inVolume = given.slice(volume.length);
+  const isAbsolute = inVolume.charCodeAt(0) === 47; // '/'
+  const prefix = volume + (isAbsolute ? '/' : '');
+  const segments = inVolume.split('/').filter(Boolean);
 
   // Compare against `current === ''` (not a truthiness check) below: the
   // first accumulated segment of an absolute path is itself just `/x`,

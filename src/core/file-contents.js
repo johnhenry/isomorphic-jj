@@ -18,8 +18,9 @@
 import * as path from '../utils/posix-path.js';
 import { JJError } from '../utils/errors.js';
 import { bytesToHex, utf8Encode } from '../utils/bytes.js';
+import { lstat, readLink } from '../utils/lstat.js';
 import { mkdirp } from '../utils/mkdirp.js';
-import { isWorkingCopyPath } from '../utils/validation.js';
+import { isWorkingCopyPath, withSlashes } from '../utils/validation.js';
 
 /** Largest text file kept in the snapshot itself, in bytes. */
 export const MAX_INLINE_SIZE = 1024 * 1024;
@@ -109,6 +110,13 @@ export const STORE_WRITE_FAILED = 'STORAGE_WRITE_FAILED';
 
 const randomName = () => bytesToHex(crypto.getRandomValues(new Uint8Array(8)));
 
+/**
+ * @param {any} stats
+ * @returns {boolean} True for a pipe, a socket or a device
+ */
+const isSpecial = (stats) =>
+  stats.isFile?.() === false && !stats.isDirectory() && !stats.isSymbolicLink?.();
+
 /** Largest file that can be read in one piece, in bytes. */
 const MAX_FILE_SIZE = 2 ** 31 - 1;
 
@@ -136,9 +144,8 @@ export class FileContents {
    * @returns {Promise<any>} stat() of the path itself, null when there is nothing
    */
   async lstat(fullPath) {
-    const { promises } = this.fs;
     try {
-      return await (promises.lstat ? promises.lstat(fullPath) : promises.stat(fullPath));
+      return await lstat(this.fs, fullPath);
     } catch (error) {
       if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
       throw error;
@@ -244,16 +251,16 @@ export class FileContents {
    *   stored: going on would lose what it holds
    */
   async capture(filePath, { like, inline = true } = {}) {
-    const { promises } = this.fs;
     const fullPath = path.join(this.dir, filePath);
     let stats = null;
     try {
       stats = await this.lstat(fullPath);
-      // A directory in its place means that the file is gone.
-      if (!stats || stats.isDirectory()) return null;
+      // A directory in its place means that the file is gone. So does a pipe or a socket,
+      // and reading one can wait forever.
+      if (!stats || isSpecial(stats) || stats.isDirectory()) return null;
       if (stats.isSymbolicLink?.()) {
         this.madeReference = true;
-        return { entry: linkEntry(await promises.readlink(fullPath)), stats };
+        return { entry: linkEntry(await readLink(this.fs, fullPath)), stats };
       }
 
       const known = this.known.get(filePath);
@@ -334,33 +341,179 @@ export class FileContents {
   }
 
   /**
-   * @param {string} filePath - Path relative to the repository
+   * Look for a linked directory above files. What is behind one is not part of the
+   * repository, only the link is.
+   *
    * @param {string} [dir] - Checked out here instead
-   * @returns {Promise<boolean>} True when it is behind a linked directory
+   * @returns {(filePath: string) => Promise<string|null>} The first link on the way
+   *   to a file. It remembers what it saw, so ask for a new one after a change
    */
-  async isBehindLink(filePath, dir = this.dir) {
-    for (let at = path.dirname(filePath); at !== '.' && at !== '/'; at = path.dirname(at)) {
-      if ((await this.lstat(path.join(dir, at)))?.isSymbolicLink?.()) return true;
+  linkFinder(dir = this.dir) {
+    /** @type {Map<string, string|null>} */
+    const seen = new Map([
+      ['.', null],
+      ['/', null],
+    ]);
+    /** @type {(filePath: string) => Promise<string|null>} */
+    const find = async (filePath) => {
+      const parent = path.dirname(filePath);
+      const known = seen.get(parent);
+      if (known !== undefined) return known;
+      let link = await find(parent);
+      if (!link && (await this.lstat(path.join(dir, parent)))?.isSymbolicLink?.()) link = parent;
+      seen.set(parent, link);
+      return link;
+    };
+    return (filePath) => find(withSlashes(filePath));
+  }
+
+  /**
+   * What has to go before a file can be written: the files in a directory with its name, or
+   * what has the name of a directory that it is in. Also a directory that cannot be read,
+   * and anything that is not a file, a link or a directory.
+   *
+   * @param {string} filePath - Path relative to the repository
+   * @param {Set<string>} [directories] - Those found, to look at each one only once
+   * @returns {Promise<string[]>}
+   */
+  async inTheWay(filePath, directories = new Set()) {
+    for (let end = filePath.indexOf('/'); end > 0; end = filePath.indexOf('/', end + 1)) {
+      const parent = filePath.slice(0, end);
+      if (directories.has(parent)) continue;
+      const stats = await this.lstat(path.join(this.dir, parent));
+      if (!stats) return [];
+      if (!stats.isDirectory()) return [parent];
+      directories.add(parent);
     }
-    return false;
+    const listFiles = async (/** @type {string} */ name) => {
+      const stats = await this.lstat(path.join(this.dir, name));
+      if (!stats?.isDirectory()) return [name];
+      /** @type {string[]} */
+      const found = [];
+      const children = await this.fs.promises.readdir(path.join(this.dir, name)).catch(() => null);
+      if (!children) return [name];
+      for (const child of children) {
+        found.push(...(await listFiles(`${name}/${child}`)));
+      }
+      return found;
+    };
+    const stats = await this.lstat(path.join(this.dir, filePath));
+    if (stats?.isDirectory()) return await listFiles(filePath);
+    return stats && isSpecial(stats) ? [filePath] : [];
   }
 
   /**
    * @param {string} filePath - Path relative to the repository
-   * @returns {Promise<string[]>} The path itself and, when it is a symbolic link,
-   *   what that leads to inside the repository
+   * @returns {Promise<boolean>} Whether a snapshot can hold all of what is there. It is
+   *   looked at first, and only then read
+   */
+  async canCapture(filePath) {
+    const stats = await this.lstat(path.join(this.dir, filePath));
+    if (!stats || stats.isDirectory() || isSpecial(stats)) return false;
+    const captured = await this.capture(filePath);
+    return Boolean(captured && !captured.error);
+  }
+
+  /**
+   * @param {string} filePath - Path relative to the repository
+   * @param {string} [dir] - Checked out here instead
+   * @returns {Promise<string|null>} See linkFinder()
+   */
+  async linkAbove(filePath, dir) {
+    return this.linkFinder(dir)(filePath);
+  }
+
+  /**
+   * @param {string} filePath - Path relative to the repository
+   * @returns {Promise<string[]|null>} The path itself and, when it is a symbolic
+   *   link, what that leads to. null when a directory on the way is a link, or when
+   *   it leads to a place outside the repository
    */
   async followLinks(filePath) {
-    const paths = [filePath];
-    for (let at = filePath; paths.length < 40; paths.push(at)) {
-      const stats = await this.lstat(path.join(this.dir, at)).catch(() => null);
-      if (!stats?.isSymbolicLink?.()) break;
-      const target = await this.fs.promises.readlink(path.join(this.dir, at));
-      if (target.startsWith('/')) break;
-      at = path.join(path.dirname(at), target);
-      if (!isWorkingCopyPath(at) || paths.includes(at)) break;
+    if (!isWorkingCopyPath(filePath) || (await this.linkAbove(filePath))) return null;
+    const stats = await this.lstat(path.join(this.dir, filePath));
+    if (!stats?.isSymbolicLink?.()) return [filePath];
+    const paths = await this.readLinks(filePath);
+    const real = await this.realPath(filePath);
+    if (real === undefined) return paths;
+    if (real === null || !isWorkingCopyPath(real)) return null;
+    return paths ?? [filePath, real];
+  }
+
+  /**
+   * Follow links by their text. Only where that is what the system does: `a/..` is
+   * not the directory of `a` when `a` is a link.
+   *
+   * @param {string} filePath
+   * @returns {Promise<string[]|null>} Every path on the way, null when not sure
+   */
+  async readLinks(filePath) {
+    /** @type {string[]} */
+    const paths = [];
+    for (let at = filePath; ;) {
+      if (!isWorkingCopyPath(at) || paths.includes(at) || (await this.linkAbove(at))) return null;
+      paths.push(at);
+      const fullPath = path.join(this.dir, at);
+      if (!(await this.lstat(fullPath))?.isSymbolicLink?.()) return paths;
+      let target = await readLink(this.fs, fullPath);
+      const dir = withSlashes(this.dir);
+      const inside = target.startsWith(`${dir}/`);
+      if (inside) target = target.slice(dir.length + 1);
+      else if (target.startsWith('/')) return null;
+      const names = target.split('/').filter((name) => name !== '' && name !== '.');
+      const goesBack = names.some((name, i) => i > 0 && name === '..' && names[i - 1] !== '..');
+      if (goesBack || target.includes('\\')) return null;
+      at = path.join(inside ? '' : path.dirname(at), ...names);
     }
-    return paths;
+  }
+
+  /**
+   * Where a path leads to according to the filesystem.
+   *
+   * @param {string} filePath - Path relative to the repository
+   * @returns {Promise<string|null|undefined>} Relative to the repository, null when
+   *   it is outside, undefined when the filesystem cannot tell
+   */
+  async realPath(filePath) {
+    const { promises } = this.fs;
+    if (!promises.realpath) return undefined;
+    const fullPath = path.join(this.dir, filePath);
+    try {
+      const root = withSlashes(await promises.realpath(this.dir)).replace(/\/$/, '');
+      const real = (await this.lstat(fullPath))
+        ? await promises.realpath(fullPath)
+        : path.join(
+            await promises.realpath(path.dirname(fullPath)),
+            String(fullPath.split('/').at(-1))
+          );
+      const slashed = withSlashes(real);
+      return slashed.startsWith(`${root}/`) ? slashed.slice(root.length + 1) : null;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Remove a directory that holds nothing but directories. With anything else in it, or a
+   * `.git` or `.jj` at any depth, nothing is removed: Git needs the empty ones in there.
+   *
+   * @param {string} fullPath
+   */
+  async removeEmptyDirectories(fullPath) {
+    const { promises } = this.fs;
+    /** @type {string[]} */
+    const found = [];
+    const isEmpty = async (/** @type {string} */ place) => {
+      if (!isWorkingCopyPath(String(place.split('/').at(-1)), false)) return false;
+      if (!(await this.lstat(place))?.isDirectory()) return false;
+      for (const name of await promises.readdir(place)) {
+        if (!(await isEmpty(`${place}/${name}`))) return false;
+      }
+      found.push(place); // after those in it
+      return true;
+    };
+    if (!(await isEmpty(fullPath))) return;
+    for (const place of found) await promises.rmdir?.(place).catch(() => {});
   }
 
   /**
@@ -370,19 +523,28 @@ export class FileContents {
    *
    * @param {string} fullPath
    * @param {string} entry
+   * @param {number} [mode] - Permissions, when there is no file yet
    * @returns {Promise<void>}
    */
-  async write(fullPath, entry) {
+  async write(fullPath, entry, mode) {
     const { promises } = this.fs;
     const target = linkTarget(entry);
     const data = isInlineText(entry) || target !== null ? entry : await this.bytes(entry);
     await mkdirp(this.fs, path.dirname(fullPath));
 
-    const there = await this.lstat(fullPath);
+    let there = await this.lstat(fullPath);
+    if (there?.isDirectory()) {
+      await this.removeEmptyDirectories(fullPath);
+      there = null;
+    }
     const isLink = Boolean(there?.isSymbolicLink?.());
     if (target !== null) {
       if (there) await promises.unlink(fullPath);
-      await promises.symlink(target, fullPath);
+      await promises.symlink(target, fullPath).catch(async (/** @type {any} */ error) => {
+        // Windows: a junction needs no special right, and is what this one may be.
+        if (error.code !== 'EPERM' || !/^[a-z]:[\\/]/i.test(target)) throw error;
+        await promises.symlink(target, fullPath, 'junction');
+      });
       return;
     }
 
@@ -390,7 +552,7 @@ export class FileContents {
     const temporary = `${this.storeDir}/checkout.tmp.${randomName()}`;
     try {
       await mkdirp(this.fs, this.storeDir);
-      await promises.writeFile(temporary, data);
+      await promises.writeFile(temporary, data, ...(mode && !there ? [{ mode }] : []));
       if (there && !isLink && promises.chmod) {
         await promises.chmod(temporary, there.mode & 0o777);
       }
