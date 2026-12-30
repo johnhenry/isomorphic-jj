@@ -54,6 +54,15 @@
 - `commit()` is one operation, so one `undo()` takes it back: the description, the new change and the
   working copy. It took two, and after the first one the change still had the new description
   ([#80](https://github.com/johnhenry/isomorphic-jj/issues/80)).
+### Fixed
+
+- `git.import()` takes the message, the author, the committer and the dates of a commit, as
+  `jj git import` does. It gave the change the description "Imported from Git ref ..." and the
+  configured user, and the commit got those when it was made again after `edit()`. Changes that an
+  earlier version imported get them from their commit, unless that was made again already
+  ([#124](https://github.com/johnhenry/isomorphic-jj/issues/124)).
+- A commit that is made again keeps the time zones of its author and committer, when it was imported
+  by this version ([#124](https://github.com/johnhenry/isomorphic-jj/issues/124)).
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
