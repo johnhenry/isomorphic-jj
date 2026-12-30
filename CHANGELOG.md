@@ -154,6 +154,13 @@
   while it ran, and leaves no empty directory behind ([#110](https://github.com/johnhenry/isomorphic-jj/issues/110)).
 - The `message` of a conflict says so when a shallow clone does not have the common commit of the
   branches, and names `git fetch --unshallow` ([#157](https://github.com/johnhenry/isomorphic-jj/issues/157)).
+### Fixed
+
+- `operations.revert()` takes back what the operation did to changes, such as a `describe()`, `squash()`,
+  `abandon()` or `rebase()`. It reported success and left them as they were. A bookmark or tag operation
+  after one on another bookmark no longer changes that other one too. What it cannot take back, because
+  a later operation changed the same thing or because only files on disk changed, throws `CANNOT_REVERT`
+  and changes nothing ([#79](https://github.com/johnhenry/isomorphic-jj/issues/79)).
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 

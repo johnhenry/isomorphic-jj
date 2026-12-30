@@ -7195,8 +7195,9 @@ export async function createJJ(options) {
       /**
        * Revert a specific operation (create inverse operation)
        *
-       * This creates a new operation that undoes the effects of the specified operation,
-       * without affecting any operations that came after it.
+       * This creates a new operation that takes back what the given one did, and keeps what
+       * came after it. It throws CANNOT_REVERT, and changes nothing, when a later operation
+       * changed the same thing again.
        *
        * @param {Record<string, any>} args - Arguments
        * @returns {Promise<Object>} Revert result
@@ -7216,138 +7217,308 @@ export async function createJJ(options) {
           throw new JJError('OPERATION_NOT_FOUND', `Operation ${args.operation} not found`);
         }
 
-        // Get the operation before this one to compare state
         const targetIndex = ops.indexOf(targetOp);
         if (targetIndex === 0) {
           throw new JJError('CANNOT_REVERT', 'Cannot revert the first operation', {
             suggestion: 'Use operations.restore() to go back to the initial state',
           });
         }
+        const refuse = (/** @type {string} */ reason) => {
+          throw new JJError(
+            'CANNOT_REVERT',
+            `Cannot revert "${targetOp.description}": ${reason}. Nothing was reverted`,
+            {
+              operation: targetOp.id,
+              suggestion:
+                'undo() takes back the last operation. operations.restore() goes back to an earlier ' +
+                'one, and takes back all that came after it',
+            }
+          );
+        };
+        if (targetOp.irreversible) refuse(targetOp.irreversible);
+        if (targetOp.eventType) refuse('it is an undo() or a redo() itself');
+        if (!targetOp.stateBefore)
+          refuse('the version that recorded it did not save what it changed');
 
-        const previousOp = ops[targetIndex - 1];
+        await graph.load();
+        await workingCopy.load();
+        const same = (/** @type {any} */ a, /** @type {any} */ b) =>
+          JSON.stringify(a) === JSON.stringify(b);
+        const previousView = ops[targetIndex - 1].view || {};
+        const view = targetOp.view || {};
+        const before = targetOp.changeSnapshot || {};
+        const created = targetOp.createdChanges || [];
 
-        // Compute the inverse changes
+        // What is as the operation left it was not changed later: the first later operation that
+        // changed it has recorded how it was.
+        let later = ops.slice(targetIndex + 1);
+        const changeAfter = (/** @type {string} */ id) =>
+          later.find((op) => id in (op.changeSnapshot || {}))?.changeSnapshot[id] ??
+          baseGraph.nodes.get(id);
+        const stateAfter = (/** @type {string} */ name, /** @type {any} */ now) =>
+          later.find((op) => name in (op.stateBefore || {}))?.stateBefore[name] ?? now;
+
+        const isSamePlace = (/** @type {any} */ a, /** @type {any} */ b) =>
+          same(a.parents || [], b.parents || []) &&
+          Boolean(a.isMerged) === Boolean(b.isMerged) &&
+          Boolean(a.abandoned) === Boolean(b.abandoned);
+        const isSameWork = async (/** @type {any} */ a, /** @type {any} */ b) =>
+          isSamePlace(a, b) && isSameContent(await contentOf(a), await contentOf(b));
+
+        // describe() and others also record what is on disk. That is no effect of the operation:
+        // taking it back would take edits of the user out of the change.
+        const isRecordingOnly = async () => {
+          const own = before[view.workingCopy];
+          if (created.length > 0 || !own || view.fileSnapshot == null) return false;
+          const above = new Set(
+            await jj._findDescendants(view.workingCopy, /** @type {any} */ (null))
+          );
+          for (const [id, old] of Object.entries(before)) {
+            const after = changeAfter(id);
+            if (!after || !isSamePlace(old, after)) return false;
+            if (id !== view.workingCopy && !above.has(id)) return false;
+          }
+          const [was, is] = [await filesOf(own), await filesOf(changeAfter(view.workingCopy))];
+          return Object.keys({ ...was, ...is }).every(
+            (name) =>
+              entryOf(was, name) === entryOf(is, name) ||
+              entryOf(view.fileSnapshot, name) === entryOf(is, name)
+          );
+        };
+        const isWork = async () => {
+          for (const [id, old] of Object.entries(before)) {
+            const after = changeAfter(id);
+            if (!after || !(await isSameWork(old, after))) return !(await isRecordingOnly());
+          }
+          return false;
+        };
+
+        const isMoved =
+          view.workingCopy &&
+          previousView.workingCopy &&
+          previousView.workingCopy !== view.workingCopy;
+        const reversesWork = await isWork();
+        if (isMoved || reversesWork) {
+          // Files on disk change, so what is there has to be in a change first.
+          await recordWorkingCopy();
+          later = (await oplog.list()).slice(targetIndex + 1);
+        }
+
+        // 1. Changes. Each field goes back on its own, unless it is about files or parents:
+        // these belong together, over all changes of the operation.
+        const WORK = [
+          ...['fileSnapshot', 'executables', 'outsideSparse', 'legacySnapshot'],
+          ...['parents', 'isMerged', 'abandoned'],
+        ];
+        const SINGLE = ['description', 'author', 'committer', 'metadata', 'signed', 'signature'];
+        const untimed = (/** @type {any} */ value) =>
+          value && typeof value === 'object' ? { ...value, timestamp: undefined } : value;
+        /** @type {Record<string, any>} */
+        const reverted = {};
+        for (const [id, old] of Object.entries(before)) {
+          const now = baseGraph.nodes.get(id);
+          const after = changeAfter(id);
+          if (!now) refuse(`change ${id.slice(0, 8)} is not there any more`);
+          const next = structuredClone(now);
+          for (const field of SINGLE) {
+            if (same(untimed(old[field]), untimed(after[field]))) continue;
+            if (!same(untimed(now[field]), untimed(after[field]))) {
+              refuse(`a later operation changed the ${field} of ${id.slice(0, 8)} again`);
+            }
+            next[field] = structuredClone(old[field]);
+            if (old[field] === undefined) delete next[field];
+          }
+          if (reversesWork) {
+            if (!(await isSameWork(now, after))) {
+              refuse(`a later operation changed the files or the parents of ${id.slice(0, 8)}`);
+            }
+            for (const field of WORK) {
+              next[field] = structuredClone(old[field]);
+              if (old[field] === undefined) delete next[field];
+            }
+          }
+          if (!same(next, now)) reverted[id] = next;
+        }
+
+        // 2. What it created goes, unless somebody has used it since.
+        /** @type {string[]} */
+        const hidden = [];
+        for (const id of created) {
+          const now = baseGraph.nodes.get(id);
+          if (!now || now.abandoned) continue;
+          const isUsed =
+            later.some((op) => id in (op.changeSnapshot || {})) ||
+            graph
+              .getChildren(id)
+              .some(
+                (/** @type {string} */ child) =>
+                  !created.includes(child) &&
+                  !(reverted[child] || baseGraph.nodes.get(child))?.abandoned &&
+                  (reverted[child] || baseGraph.nodes.get(child))?.parents.includes(id)
+              );
+          if (!isUsed) hidden.push(id);
+          else if (reversesWork) refuse(`change ${id.slice(0, 8)}, which it made, was used since`);
+        }
+
+        // 3. Bookmarks and tags, one by one.
+        const isThere = (/** @type {string} */ id) => {
+          const change = reverted[id] || baseGraph.nodes.get(id);
+          return change && !change.abandoned && !hidden.includes(id);
+        };
+        /**
+         * @param {string} what
+         * @param {[any, any, any]} states - Before the operation, after it, and now
+         * @param {(name: string, change: any) => void} [note]
+         */
+        const takeBack = (what, [old = {}, after = {}, now = {}], note = () => {}) => {
+          const next = { ...now };
+          for (const name of Object.keys({ ...old, ...after })) {
+            if (same(old[name], after[name])) continue;
+            if (!same(now[name], after[name])) {
+              refuse(`a later operation changed the ${what} ${name} again`);
+            }
+            if (old[name] === undefined) {
+              delete next[name];
+              note(name, { action: 'deleted' });
+              continue;
+            }
+            next[name] = old[name];
+            const isNew = after[name] === undefined;
+            note(name, {
+              action: isNew ? 'restored' : 'moved',
+              ...(!isNew && { from: after[name] }),
+              to: old[name],
+            });
+          }
+          return next;
+        };
         const inversChanges = /** @type {Record<string, any>} */ ({
           bookmarks: {},
           tags: {},
           heads: [],
         });
-
-        // Revert bookmark changes
-        const prevBookmarks = previousOp.view?.bookmarks || {};
-        const targetBookmarks = targetOp.view?.bookmarks || {};
-        await bookmarks.load();
-
-        for (const name of Object.keys(targetBookmarks)) {
-          if (!prevBookmarks[name]) {
-            // Bookmark was added - delete it
-            await bookmarks.delete(name);
-            inversChanges.bookmarks[name] = { action: 'deleted' };
-          } else if (prevBookmarks[name] !== targetBookmarks[name]) {
-            // Bookmark was moved - move it back (the bookmark still exists, so
-            // use move() rather than set(), which is create-only).
-            await bookmarks.move(name, prevBookmarks[name]);
-            inversChanges.bookmarks[name] = {
-              action: 'moved',
-              from: targetBookmarks[name],
-              to: prevBookmarks[name],
-            };
-          }
+        const {
+          [BOOKMARKS_PATH]: oldBookmarks,
+          [TAGS_PATH]: oldTags,
+          ...others
+        } = targetOp.stateBefore;
+        if (Object.keys(others).length > 0) {
+          refuse('it changed the workspaces, the sparse patterns or the Git remotes');
         }
-
-        // Check for deleted bookmarks (existed before, don't exist after)
-        for (const name of Object.keys(prevBookmarks)) {
-          if (!targetBookmarks[name]) {
-            // Bookmark was deleted - restore it
-            await bookmarks.set(name, prevBookmarks[name]);
-            inversChanges.bookmarks[name] = {
-              action: 'restored',
-              to: prevBookmarks[name],
-            };
-          }
-        }
-
-        await bookmarks.save();
-
-        // Revert tag changes (mirrors the bookmark diff above — issue #12).
-        // Unlike bookmarks, TagStore has no "move" primitive (tags are meant
-        // to be immutable once created), so a moved tag is reverted via
-        // delete+recreate, matching how tag.set() itself updates a tag.
-        const prevTags = previousOp.view?.tags || {};
-        const targetTags = targetOp.view?.tags || {};
-
-        for (const name of Object.keys(targetTags)) {
-          if (!prevTags[name]) {
-            // Tag was added - delete it
-            if (await tags.exists(name)) {
-              await tags.delete(name);
-            }
-            inversChanges.tags[name] = { action: 'deleted' };
-          } else if (prevTags[name] !== targetTags[name]) {
-            // Tag was moved - restore old target
-            if (await tags.exists(name)) {
-              await tags.delete(name);
-            }
-            await tags.create(name, prevTags[name]);
-            inversChanges.tags[name] = {
-              action: 'moved',
-              from: targetTags[name],
-              to: prevTags[name],
-            };
-          }
-        }
-
-        // Check for deleted tags (existed before, don't exist after)
-        for (const name of Object.keys(prevTags)) {
-          if (!targetTags[name] && !(await tags.exists(name))) {
-            // Tag was deleted - restore it
-            await tags.create(name, prevTags[name]);
-            inversChanges.tags[name] = {
-              action: 'restored',
-              to: prevTags[name],
-            };
-          }
-        }
-
-        // Revert working copy change if it changed
-        const isMoved = previousOp.view?.workingCopy !== targetOp.view?.workingCopy;
-        await graph.load();
-        await workingCopy.load();
-        const landing = isMoved && (await graph.getChange(previousOp.view?.workingCopy));
         /** @type {Record<string, any>} */
-        const changeSnapshot = {};
-        /** @type {Record<string, string>} */
-        let onDisk = {};
-        if (landing) {
-          await recordWorkingCopy(changeSnapshot);
-          onDisk = await snapshotFilesystem({ also: await filesOf(landing) });
+        const state = {};
+        const has = (/** @type {string} */ name) => name in targetOp.stateBefore;
+        if (has(BOOKMARKS_PATH)) {
+          const now = (await storage.read(BOOKMARKS_PATH)) || {};
+          const after = stateAfter(BOOKMARKS_PATH, now) || {};
+          const old = oldBookmarks || {};
+          /** @type {Record<string, any>} */
+          const remote = { ...now.remote };
+          for (const name of Object.keys({ ...old.remote, ...after.remote })) {
+            const sides = [old, after, now].map((side) => side.remote?.[name]);
+            remote[name] = takeBack(`bookmark of ${name},`, /** @type {any} */ (sides));
+          }
+          state[BOOKMARKS_PATH] = {
+            ...now,
+            version: 1,
+            local: takeBack('bookmark', [old.local, after.local, now.local], (name, change) => {
+              if (change.to && !isThere(change.to)) {
+                refuse(`the change that the bookmark ${name} was at is not there any more`);
+              }
+              inversChanges.bookmarks[name] = change;
+            }),
+            remote,
+            tracked: takeBack('tracking of', [old.tracked, after.tracked, now.tracked]),
+          };
         }
-        if (isMoved) await workingCopy.setCurrentChange(previousOp.view.workingCopy);
+        if (has(TAGS_PATH)) {
+          const now = { tags: await tags.load(), tracked: tags.tracking };
+          const after = stateAfter(TAGS_PATH, now);
+          state[TAGS_PATH] = {
+            tags: takeBack('tag', [oldTags.tags, after.tags, now.tags], (name, change) => {
+              inversChanges.tags[name] = change;
+            }),
+            tracked: takeBack('tracking of', [oldTags.tracked, after.tracked, now.tracked]),
+          };
+        }
+        const localNow =
+          state[BOOKMARKS_PATH]?.local ?? (await storage.read(BOOKMARKS_PATH))?.local;
+        const held = hidden.find((id) => Object.values(localNow || {}).includes(id));
+        if (held) refuse(`a bookmark is at change ${held.slice(0, 8)}, which it made`);
 
-        // Record the revert as a new operation
+        // 4. The change that is checked out.
+        const current = workingCopy.getCurrentChangeId();
+        const goesBack = isMoved && current === view.workingCopy;
+        if (goesBack && !isThere(previousView.workingCopy)) {
+          refuse(`change ${previousView.workingCopy.slice(0, 8)} is not there any more`);
+        }
+        const landing = goesBack ? previousView.workingCopy : current;
+        if (!isThere(landing))
+          refuse(`change ${landing.slice(0, 8)}, which it made, is checked out`);
+
+        // 5. Conflicts belong to the files.
+        const undoesConflicts = reversesWork && targetOp.conflictsSnapshot != null;
+        if (undoesConflicts && later.some((op) => op.conflictsSnapshot != null)) {
+          refuse('a later operation changed the conflicts');
+        }
+
+        if (
+          Object.keys(reverted).length + Object.keys(state).length + hidden.length === 0 &&
+          !goesBack
+        ) {
+          refuse(
+            isMoved
+              ? 'another change was checked out later'
+              : 'it changed only files on disk, which restore() can bring back'
+          );
+        }
+
+        // Nothing was changed until here.
+        const onDisk = await snapshotFilesystem({
+          also: goesBack ? await filesOf(reverted[landing] || baseGraph.nodes.get(landing)) : {},
+        });
+        await conflicts.load();
+        const conflictsSnapshot = snapshotConflicts();
+        await applyState(state);
+        if (undoesConflicts) {
+          const old = targetOp.conflictsSnapshot;
+          conflicts.conflicts = new Map(Object.entries(old.conflicts || {}));
+          conflicts.fileConflicts = new Map(Object.entries(old.fileConflicts || {}));
+          await conflicts.save();
+        }
+        for (const id of hidden) {
+          reverted[id] = { ...structuredClone(baseGraph.nodes.get(id)), abandoned: true };
+        }
+        const changeSnapshot = pickChanges(Object.keys(reverted));
+        for (const id of await jj._topologicalSort(Object.keys(reverted))) {
+          await graph.updateChange(reverted[id]);
+        }
+        if (reversesWork) await rebaseChangesAbove(changeSnapshot, Object.keys(reverted));
+        if (goesBack) await workingCopy.setCurrentChange(landing);
+
         await oplog.recordOperation({
           timestamp: new Date().toISOString(),
           user: await getUserOplogInfo(),
           description: `revert operation ${args.operation}`,
           parents: [],
           changeSnapshot,
+          ...(reversesWork && { conflictsSnapshot, conflictsSnapshotAfter: snapshotConflicts() }),
           view: {
-            ...(landing && { fileSnapshot: onDisk }),
-            bookmarks: prevBookmarks,
-            tags: prevTags,
-            remoteBookmarks: previousOp.view?.remoteBookmarks || {},
-            heads: previousOp.view?.heads || [],
-            workingCopy: previousOp.view?.workingCopy,
+            ...((goesBack || reversesWork) && { fileSnapshot: onDisk }),
+            bookmarks: state[BOOKMARKS_PATH]?.local || {},
+            tags: state[TAGS_PATH]?.tags || {},
+            remoteBookmarks: {},
+            heads: await computeCurrentHeads(),
+            workingCopy: landing,
           },
         });
-        if (landing) {
-          const { fileSnapshot, executables } = await contentOf(
-            await graph.getChange(landing.changeId)
-          );
+        if (goesBack) {
+          const change = await graph.getChange(landing);
+          const { fileSnapshot, executables } = await contentOf(change);
           await warnKept(
-            await syncWorkingCopyFiles(fileSnapshot, landing.legacySnapshot, onDisk, executables)
+            await syncWorkingCopyFiles(fileSnapshot, change.legacySnapshot, onDisk, executables)
           );
-        }
+        } else if (reversesWork) await checkOutAgain(changeSnapshot);
 
         return {
           reverted: args.operation,
