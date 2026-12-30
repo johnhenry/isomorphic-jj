@@ -103,6 +103,16 @@
   markers of an unresolved conflict go on from the sides of that conflict, as `jj` does. They put
   markers inside markers. A conflict that is gone from all changes this way is gone from
   `conflicts.list()` too ([#123](https://github.com/johnhenry/isomorphic-jj/issues/123)).
+### Added
+
+- `restore({ removeExtra: true })`, and `isojj restore --removeExtra`, also remove the files that the
+  source does not have, as `jj restore` does. Ignored and untracked files stay, and `undo()` brings the
+  removed ones back. Without the option `restore()` keeps them, as before
+  ([#165](https://github.com/johnhenry/isomorphic-jj/issues/165)).
+
+### Fixed
+
+- `isojj restore --paths <file>` works. It failed with a `TypeError`.
 
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
