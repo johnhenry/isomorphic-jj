@@ -2277,6 +2277,25 @@ export async function createJJ(options) {
     return ids;
   };
 
+  /**
+   * The conflicts that wait for a decision. One between a file and a directory has no markers to
+   * take out. The change got the left side of it, so with exactly the right side somebody has
+   * decided. When the change goes back to the left side, or is not abandoned any more, the
+   * conflict is open again.
+   *
+   * @returns {any[]}
+   */
+  const openConflicts = () =>
+    conflicts.listConflicts({ resolved: false }).filter((/** @type {any} */ conflict) => {
+      if (!conflict.files) return true;
+      const change = baseGraph.nodes.get(conflict.changeId);
+      if (!change || change.abandoned) return false;
+      const now = filesAt(change.fileSnapshot || {}, conflict.path);
+      const other = conflict.files.right;
+      const names = Object.keys({ ...now, ...other });
+      return names.some((name) => entryOf(now, name) !== entryOf(other, name));
+    });
+
   /** @param {any[]} found @returns {Promise<any[]>} The conflicts with their `changes` */
   const withChanges = async (found) =>
     Promise.all(
@@ -3603,9 +3622,19 @@ export async function createJJ(options) {
     for (const id of changeIds)
       graph.getAncestors(id).forEach((/** @type {string} */ ancestor) => ids.add(ancestor));
     const mismatched = [];
+    await conflicts.load();
+    const withDirectory = openConflicts().filter((conflict) => conflict.files);
     for (const changeId of ids) {
       const change = baseGraph.nodes.get(changeId);
       if (!change) continue;
+      const names = withDirectory
+        .filter((conflict) => conflict.changeId === changeId)
+        .map((conflict) => conflict.path);
+      if (names.length > 0) {
+        console.warn(
+          `Change ${changeId.slice(0, 8)} has an unresolved conflict between a file and a directory, and its Git commit has only one side: ${names.join(', ')}. conflicts.list() has both`
+        );
+      }
       const marked = Object.keys(change.fileSnapshot || {}).filter((name) =>
         isMarked(entryOf(change.fileSnapshot, name))
       );
@@ -5342,7 +5371,7 @@ export async function createJJ(options) {
         else if (recorded[filePath] !== content) changed.add(filePath);
       }
       // Only show unresolved conflicts in status
-      const activeConflicts = await withChanges(conflicts.listConflicts({ resolved: false }));
+      const activeConflicts = await withChanges(openConflicts());
 
       return {
         workingCopy: change,
@@ -6930,6 +6959,12 @@ export async function createJJ(options) {
         ...(sourceParentId && { [source]: sourceParents }),
       });
       detectedConflicts.push(...above);
+      // A conflict between a file and a directory goes with the files.
+      const moved = conflicts
+        .listConflicts({ resolved: false })
+        .filter((/** @type {any} */ { files, changeId }) => files && changeId === source);
+      for (const conflict of moved) conflict.changeId = destChangeId;
+      if (moved.length > 0) await conflicts.save();
 
       let newWorkingCopyId = currentWorkingCopyId;
       /** @type {any} */
@@ -8867,7 +8902,13 @@ export async function createJJ(options) {
         const allBookmarks = await bookmarks.list();
         const exportedRefs = [];
         for (const { changeId } of allBookmarks) await ensureCommit(changeId);
-        const report = await reportMismatched(allBookmarks.map((b) => b.changeId));
+        // Also what the checked-out branch has: that can be pushed with Git.
+        const head = await gitBackend.readRef?.('HEAD');
+        const onBranch = head && (await graph.findChangeByCommitId(head));
+        const report = await reportMismatched([
+          ...allBookmarks.map((b) => b.changeId),
+          ...(onBranch ? [onBranch.changeId] : []),
+        ]);
 
         const synced = (await storage.read(GIT_REFS_PATH)) || {};
         const checkedOutAt = await gitBackend.currentBranch?.();
@@ -9410,9 +9451,10 @@ export async function createJJ(options) {
       async list(opts = {}) {
         await conflicts.load();
         // By default, only show unresolved conflicts
-        const resolved = opts.includeResolved ? undefined : false;
         await graph.load();
-        return await withChanges(conflicts.listConflicts({ resolved }));
+        return await withChanges(
+          opts.includeResolved ? conflicts.listConflicts() : openConflicts()
+        );
       },
 
       /**
@@ -9552,7 +9594,7 @@ export async function createJJ(options) {
         await graph.load();
         await workingCopy.load();
         await conflicts.load();
-        const allConflicts = conflicts.listConflicts({ resolved: false });
+        const allConflicts = openConflicts();
 
         // Filter conflicts if requested
         let toResolve = allConflicts;

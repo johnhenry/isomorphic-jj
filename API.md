@@ -1903,7 +1903,7 @@ await jj.new({ parents: [change.changeId] });
 
 What you changed since the last `describe()` is in the change that was checked out before, also when the Git commit has it too. A switch to an older branch, a new branch and `git reset` to an earlier commit need none of this.
 
-A Git commit has exactly the files that its change tracks. An ignored file is tracked only when Git tracked it before `git.init()` or in an imported commit, or when you asked for it with `track: true`, so any other one stays out, also when a parent has a file with that name. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`. They also print a warning for every change whose files have the markers of an unresolved conflict, because its commit has them too.
+A Git commit has exactly the files that its change tracks. An ignored file is tracked only when Git tracked it before `git.init()` or in an imported commit, or when you asked for it with `track: true`, so any other one stays out, also when a parent has a file with that name. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`. They also print a warning for every change whose files have the markers of an unresolved conflict, because its commit has them too, and for every change with an open conflict of type `path`, because its commit has only one side. `git.push()` checks the changes that it pushes and those below them. `git.export()` checks those of all bookmarks and of the checked-out Git branch.
 
 ---
 
@@ -2028,6 +2028,8 @@ List all conflicts in working copy.
 const conflicts = await jj.conflicts.list();
 console.log(`Found ${conflicts.length} conflicts`);
 ```
+
+A conflict of type `path` leaves no markers in a file. It goes off the list when the change has exactly the `right` side there, for example because you put it there by hand and called `describe()`, and when its change is abandoned. After `undo()` it is there again. For anything else, call `conflicts.resolve()` or `conflicts.markResolved()`.
 
 ---
 

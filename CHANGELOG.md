@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A conflict between a file and a directory goes off the list when somebody put the other side there
+  by hand, and when its change is abandoned. With `squash()` it goes to the change that gets the
+  files; it stayed with the one that was gone
+  ([#131](https://github.com/johnhenry/isomorphic-jj/issues/131)).
+- `git.export()` and `git.push()` warn about an open conflict between a file and a directory, and name
+  the change. There are no markers in the commit that would show it
+  ([#129](https://github.com/johnhenry/isomorphic-jj/issues/129)).
+- `git.export()` also checks the changes of the checked-out Git branch, with or without a bookmark,
+  for old commits with other files and for open conflicts
+  ([#120](https://github.com/johnhenry/isomorphic-jj/issues/120)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed
