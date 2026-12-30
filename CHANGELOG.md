@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `redo()` throws `NOTHING_TO_REDO` when another operation came after the `undo()`, as `jj redo` does.
+  It put back the state from before the `undo()`, over the newer work
+  ([#122](https://github.com/johnhenry/isomorphic-jj/issues/122)).
+- `undo()` of `operations.restore()` takes away the ignored files that this wrote. They stayed, and a
+  file that was in the place of their directory did not come back
+  ([#133](https://github.com/johnhenry/isomorphic-jj/issues/133)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed

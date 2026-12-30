@@ -2295,6 +2295,8 @@ await jj.undo();
 for (let i = 0; i < 3; i++) await jj.undo();
 ```
 
+`jj.redo()` takes back the last `undo()`, and the next call the one before it. When another operation came after the `undo()`, it throws `NOTHING_TO_REDO` and changes nothing.
+
 ---
 
 ### `jj.operations.restore(options)`
