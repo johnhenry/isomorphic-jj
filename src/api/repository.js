@@ -1231,8 +1231,9 @@ export async function createJJ(options) {
       ? Object.values(snapshot).reduce((sum, entry) => sum + entry.length, 0)
       : 0;
     const leftOut = legacy ? await findLeftOut() : new Set();
+    // Nothing outside the sparse patterns is deleted, whatever the state file says.
     const tracked = new Set(
-      (await workingCopy.listFiles()).filter((name) => isWorkingCopyPath(name))
+      (await workingCopy.listFiles()).filter((name) => isWorkingCopyPath(name) && isInSparse(name))
     );
     const trackedNames = new Set([...tracked].map(fold));
     const toRemove = remove.filter(
@@ -9539,6 +9540,7 @@ export async function createJJ(options) {
       const trackedFiles = new Set(await workingCopy.listFiles());
       for (const filePath of rightFiles.keys()) {
         if (trackedFiles.has(filePath) || !isWorkingCopyPath(filePath)) continue;
+        if (!isInSparse(filePath)) continue;
         const stats = await contents.lstat(path.join(dir, filePath));
         if (stats) await workingCopy.trackFile(filePath, { size: NOT_RECORDED, mode: stats.mode });
       }
