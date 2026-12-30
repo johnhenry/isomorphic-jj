@@ -958,6 +958,32 @@ if (result.resolved) {
 
 ---
 
+### `jj.duplicate(options?)`
+Make copies of changes. The working copy stays where it is.
+
+**CLI equivalent**: `jj duplicate`
+
+**Parameters**:
+```typescript
+{
+  changeId?: string;               // One change (default: the working-copy change)
+  changes?: string[];              // Or several
+  destination?: string | string[]; // Put the copies on top of this (default: where the originals are)
+}
+```
+
+Copies of changes that are on top of each other are on top of each other too. With `destination`, a copy whose original has none of the other changes below it goes there, and gets what the original did, merged with the files there as with `rebase()`. The description gets ` (duplicate)` at the end, unlike in `jj`.
+
+**Returns**: `Promise<{ duplicated: Array<{ original: string, duplicate: string }>, changeIds: string[] }>`, and `conflicts` when there are any
+
+**Example**:
+```javascript
+// Take two changes over to main
+await jj.duplicate({ changes: ['feature-', 'feature'], destination: 'main' });
+```
+
+---
+
 ### `jj.restore(options)`
 Restore paths from another revision.
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `duplicate()` throws `INVALID_ARGUMENT` for a name that it does not know, before it makes anything.
+
+### Fixed
+
+- `duplicate({ changes })` keeps the order of the changes: the copy of a change is on top of the copy
+  of its parent, and not on the original. `destination`, which the types had, was ignored. The copies
+  go there now, with their files merged as `rebase()` does ([#190](https://github.com/johnhenry/isomorphic-jj/issues/190)).
+
 ## 2.2.0 — 2026-12-30 — Names that a method does not know
 
 ### Changed

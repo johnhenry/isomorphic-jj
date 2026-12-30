@@ -833,8 +833,11 @@ export interface PrevArgs {
  * Duplicate arguments (matches `jj duplicate`)
  */
 export interface DuplicateArgs {
-  changes?: ChangeID[];
-  destination?: Revset;
+  /** One change. Without it and `changes`, the working-copy change. */
+  changeId?: Revset;
+  changes?: Revset[];
+  /** What the copies go on top of. Without it, they go where the originals are. */
+  destination?: Revset | Revset[];
 }
 
 /**
@@ -1609,6 +1612,9 @@ export interface JJ extends EventTarget {
   // Advanced change operations
   duplicate(args?: DuplicateArgs): Promise<{
     duplicated: Array<{ original: ChangeID; duplicate: ChangeID }>;
+    changeIds: ChangeID[];
+    /** When the copies do not go together with `destination`. */
+    conflicts?: Conflict[];
   }>;
   restore(args?: RestoreArgs): Promise<{
     from: ChangeID;
