@@ -138,17 +138,21 @@ it('init() can run again after one that failed halfway', async () => {
 /** An fs that does nothing any more after so many writes, as when the process is killed. */
 const stopping = (writes) => {
   let left = writes;
+  let count = 0;
   const promises = Object.create(fs.promises);
   for (const name of Object.keys(fs.promises)) {
     if (typeof fs.promises[name] !== 'function') continue;
     const isWriting = /^(writeFile|appendFile|rename|mkdir|unlink|rm|rmdir)$/.test(name);
     promises[name] = async (...args) => {
       if (left <= 0) throw Object.assign(new Error('EROFS: stopped'), { code: 'EROFS' });
-      if (isWriting) left--;
+      if (isWriting) {
+        left--;
+        count++;
+      }
       return await fs.promises[name](...args);
     };
   }
-  return { fs: { ...fs, promises }, isStopped: () => left <= 0 };
+  return { fs: { ...fs, promises }, isStopped: () => left <= 0, count: () => count };
 };
 
 it.each([
@@ -188,7 +192,12 @@ it.each([
       expect(await jj.log()).toHaveLength(before.length);
       return isStopped;
     };
-    for (let from = 0, isStopped = true; isStopped; from += 10) {
+    // The first writes are those of Git and the directories, so start before the graph.
+    const whole = stopping(Infinity);
+    fs.mkdirSync(path.join(dir, 'whole'));
+    await (await createJJ({ fs: whole.fs, dir: path.join(dir, 'whole'), ...options })).init(user);
+    const first = Math.max(0, whole.count() - 45);
+    for (let from = first, isStopped = true; isStopped; from += 10) {
       const all = Array.from({ length: 10 }, (_, i) => stopAt(from + i));
       isStopped = (await Promise.all(all)).every(Boolean);
     }
