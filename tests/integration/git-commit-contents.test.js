@@ -570,7 +570,13 @@ describe('issue #82 — commits from Git and from older versions', () => {
           );
         });
         await stopped;
+        const lost = jest.spyOn(console, 'warn').mockImplementation(() => {});
         fs.rmSync(path.join(dir, '.jj/repo/lock'), { recursive: true }); // of a dead process
+        // Here that one is alive, and says so within a second. Not in the next test.
+        while (!lost.mock.calls.some(([text]) => text.includes('took over the lock'))) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        lost.mockRestore();
       }
       jj = await open();
       await jj.status();
