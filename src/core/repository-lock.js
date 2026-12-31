@@ -11,6 +11,8 @@
 
 import { JJError } from '../utils/errors.js';
 import { randomHex } from '../utils/id-generation.js';
+import { isMetadataError } from '../utils/metadata-fs.js';
+import { isBusy } from '../utils/settled.js';
 
 const BEAT = 1000;
 /** Without a beat for so long, the process is gone: one that this computer does not run... */
@@ -22,7 +24,7 @@ const STEP = 100;
 const PATIENCE = 5 * BEAT;
 /** The disk is full. */
 const FULL = ['ENOSPC', 'EDQUOT'];
-/** Nothing can be written there. */
+/** The lock cannot be written. The graph may well be, for example when root made the lock. */
 const DENIED = ['EROFS', 'EACCES', 'EPERM'];
 
 /** @param {number} ms @returns {Promise<void>} */
@@ -59,9 +61,13 @@ export class RepositoryLock {
     this.timeout = timeout;
     /** How many methods run. They share the lock. */
     this.users = 0;
-    /** @type {Promise<string|JJError|null>|null} The file of the lock. An error when the disk is
-     *  too full for one, null when there is none for another reason */
+    /** How many of them change something. */
+    this.changing = 0;
+    /** @type {Promise<string|JJError|null>|null} The file of the lock. An error when it cannot
+     *  be written, null when there is no repository yet */
     this.held = null;
+    /** While methods read without the lock: why nothing may be written. @type {Error|null} */
+    this.refusal = null;
     /** @type {Promise<void>} */
     this.released = Promise.resolve();
     this.isBeating = false;
@@ -69,6 +75,7 @@ export class RepositoryLock {
     this.timer = undefined;
     /** @type {Promise<void>} */
     this.beating = Promise.resolve();
+    /** Who only reads does not wait again for a lock that was denied. */
     this.isDenied = false;
   }
 
@@ -78,26 +85,64 @@ export class RepositoryLock {
    *
    * @template T
    * @param {() => Promise<T>} method
-   * @param {boolean} [isReading] - Go on without the lock when the disk is too full for it
+   * @param {boolean} [isReading] - Go on when the lock cannot be written. Nothing else is
+   *   written then either, see `refusal`
    * @returns {Promise<T>}
    */
   async run(method, isReading = false) {
+    const start = Date.now();
+    for (;;) {
+      const held = await this.share(isReading);
+      try {
+        if (!(held instanceof JJError)) return await method();
+        const { code, isShort } = held.context;
+        if (isReading) {
+          // What the filesystem says when all of `.jj` is like that: who reads goes on.
+          this.refusal ??= code ? Object.assign(new Error(held.message), { code }) : held;
+          return await method();
+        }
+        // Somebody who reads did not try for long. Try again when that one is done.
+        if (!isShort || Date.now() - start > this.patience()) throw held;
+      } finally {
+        await this.leave(isReading);
+      }
+      await sleep(STEP / 2);
+    }
+  }
+
+  /** @returns {number} How long to try again when the filesystem fails */
+  patience() {
+    return Math.min(PATIENCE, this.timeout);
+  }
+
+  /**
+   * @param {boolean} isReading
+   * @returns {Promise<string|JJError|null>} See take(). leave() has to follow
+   */
+  async share(isReading) {
     this.users++;
+    if (!isReading) this.changing++;
     try {
       this.held ??= this.released.then(() => this.take());
-      const held = await this.held;
-      if (held instanceof JJError && !isReading) throw held;
-      return await method();
-    } finally {
-      if (--this.users === 0) {
-        const held = this.held;
-        this.held = null;
-        this.released = Promise.resolve(held).then(
-          (file) => this.release(file),
-          () => {}
-        );
-        await this.released;
-      }
+      return await this.held;
+    } catch (error) {
+      await this.leave(isReading);
+      throw error;
+    }
+  }
+
+  /** @param {boolean} isReading */
+  async leave(isReading) {
+    if (!isReading) this.changing--;
+    if (--this.users === 0) {
+      const held = this.held;
+      this.held = null;
+      this.refusal = null;
+      this.released = Promise.resolve(held).then(
+        (file) => this.release(file),
+        () => {}
+      );
+      await this.released;
     }
   }
 
@@ -112,8 +157,8 @@ export class RepositoryLock {
   }
 
   /**
-   * @returns {Promise<string|JJError|null>} null when this repository cannot have a lock: there
-   *   is none yet, or nothing can be written there. An error when the disk is full
+   * @returns {Promise<string|JJError|null>} null when there is no repository yet. An error when
+   *   the lock cannot be written
    */
   async take() {
     const file = `${this.dir}/${randomHex(16)}`;
@@ -132,6 +177,7 @@ export class RepositoryLock {
             return this.keep(file);
           }
           failed = 0;
+          denied = 0;
           if (waited > this.timeout) {
             const { pid } = [...seen.values()][0]?.owner ?? {};
             throw new JJError(
@@ -147,22 +193,40 @@ export class RepositoryLock {
           }
         } catch (error) {
           if (error.code === 'LOCKED') throw error;
-          // Of guardMetadata(): it refuses to write anything in this .jj.
-          if (error instanceof JJError) return null;
+          // The repository is somewhere else, and guardMetadata() lets nobody read or write here.
+          if (error.code === 'NOT_MAIN_WORKSPACE') return null;
+          if (isMetadataError(error)) return error;
           if (FULL.includes(error.code)) {
             return new JJError('STORAGE_WRITE_FAILED', `The disk is full: ${error.message}`, {
               path: this.dir,
+              code: error.code,
               originalError: error.message,
               suggestion: 'Nothing was changed. Make room, and try again',
             });
           }
-          // Windows says so for a moment too, while another program looks at a file.
+          // Windows says so for a moment too, while another program looks at a file. Who changes
+          // something waits for that.
           if (DENIED.includes(error.code)) {
-            if (error.code === 'EROFS' || this.isDenied || ++denied > 2) {
+            denied += step;
+            const isShort = this.changing === 0;
+            const isOver = isShort ? this.isDenied || denied > 2 * STEP : denied > this.patience();
+            if (error.code === 'EROFS' || isOver) {
               this.isDenied = true;
-              return null;
+              return new JJError(
+                'STORAGE_WRITE_FAILED',
+                `The lock in ${this.dir} cannot be written: ${error.message}`,
+                {
+                  path: this.dir,
+                  code: error.code,
+                  isShort: isShort && error.code !== 'EROFS',
+                  originalError: error.message,
+                  suggestion:
+                    `Nothing was changed. Look at the owner and the rights of ${this.dir}: ` +
+                    'they are of another user when a command ran with sudo, for example',
+                }
+              );
             }
-          } else if ((failed += step) > Math.min(PATIENCE, this.timeout)) {
+          } else if ((failed += step) > this.patience()) {
             throw new JJError(
               'LOCKED',
               `The lock of this repository cannot be taken: ${error.message}`,
@@ -191,28 +255,43 @@ export class RepositoryLock {
    */
   async drop(file) {
     const { promises } = this.fs;
-    for (let i = 0; i < 10; i++) {
+    for (let waited = 0; waited < PATIENCE; waited += STEP / 2) {
+      let isMomentary = false;
       try {
         await promises.unlink(file);
         return;
       } catch (error) {
         if (['ENOENT', 'ENOTDIR', 'EROFS'].includes(error.code)) return;
+        isMomentary = isBusy(error);
         if (!(await promises.stat(file).catch(() => null))) return;
-        await sleep(STEP / 2);
       }
+      if (waited >= PATIENCE / 10) {
+        const text = JSON.stringify({ released: true });
+        const isWritten = promises.writeFile(file, text, 'utf8').then(
+          () => true,
+          () => false
+        );
+        if ((await isWritten) || !isMomentary) return;
+      }
+      await sleep(STEP / 2);
     }
-    await promises.writeFile(file, JSON.stringify({ released: true }), 'utf8').catch(() => {});
   }
 
   /** @returns {Promise<boolean>} Whether there is one, so that it can have a lock */
   async hasRepository() {
-    try {
-      await this.fs.promises.stat(`${this.repoDir}/store/graph.json`);
-      return true;
-    } catch (error) {
-      if (['ENOENT', 'ENOTDIR'].includes(error.code)) return false;
-      throw error;
+    // On Windows, graph.json can be gone or denied for a moment while another process replaces
+    // it (issue #224). That one has the lock, so the directory of it is there, and it stays.
+    for (const place of ['store/graph.json', 'lock']) {
+      try {
+        await this.fs.promises.stat(`${this.repoDir}/${place}`);
+        return true;
+      } catch (error) {
+        // Whether something can be written there turns out with the file of the lock.
+        if (DENIED.includes(error.code)) return true;
+        if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
+      }
     }
+    return false;
   }
 
   /**

@@ -52,9 +52,10 @@
 - A lock for the repository. When two processes, or two instances in one, work on it at the same
   moment, the second one waits, and throws `LOCKED` after a minute
   (`createJJ({ lockTimeout })`). A lock that a killed process left is removed. When the filesystem
-  fails for more than five seconds, for example with too many open files, that is `LOCKED` too. On a
-  full disk, methods that only read go on without the lock, and the others throw
-  `STORAGE_WRITE_FAILED` at once
+  fails for more than five seconds, for example with too many open files, that is `LOCKED` too. Where
+  the lock cannot be written, on a full disk, in a read-only repository or when `.jj/repo/lock` belongs
+  to another user, methods that change something throw `STORAGE_WRITE_FAILED`. Those that only read go
+  on without the lock, and write nothing
   ([#146](https://github.com/johnhenry/isomorphic-jj/issues/146)).
 - `createJJ({ followHead: true })`: after a commit made with Git, a switch to another branch or a
   `git reset`, the next command first imports what is new and puts a new change on top of `HEAD`, as

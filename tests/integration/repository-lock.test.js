@@ -85,6 +85,24 @@ it('throws LOCKED when the other one takes too long, and changes nothing', async
   expect(await waiting.log({ revset: 'all()' })).toHaveLength(1);
 });
 
+it.each(['ENOENT', 'EPERM', 'EACCES'])(
+  'waits too while graph.json cannot be seen, as on Windows when it is replaced (%s)',
+  async (code) => {
+    const file = put({ pid: process.pid, host: os.hostname() });
+    const promises = Object.create(fs.promises);
+    let isOpen = false;
+    promises.stat = async (place, ...rest) => {
+      if (!isOpen || !place.endsWith('graph.json')) return fs.promises.stat(place, ...rest);
+      throw Object.assign(new Error(code), { code });
+    };
+    const waiting = await open({ fs: { ...fs, promises }, lockTimeout: 1000 });
+    isOpen = true;
+    await expect(waiting.new({ message: 'x' })).rejects.toMatchObject({ code: 'LOCKED' });
+    fs.unlinkSync(file);
+    expect(await jj.log({ revset: 'all()' })).toHaveLength(1);
+  }
+);
+
 it('waits until the other one is done', async () => {
   const file = put({ pid: process.pid, host: os.hostname() });
   const made = jj.new({ message: 'x' });
@@ -115,7 +133,7 @@ it('goes on soon after a process that was killed', async () => {
   expect(locks()).toEqual([]);
 }, 30000);
 
-it('is given back when a method fails, and is none where nothing can be written', async () => {
+it('is given back when a method fails, and one can read where nothing can be written', async () => {
   await expect(jj.edit({ changeId: 'f'.repeat(32) })).rejects.toThrow();
   expect(locks()).toEqual([]);
   const refuse = async () => {
@@ -213,11 +231,119 @@ describe('when the filesystem fails', () => {
     expect(locks()).toEqual([]);
   });
 
-  it.each(['EROFS', 'EACCES', 'EPERM'])('%s: works without a lock', async (code) => {
-    jj = await open({ fs: failing((name) => name === 'writeFile' && code) });
-    expect(await jj.log()).not.toHaveLength(0);
-    // Not when it is for a moment only.
-    if (code === 'EROFS') return;
+  /** Path and content of every file of the repository. */
+  const everything = () =>
+    fs
+      .readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.join(entry.parentPath, entry.name))
+      .map((file) => [file, fs.readFileSync(file, 'latin1')]);
+
+  /** Without the lock, who reads goes on, and nobody writes. */
+  const expectOnlyReading = async (one) => {
+    fs.writeFileSync(path.join(dir, 'known.txt'), 'edited');
+    fs.writeFileSync(path.join(dir, 'new.txt'), 'new');
+    const before = everything();
+    const status = await one.status();
+    expect([...status.added, ...status.modified].sort()).toEqual(['known.txt', 'new.txt']);
+    expect(await one.log()).not.toHaveLength(0);
+    expect(await one.read({ path: 'new.txt' })).toBe('new');
+    expect(await one.listFiles()).toContain('known.txt');
+    await one.diff();
+    await one.show({ change: '@' });
+    await one.file.list();
+    await one.operations.list();
+    expect(await one.bookmark.list()).toEqual([]);
+    const context = { path: expect.stringMatching(/\.jj\/repo\/lock$/) };
+    const error = { code: 'STORAGE_WRITE_FAILED', context: expect.objectContaining(context) };
+    for (const change of [
+      () => one.new({ message: 'x' }),
+      () => one.describe({ message: 'x' }),
+      () => one.write({ path: 'a.txt', data: 'a' }),
+      () => one.bookmark.create({ name: 'b' }),
+      () => one.tag.create({ name: 't' }),
+      () => one.config.set({ name: 'user.name', value: 'x' }),
+      () => one.snapshot(),
+      () => one.undo(),
+    ]) {
+      await expect(change()).rejects.toMatchObject(error);
+    }
+    // Not together with one that reads either.
+    const [read, made] = await Promise.allSettled([one.status(), one.new({ message: 'x' })]);
+    expect([read.status, made.status]).toEqual(['fulfilled', 'rejected']);
+    expect(everything()).toEqual(before);
+  };
+
+  it.each(['EROFS', 'EACCES', 'EPERM'])(
+    '%s for the lock only: one can read, and nobody writes',
+    async (code) => {
+      await jj.write({ path: 'known.txt', data: 'known' });
+      await jj.describe({ message: 'known' });
+      for (const method of ['writeFile', 'mkdir']) {
+        const files = failing((name) => name === method && code);
+        await expectOnlyReading(await open({ fs: files, lockTimeout: 300 }));
+      }
+      // And later, when it can be written again
+      await jj.new({ message: 'later' });
+      expect((await jj.log({ revset: 'all()' })).map((one) => one.description)).toContain('later');
+    }
+  );
+
+  const isPlainUser = process.platform !== 'win32' && process.getuid() !== 0;
+  (isPlainUser ? it : it.skip)('a directory of the lock that another user has', async () => {
+    await jj.write({ path: 'known.txt', data: 'known' });
+    await jj.describe({ message: 'known' });
+    const place = path.join(dir, '.jj/repo/lock');
+    fs.chmodSync(place, 0o555);
+    try {
+      await expectOnlyReading(await open({ lockTimeout: 300 }));
+      const many = [1, 2, 3].map(async (n) =>
+        (await open({ lockTimeout: 300 })).new({ message: `${n}` })
+      );
+      for (const { status } of await Promise.allSettled(many)) expect(status).toBe('rejected');
+    } finally {
+      fs.chmodSync(place, 0o755);
+    }
+    await jj.new({ message: 'later' });
+  });
+
+  it('a lock that is denied for half a second again and again: no change is lost', async () => {
+    // As a program does that looks for viruses.
+    const isDenied = () => Date.now() % 1500 < 600 && 'EPERM';
+    const made = await Promise.all(
+      ['a', 'b', 'c'].map(async (name) => {
+        const one = await open({ fs: failing((method) => method === 'writeFile' && isDenied()) });
+        const ids = [];
+        for (let i = 0; i < 5; i++) {
+          await one.log();
+          ids.push((await one.new({ message: name + i })).changeId);
+        }
+        return ids;
+      })
+    );
+    const all = (await (await open()).log({ revset: 'all()' })).map((change) => change.changeId);
+    expect(all).toEqual(expect.arrayContaining(made.flat()));
+    expect(all).toHaveLength(16);
+  }, 60000);
+
+  it('who changes something waits for a denied lock, also after one that was refused', async () => {
+    let until = Infinity;
+    jj = await open({
+      fs: failing((name) => name === 'writeFile' && Date.now() < until && 'EPERM'),
+    });
+    const start = Date.now();
+    await expect(jj.new({ message: 'no' })).rejects.toMatchObject({ code: 'STORAGE_WRITE_FAILED' });
+    expect(Date.now() - start).toBeGreaterThan(3000);
+    until = Date.now() + 700;
+    // One that reads at the same time does not wait, and does not make the other one fail.
+    const reading = jj.log();
+    const made = await jj.new({ message: 'yes' });
+    expect(await reading).toHaveLength(1);
+    expect(Date.now()).toBeGreaterThan(until);
+    expect((await jj.log({ revset: 'all()' })).map((one) => one.changeId)).toContain(made.changeId);
+  }, 30000);
+
+  it.each(['EACCES', 'EPERM'])('%s for a moment only: takes the lock', async (code) => {
     let count = 0;
     const seen = [];
     jj = await open({ fs: failing((name) => name === 'writeFile' && count++ === 0 && code) });
