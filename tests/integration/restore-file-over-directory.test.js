@@ -90,6 +90,33 @@ it('a file in a directory with the other case', async () => {
   expect(lower(onDisk())).toEqual(lower(before));
 });
 
+it.each([
+  ['D/f', 'd/f/g', 'd/e'],
+  ['D/f', 'd/f/g', 'd/f/g'],
+  ['D/f/g', 'd/f', 'd/e'],
+  ['D/f/g', 'd/f', 'd/f'],
+  ['D', 'd/f', 'd/f'],
+  ['D', 'd/f', 'd/e'],
+])('%s, then %s by hand, then %s: nothing is lost', async (then, byHand, now) => {
+  if (!isOneName()) return;
+  await jj.write({ path: then, data: 'then\n' });
+  const [target] = await jj.operations.list();
+  await jj.write({ path: 'a.txt', data: 'a\n' });
+  fs.rmSync(at(then.split('/')[0]), { recursive: true });
+  fs.mkdirSync(path.dirname(at(byHand)), { recursive: true });
+  fs.writeFileSync(at(byHand), 'by hand\n');
+  await jj.write({ path: now, data: 'now\n' });
+  const lower = () =>
+    Object.fromEntries(Object.entries(onDisk()).map(([name, data]) => [name.toLowerCase(), data]));
+  const before = lower();
+
+  const { notRestored = [] } = await jj.operations.restore({ operation: target.id });
+  expect(notRestored).toEqual([]);
+  expect(lower()[then.toLowerCase()]).toBe('then\n');
+  await jj.undo();
+  expect(lower()).toEqual(before);
+});
+
 it('placeFinder() takes what fits with the others', () => {
   const { take } = placeFinder(['a', 'b/c']);
   expect(['a/x', 'a/x/y', 'b', 'b/d', 'ab', 'b/d/e', 'n/o', 'n'].filter(take)).toEqual([

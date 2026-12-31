@@ -1409,8 +1409,15 @@ export async function createJJ(options) {
     /** @type {Set<string>} */
     const staying = new Set();
     const mayGo = wayFinders.get(recorded) || wayFinder();
+    const foldName = await foldOnDisk();
+    const known = new Set([...Object.keys(recorded), ...tracked]);
+    // What is in the way of `D/f` is found as `D/f/g`, and may be recorded as `d/f/g`.
+    const knownNames = new Map([...known].map((name) => [foldName(name), name]));
     for (const [filePath, entry] of Object.entries(snapshot)) {
-      const { names, canGo } = await mayGo(filePath);
+      const { names: found, canGo } = await mayGo(filePath);
+      const names = found.map((name) =>
+        known.has(name) ? name : (knownNames.get(foldName(name)) ?? name)
+      );
       if (names.length > 0) {
         const isRecorded = (/** @type {string} */ name) =>
           hasFromDisk(recorded, name) && !tracked.has(name) && isInSparse(name);
