@@ -208,6 +208,9 @@ describe('issue #32 — converge() resolves divergent copies', () => {
           code: 'INVALID_STRATEGY',
           message: expect.stringContaining('divergent'),
         });
+        await expect(
+          jj.conflicts.resolve({ conflictId, resolution: strategy })
+        ).rejects.toMatchObject({ code: 'INVALID_STRATEGY' });
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
         expect(await jj.conflicts.resolveAll({ strategy })).toEqual({ resolved: 0, total: 1 });
         expect(warn.mock.calls.join()).toContain('divergent');

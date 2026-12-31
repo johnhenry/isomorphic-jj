@@ -62,6 +62,8 @@ describe.each(['ours', 'theirs'])('%s deleted the file', (deleted) => {
 
   it.each([
     ['resolve()', (conflictId, strategy) => jj.conflicts.resolve({ conflictId, strategy })],
+    ['resolve() with the word', (id, word) =>
+      jj.conflicts.resolve({ conflictId: id, resolution: word })],
     ['resolveAll()', (_, strategy) => jj.conflicts.resolveAll({ strategy })],
   ])('conflicts.%s', async (_, run) => {
     const id = await setUp(deleted);
@@ -85,9 +87,17 @@ describe.each(['ours', 'theirs'])('%s deleted the file', (deleted) => {
     expect((await inChange())['d/f.txt']).toBe('changed\n');
   });
 
-  it('union keeps the side that is there', async () => {
-    await jj.conflicts.resolve({ conflictId: await setUp(deleted), strategy: 'union' });
-    expect(read('d/f.txt')).toBe('changed\n');
+  it.each(['strategy', 'resolution'])('union as %s is refused', async (option) => {
+    const conflictId = await setUp(deleted);
+    const before = read('d/f.txt');
+    const operations = (await jj.operations.list()).length;
+    await expect(jj.conflicts.resolve({ conflictId, [option]: 'union' })).rejects.toMatchObject({
+      code: 'INVALID_STRATEGY',
+      message: expect.stringContaining('deleted'),
+    });
+    expect(read('d/f.txt')).toBe(before);
+    expect(await jj.operations.list()).toHaveLength(operations);
+    expect(await jj.conflicts.list()).toHaveLength(1);
   });
 });
 

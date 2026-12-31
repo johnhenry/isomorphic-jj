@@ -10,6 +10,13 @@
   A conflict from `converge()` has no such sides: a `strategy` throws `INVALID_STRATEGY` there now,
   and does not empty the file. Pass its content as `resolution`
   ([#208](https://github.com/johnhenry/isomorphic-jj/issues/208)).
+- **`conflicts.resolve({ resolution: 'ours' })` picks that side**, and so do `'theirs'` and `'union'`, as
+  API.md said. It wrote the word into the file. *What to do:* for a file whose whole content is one of
+  these words, pass it as bytes, `resolution: new TextEncoder().encode('ours')`, or write the file and
+  call `conflicts.markResolved()` ([#209](https://github.com/johnhenry/isomorphic-jj/issues/209)).
+- **`'union'` refuses a conflict where one side deleted the file**, with `INVALID_STRATEGY`. It took the
+  other side. In `conflicts.resolveAll()`, such a conflict stays open, with a warning. *What to do:* use
+  `'ours'` or `'theirs'` for these ([#209](https://github.com/johnhenry/isomorphic-jj/issues/209)).
 
 ### Fixed
 
@@ -67,7 +74,7 @@
 
 ### Documentation
 
-- API.md had wrong options for `conflicts.resolve()` and `conflicts.markers()`, and two methods that do
+- API.md had wrong options for `conflicts.markers()`, and two methods that do
   not exist, `conflicts.get()` and `conflicts.resolveMany()`. The error of `jj.resolve()` named them too
   ([#209](https://github.com/johnhenry/isomorphic-jj/issues/209)).
 

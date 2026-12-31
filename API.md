@@ -2167,12 +2167,19 @@ and `resolveAll()` prints a warning and resolves the others.
   conflictId: string;
   // One of:
   strategy?: 'ours' | 'theirs' | 'union';
-  resolution?: string | Uint8Array;  // The content of the file
+  resolution?: 'ours' | 'theirs' | 'union' | string | Uint8Array;  // Strategy or content
   driver?: string;                   // Name of a registered merge driver
 }
 ```
 
-`resolution` is always content: with `resolution: 'ours'`, the file has the text `ours`.
+`resolution` is the content of the file, except for the words `'ours'`, `'theirs'` and `'union'`:
+these pick the side, exactly as `strategy` does. For a file whose whole content is one of these
+words, pass it as bytes: `resolution: new TextEncoder().encode('ours')`. Or write the file with
+`jj.write()`, and call `conflicts.markResolved()`.
+
+`'union'` puts the text of `theirs` after that of `ours`. It throws `INVALID_STRATEGY`, and changes
+nothing, when that cannot work: for a file that is not text, when one side deleted the file, and for
+a conflict of type `path`. A conflict from `converge()` has no sides, so all three throw that there.
 
 **Returns**: `Promise<{ resolved: boolean }>`
 
@@ -2182,6 +2189,12 @@ and `resolveAll()` prints a warning and resolves the others.
 await jj.conflicts.resolve({
   conflictId: 'conflict-123',
   strategy: 'ours'
+});
+
+// The same
+await jj.conflicts.resolve({
+  conflictId: 'conflict-123',
+  resolution: 'ours'
 });
 
 // Use custom content

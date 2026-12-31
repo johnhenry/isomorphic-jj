@@ -698,7 +698,7 @@ await jj.conflicts.resolveAll({
 });
 
 await jj.conflicts.resolveAll({
-  strategy: 'union',  // Combine both sides
+  strategy: 'union',  // Combine both sides (text files that both sides have)
 });
 
 // ✨ Filtered bulk resolution

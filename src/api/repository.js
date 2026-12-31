@@ -64,6 +64,9 @@ const REMOTES_KEY = 'git/remotes';
 // Option of new() for abandon(): what else its operation does.
 const JOINED = Symbol('joined');
 
+/** How a conflict can be resolved without giving the content. @type {any[]} */
+const STRATEGIES = ['ours', 'theirs', 'union'];
+
 /**
  * Create and initialize a JJ repository instance
  *
@@ -4674,15 +4677,19 @@ export async function createJJ(options) {
   }
 
   /**
-   * Helper to resolve conflicts with different strategies (v0.5)
+   * Throw unless the strategy exists and can resolve the conflict.
    *
-   * @param {any} conflict - Conflict object
-   * @param {string} strategy - Resolution strategy ('ours', 'theirs', 'union')
-   * @returns {Promise<string|Uint8Array|null>} Resolved content, null when that side
-   *   deleted the file
+   * @param {any} conflict
+   * @param {string} strategy
    */
-  async function _resolveWithStrategy(conflict, strategy) {
-    if (conflict.sides.versions) {
+  async function assertStrategy(conflict, strategy) {
+    if (!STRATEGIES.includes(strategy)) {
+      throw new JJError('INVALID_STRATEGY', `Unknown resolution strategy: ${strategy}`, {
+        strategy,
+        suggestion: 'Use "ours", "theirs", or "union"',
+      });
+    }
+    if (conflict.sides?.versions) {
       // From converge(): it has no left and right, which is not the same as a deleted file.
       throw new JJError(
         'INVALID_STRATEGY',
@@ -4691,33 +4698,40 @@ export async function createJJ(options) {
         { strategy, suggestion: 'Pass the content of the file as `resolution`' }
       );
     }
-    const isGone = (/** @type {any} */ side) => side === undefined || side === null;
-    if (strategy === 'ours' && isGone(conflict.sides.left)) return null;
-    if (strategy === 'theirs' && isGone(conflict.sides.right)) return null;
-    const ours = await sideValue(conflict.sides.left || '');
-    const theirs = await sideValue(conflict.sides.right || '');
+    if (strategy !== 'union') return;
+    const refuse = (/** @type {string} */ because) => {
+      throw new JJError(
+        'INVALID_STRATEGY',
+        `Cannot combine both sides of ${conflict.path}: ${because}`,
+        { strategy, suggestion: 'Use "ours" or "theirs"' }
+      );
+    };
+    if (conflict.files) refuse('one is a directory');
+    const { left, right } = conflict.sides;
+    if (isGone(left) || isGone(right)) refuse('one side deleted the file');
+    const isText = async (/** @type {any} */ side) => typeof (await sideValue(side)) === 'string';
+    if (!(await isText(left)) || !(await isText(right))) refuse('it is not text');
+  }
 
-    switch (strategy) {
-      case 'ours':
-        return ours;
-      case 'theirs':
-        return theirs;
-      case 'union':
-        // Simple union - combine both sides
-        if (typeof ours !== 'string' || typeof theirs !== 'string') {
-          throw new JJError(
-            'INVALID_STRATEGY',
-            `Cannot combine both sides of ${conflict.path}: it is not text`,
-            { strategy, suggestion: 'Use "ours" or "theirs"' }
-          );
-        }
-        return ours + theirs;
-      default:
-        throw new JJError('INVALID_STRATEGY', `Unknown resolution strategy: ${strategy}`, {
-          strategy,
-          suggestion: 'Use "ours", "theirs", or "union"',
-        });
-    }
+  /** @param {any} side - Of a conflict @returns {boolean} Whether it does not have the file */
+  function isGone(side) {
+    return side === undefined || side === null;
+  }
+
+  /**
+   * Helper to resolve conflicts with different strategies (v0.5)
+   *
+   * @param {any} conflict - Conflict object
+   * @param {string} strategy - Resolution strategy ('ours', 'theirs', 'union')
+   * @returns {Promise<string|Uint8Array|null>} Resolved content, null when that side
+   *   deleted the file
+   */
+  async function _resolveWithStrategy(conflict, strategy) {
+    await assertStrategy(conflict, strategy);
+    const { left, right } = conflict.sides;
+    if (strategy === 'union') return (await sideValue(left)) + (await sideValue(right));
+    const side = strategy === 'ours' ? left : right;
+    return isGone(side) ? null : await sideValue(side);
   }
 
   /**
@@ -10783,6 +10797,11 @@ export async function createJJ(options) {
           throw new JJError('INVALID_ARGUMENT', 'Missing conflictId');
         }
 
+        // As a word, it is the side (issue #209).
+        if (STRATEGIES.includes(args.resolution)) {
+          args = { conflictId: args.conflictId, strategy: args.resolution };
+        }
+
         await conflicts.load();
 
         // Get the conflict
@@ -10803,6 +10822,10 @@ export async function createJJ(options) {
         assertInSparse([conflict.path]);
         /** @type {Record<string, any>} */
         const changeSnapshot = {};
+        const isByStrategy =
+          args.strategy &&
+          (conflict.files ? args.resolution === undefined : !args.resolution && !args.driver);
+        if (isByStrategy) await assertStrategy(conflict, args.strategy);
         if (conflict.files && args.strategy !== 'ours') await changeWith(conflict);
         const fileSnapshotBefore = await recordBeforeResolving([conflict]);
         // A copy, because resolveConflict() below changes the conflict object itself.
