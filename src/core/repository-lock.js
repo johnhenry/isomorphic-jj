@@ -283,7 +283,12 @@ export class RepositoryLock {
       } catch (error) {
         if (['ENOENT', 'ENOTDIR', 'EROFS'].includes(error.code)) return;
         isMomentary = isBusy(error);
-        if (!(await promises.stat(file).catch(() => null))) return;
+        // Only these say that it is gone. It can be there when looking at it is denied too.
+        const isGone = await promises.stat(file).then(
+          () => false,
+          (/** @type {any} */ one) => ['ENOENT', 'ENOTDIR'].includes(one.code)
+        );
+        if (isGone) return;
       }
       if (waited >= PATIENCE / 10) {
         const text = JSON.stringify({ released: true });

@@ -26,6 +26,9 @@
   the slower one could write over what was committed after the first, without an error. Now one of them
   makes the repository, and the other one waits and throws `ALREADY_INITIALIZED`
   ([#226](https://github.com/johnhenry/isomorphic-jj/issues/226)).
+- The file of the lock does not stay behind when both deleting it and looking at it are denied for a
+  moment. The next method waited for up to 30 seconds then
+  ([#230](https://github.com/johnhenry/isomorphic-jj/issues/230)).
 
 ## 2.4.0 — 2026-12-31 — Sparse patterns delete files, a lock, and followHead
 

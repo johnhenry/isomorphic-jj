@@ -366,6 +366,18 @@ describe('when the filesystem fails', () => {
     }
   });
 
+  it('a file that cannot be deleted or looked at for a moment does not stay', async () => {
+    let denied = 0;
+    const files = failing((name) => {
+      const isNext = name === (denied % 2 === 0 ? 'unlink' : 'stat');
+      return isNext && denied < 6 && denied++ >= 0 && 'EPERM';
+    });
+    jj = await open({ fs: files });
+    await jj.describe({ message: 'x' });
+    expect(denied).toBe(6);
+    expect(locks()).toEqual([]);
+  });
+
   it('goes on with the beats after one that failed', async () => {
     let failed = 0;
     let isHeld = false;
