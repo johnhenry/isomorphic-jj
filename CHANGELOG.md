@@ -19,7 +19,8 @@
   `Promise.all([jj.new(), jj.new()])`, for example, a change could be missing afterwards, without an
   error. They run one after the other now, in the order of the calls, and those that only read run
   together. *What to do:* nothing. A method that waits throws `LOCKED` when another one of the instance
-  works for longer than `lockTimeout`, 60 seconds unless you set it, as it does for another process
+  works for longer than `lockTimeout`, 60 seconds unless you set it, as it does for another process.
+  A method that you replace on the instance (`jj.describe = ...`) is not what the other methods call
   ([#227](https://github.com/johnhenry/isomorphic-jj/issues/227)).
 - **`init()` takes the lock of the repository too.** When two processes ran `init()` at the same moment,
   the slower one could write over what was committed after the first, without an error. Now one of them
