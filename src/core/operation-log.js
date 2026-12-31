@@ -55,16 +55,18 @@ export class OperationLog {
 
     // Up to 2.5.0, these could record an older working copy, when another process had moved it
     // (issue #245). Not for those that come before an abandoned one, as that may have moved it.
-    const abandoned = lines.findLastIndex((/** @type {any} */ op) => op.metadata?.abandonedOperation);
+    const abandoned = lines.findLastIndex(
+      (/** @type {any} */ op) => op.metadata?.abandonedOperation
+    );
     const earlier = new Set();
-    lines.forEach((/** @type {any} */ { view, description, eventType }, /** @type {number} */ i) => {
+    for (const [i, { view, description, eventType }] of lines.entries()) {
       const before = lines[i - 1]?.view?.workingCopy;
       const isOld = view && view.workingCopy !== before && earlier.has(view.workingCopy);
       if (i > abandoned && before && isOld && !eventType && STAYS.test(description)) {
         view.workingCopy = before;
       }
       earlier.add(view?.workingCopy);
-    });
+    }
     this.operations = lines;
     this.headOperationId = lines.length > 0 ? lines[lines.length - 1].id : null;
     this.version = version;
