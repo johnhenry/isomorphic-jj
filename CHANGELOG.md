@@ -7,6 +7,10 @@
 - `git.clone()`, `git.fetch()` and `git.push()` wait for up to five minutes while the server sends nothing.
   In Node.js, they failed with "Request timed out" after five seconds, which is the default of Node
   ([#244](https://github.com/johnhenry/isomorphic-jj/issues/244)).
+- One `undo()` takes back one operation, also when another process or instance worked on the repository
+  in between. It could take back several, as a new operation named an old one as its parent. A log that
+  already has such parents is read as if they were right
+  ([#238](https://github.com/johnhenry/isomorphic-jj/issues/238)).
 
 ## 2.5.0 — 2026-12-31 — Calls at the same moment keep every change, and the past as it was
 
