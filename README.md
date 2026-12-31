@@ -1170,7 +1170,6 @@ repositories you point it at.
   `STORAGE_WRITE_FAILED`, after they tried for up to five seconds. The methods that only read go on, and write nothing:
   they do not record what is new on disk. When a command ran with `sudo`,
   `.jj/repo/lock` can belong to root: give it back to its owner with `chown`.
-  Do not run `init()` twice at the same moment: it does not take the lock.
   Methods of one instance that you call at the same moment, for example with
   `Promise.all()`, wait for each other too. Those that only read run together.
   What a merge driver of yours calls runs in the middle of the merge. A call

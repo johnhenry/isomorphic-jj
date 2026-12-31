@@ -5003,6 +5003,8 @@ export async function createJJ(options) {
       // Otherwise, initialize without Git backend (mock backend, etc.)
       await assertNotInitialized();
       await storage.init();
+      await lock.begin();
+      await assertNotInitialized(); // Another one can have made it meanwhile
 
       // Initialize user config first
       await userConfig.init({
@@ -9808,6 +9810,8 @@ export async function createJJ(options) {
         await gitBackend.checkRepository?.();
         await assertHeadIsThere();
         await storage.init();
+        await lock.begin();
+        await assertNotInitialized(); // Another one can have made it meanwhile
 
         // Initialize Git backend
         await gitBackend.init({
