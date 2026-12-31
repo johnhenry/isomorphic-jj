@@ -10,7 +10,8 @@ import { generateOperationId } from '../utils/id-generation.js';
 const LOG_PATH = 'repo/op_log/oplog.jsonl';
 
 /** How the operations are described that leave the working copy where it is. */
-const STAYS = /^(bookmark|tag|git (remote|fetch|push)|abandon operation|\w+ (\d+ stale )?workspace) ?/;
+const STAYS =
+  /^(bookmark|tag|git (remote|fetch|push)|abandon operation|\w+ (\d+ stale )?workspace) ?/;
 
 export class OperationLog {
   /**
@@ -54,9 +55,9 @@ export class OperationLog {
 
     // Up to 2.5.0, these could record an older working copy, when another process had moved it
     // (issue #245). Not for those that come before an abandoned one, as that may have moved it.
-    const abandoned = lines.findLastIndex((op) => op.metadata?.abandonedOperation);
+    const abandoned = lines.findLastIndex((/** @type {any} */ op) => op.metadata?.abandonedOperation);
     const earlier = new Set();
-    lines.forEach((/** @type {any} */ { view, description, eventType }, i) => {
+    lines.forEach((/** @type {any} */ { view, description, eventType }, /** @type {number} */ i) => {
       const before = lines[i - 1]?.view?.workingCopy;
       const isOld = view && view.workingCopy !== before && earlier.has(view.workingCopy);
       if (i > abandoned && before && isOld && !eventType && STAYS.test(description)) {

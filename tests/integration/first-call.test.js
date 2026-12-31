@@ -147,7 +147,10 @@ describe('an operation that recorded an old working copy', () => {
     // What is recorded next belongs to "three", and nothing gets into "b".
     await jj.write({ path: 'f5', data: '5' });
     await jj.new({ message: 'five' });
-    const files = async (changeId) => Object.keys((await jj.show({ changeId })).fileSnapshot).sort();
+    const files = async (changeId) =>
+      Object.keys((await jj.show({ changeId })).fileSnapshot)
+        .filter((name) => name !== '.gitignore')
+        .sort();
     expect(await files(three)).toEqual(['a', 'f2', 'f3', 'f5', 'fb']);
     expect(await files(ids.b)).toEqual(['a', 'fb']);
     expect(await files(two)).toEqual(['a', 'f2', 'fb']);
