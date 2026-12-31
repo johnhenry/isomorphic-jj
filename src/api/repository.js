@@ -2225,18 +2225,19 @@ export async function createJJ(options) {
 
   /**
    * @param {any} change
+   * @param {Record<string, any>} [past] - Changes as they were, to take instead
    * @returns {Promise<boolean>} Whether it does nothing, as in jj: it has the files, their
    *   modes and the submodules of its parents, merged
    */
-  const isEmptyChange = async (change) => {
+  const isEmptyChange = async (change, past) => {
     // A change imported from Git has its history in the commit only.
     const parents = change.parents?.length ? madeFrom(change) : change.importedParents || [];
-    const before = await mergeParents(parents, { id: change.changeId });
+    const before = await mergeParents(parents, { id: change.changeId, past });
     if (!isSameContent(await contentOf(change), before)) return false;
     // Without a commit, nothing can have changed a submodule.
     if (!gitBackend?.readCommitFiles || !isCommitId(change.commitId)) return true;
     const now = await commitFiles.submodulesIn(change.commitId);
-    const { submodules } = await mergeParents(parents, { complete: true });
+    const { submodules } = await mergeParents(parents, { complete: true, past });
     return Object.keys({ ...now, ...submodules }).every(
       (name) => now[name]?.oid === submodules[name]?.oid
     );
@@ -3374,6 +3375,39 @@ export async function createJJ(options) {
   };
 
   /**
+   * @param {Iterable<string>} seeds - Change IDs
+   * @returns {Set<string>} These and their ancestors
+   */
+  const withAncestors = (seeds) => {
+    const seen = new Set();
+    const stack = [...seeds];
+    while (stack.length > 0) {
+      const id = /** @type {string} */ (stack.pop());
+      if (seen.has(id)) continue;
+      seen.add(id);
+      for (const parent of graph.getParents(id)) stack.push(parent);
+    }
+    return seen;
+  };
+
+  /**
+   * @param {any[]} ops - All operations, the oldest first
+   * @param {any} targetOp
+   * @returns {Set<string>} The changes that the operations up to this one name, and those below
+   */
+  const knownAt = (ops, targetOp) => {
+    const seeds = new Set();
+    for (const op of ops.slice(0, ops.findIndex((o) => o.id === targetOp.id) + 1)) {
+      const view = op.view || {};
+      for (const id of view.heads || []) seeds.add(id);
+      if (view.workingCopy) seeds.add(view.workingCopy);
+      for (const id of Object.keys(op.changeSnapshot || {})) seeds.add(id);
+      for (const id of op.createdChanges || []) seeds.add(id);
+    }
+    return withAncestors(seeds);
+  };
+
+  /**
    * Changes that `operations.restore(targetOp)` must hide (issue #56): every
    * change created after `targetOp` (i.e. not among the heads / working copy /
    * touched changes recorded up to targetOp, nor their ancestors) that is not
@@ -3387,34 +3421,13 @@ export async function createJJ(options) {
    */
   const computeRestoreHiddenChanges = async (ops, targetOp) => {
     await graph.load();
-    const ancestorsOf = (/** @type {Iterable<string>} */ seeds) => {
-      const seen = new Set();
-      const stack = [...seeds];
-      while (stack.length > 0) {
-        const id = /** @type {string} */ (stack.pop());
-        if (seen.has(id)) continue;
-        seen.add(id);
-        for (const parent of graph.getParents(id)) stack.push(parent);
-      }
-      return seen;
-    };
-
-    const targetIndex = ops.findIndex((o) => o.id === targetOp.id);
-    const knownSeeds = new Set();
-    for (const op of ops.slice(0, targetIndex + 1)) {
-      const view = op.view || {};
-      for (const id of view.heads || []) knownSeeds.add(id);
-      if (view.workingCopy) knownSeeds.add(view.workingCopy);
-      for (const id of Object.keys(op.changeSnapshot || {})) knownSeeds.add(id);
-      for (const id of op.createdChanges || []) knownSeeds.add(id);
-    }
-    const known = ancestorsOf(knownSeeds);
+    const known = knownAt(ops, targetOp);
 
     const roots = new Set([workingCopy.getCurrentChangeId()]);
     await bookmarks.load();
     for (const bookmark of await bookmarks.list()) roots.add(bookmark.changeId);
     for (const tag of await tags.list()) roots.add(tag.changeId);
-    const reachable = ancestorsOf(roots);
+    const reachable = withAncestors(roots);
 
     const hidden = new Set(
       ((targetOp.view && targetOp.view.hiddenChanges) || []).filter(
@@ -4717,6 +4730,111 @@ export async function createJJ(options) {
   // Create revset engine with the middleware-wrapped graph (v0.4: added bookmarkStore)
   const revset = new RevsetEngine(graph, workingCopy, userConfig, bookmarks, tags, oplog);
   revset.isEmptyChange = (change) => isEmptyChange(change);
+
+  /**
+   * What log() returns.
+   *
+   * @param {RevsetEngine} engine - For now, or for a time in the past
+   * @param {Record<string, any>} args - `revset`, `count`, `offset` and `limit`
+   * @returns {Promise<any>}
+   */
+  const pickLog = async (engine, args) => {
+    const revsetExpr = args.revset || 'all()';
+    const changeIds = await engine.evaluate(revsetExpr);
+
+    // If count mode, return count early (v0.36.0 feature)
+    if (args.count) {
+      return changeIds.length;
+    }
+
+    let changes = [];
+    for (const changeId of changeIds) {
+      const change = await engine.graph.getChange(changeId);
+      if (change) {
+        changes.push(change);
+      }
+    }
+
+    // Sort by topological order (children before parents), then by timestamp
+    // This matches jj's default log behavior
+    changes.sort((a, b) => {
+      // Primary: Topological order - children (descendants) before parents
+      const aIsParentOfB = b.parents && b.parents.includes(a.changeId);
+      const bIsParentOfA = a.parents && a.parents.includes(b.changeId);
+
+      if (aIsParentOfB) return 1; // a is parent of b, so b comes first
+      if (bIsParentOfA) return -1; // b is parent of a, so a comes first
+
+      // Secondary: Sort by timestamp descending (newest first)
+      const aTime = new Date(a.timestamp).getTime();
+      const bTime = new Date(b.timestamp).getTime();
+      return bTime - aTime;
+    });
+
+    if (args.offset > 0) changes = changes.slice(args.offset);
+
+    // Apply limit if specified
+    if (args.limit) {
+      changes = changes.slice(0, args.limit);
+    }
+
+    return changes;
+  };
+
+  /**
+   * The changes, bookmarks, tags and `@` right after an operation, in memory only.
+   *
+   * @param {any} targetOp
+   * @returns {Promise<RevsetEngine>}
+   */
+  const lookBack = async (targetOp) => {
+    await graph.load();
+    await oplog.load();
+    const ops = await oplog.list();
+    const { changeSnapshotToApply, createdChanges, stateBefore } = await computeGraphReversal(
+      ops,
+      targetOp
+    );
+
+    const past = new ChangeGraph(storage);
+    past.load = async () => {};
+    past.nodes = new Map([...baseGraph.nodes, ...Object.entries(changeSnapshotToApply)]);
+    for (const key of createdChanges) past.nodes.delete(key);
+    // Operations of 1.15.0 and earlier do not say which changes they made, and nobody knows
+    // that any more of one that was abandoned.
+    const index = ops.findIndex((op) => op.id === targetOp.id);
+    const later = ops.slice(index + 1);
+    if (later.some((op) => !op.stateBefore || op.metadata?.abandonedOperation)) {
+      const known = knownAt(ops, targetOp);
+      for (const [key, change] of past.nodes) {
+        if (!known.has(change.changeId)) past.nodes.delete(key);
+      }
+    }
+
+    const bookmarksThen = stateBefore[BOOKMARKS_PATH];
+    const pastBookmarks = new BookmarkStore(
+      bookmarksThen ? /** @type {any} */ ({ read: async () => bookmarksThen }) : storage
+    );
+    const pastTags = new TagStore(fs, `${dir}/.jj`);
+    const tagsThen = stateBefore[TAGS_PATH];
+    if (tagsThen) {
+      pastTags.load = async () => {
+        pastTags.tracking = tagsThen.tracked || {};
+        return tagsThen.tags;
+      };
+    }
+    const engine = new RevsetEngine(
+      past,
+      /** @type {any} */ ({ getCurrentChangeId: () => targetOp.view?.workingCopy }),
+      userConfig,
+      pastBookmarks,
+      pastTags,
+      /** @type {any} */ ({ getHeadOperation: async () => targetOp })
+    );
+    const records = Object.fromEntries(past.nodes);
+    engine.isEmptyChange = (/** @type {any} */ change) => isEmptyChange(change, records);
+    return engine;
+  };
 
   /**
    * The one change a caller named: a change ID, a tag or bookmark name, the beginning of a
@@ -6643,46 +6761,7 @@ export async function createJJ(options) {
       await graph.load();
       await workingCopy.load();
 
-      const revsetExpr = args.revset || 'all()';
-      const changeIds = await revset.evaluate(revsetExpr);
-
-      // If count mode, return count early (v0.36.0 feature)
-      if (args.count) {
-        return changeIds.length;
-      }
-
-      let changes = [];
-      for (const changeId of changeIds) {
-        const change = await graph.getChange(changeId);
-        if (change) {
-          changes.push(change);
-        }
-      }
-
-      // Sort by topological order (children before parents), then by timestamp
-      // This matches jj's default log behavior
-      changes.sort((a, b) => {
-        // Primary: Topological order - children (descendants) before parents
-        const aIsParentOfB = b.parents && b.parents.includes(a.changeId);
-        const bIsParentOfA = a.parents && a.parents.includes(b.changeId);
-
-        if (aIsParentOfB) return 1; // a is parent of b, so b comes first
-        if (bIsParentOfA) return -1; // b is parent of a, so a comes first
-
-        // Secondary: Sort by timestamp descending (newest first)
-        const aTime = new Date(a.timestamp).getTime();
-        const bTime = new Date(b.timestamp).getTime();
-        return bTime - aTime;
-      });
-
-      if (args.offset > 0) changes = changes.slice(args.offset);
-
-      // Apply limit if specified
-      if (args.limit) {
-        changes = changes.slice(0, args.limit);
-      }
-
-      return changes;
+      return await pickLog(revset, args);
     },
 
     /**
@@ -6692,11 +6771,18 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Detailed change information
      */
     async show(args = {}) {
-      const named = ['change', 'changeId'].filter((name) => name in args);
-      // Not `@` for a variable that has nothing in it.
-      if (named.some((name) => !args[name])) {
-        throw new JJError('INVALID_ARGUMENT', `Missing ${named[0]} argument`, {
+      const isObject = args !== null && typeof args === 'object';
+      const named = isObject ? ['change', 'changeId'].filter((name) => name in args) : [];
+      // Not `@` for a variable that has nothing in it, or for a name that is not known.
+      const isEmpty = isObject && Object.keys(args).length === 0;
+      if (named.some((name) => !args[name]) || (named.length === 0 && !isEmpty)) {
+        throw new JJError('INVALID_ARGUMENT', `Missing ${named[0] || 'change'} argument`, {
           suggestion: 'Provide { change: changeId }, or nothing for the working copy',
+        });
+      }
+      if (named.length === 2 && args.change !== args.changeId) {
+        throw new JJError('INVALID_ARGUMENT', '`change` and `changeId` name two changes', {
+          suggestion: 'Provide one of them',
         });
       }
       args = { change: args.change || args.changeId || '@' };
@@ -7441,22 +7527,10 @@ export async function createJJ(options) {
 
         // Create a read-only view at this operation
         return {
-          async log(_logArgs = {}) {
-            // Get changes that existed at this operation
-            await alone(() => graph.load(), true);
-            const allChanges = await graph.getAllChanges();
-
-            // Filter to changes that existed before or at this operation
-            const opIndex = ops.indexOf(targetOp);
-            const validChanges = allChanges.filter((/** @type {any} */ change) => {
-              // Check if this change was created before this operation
-              const changeOps = ops.filter(
-                (op) => op.view && op.view.heads && op.view.heads.includes(change.changeId)
-              );
-              return changeOps.length > 0 && ops.indexOf(changeOps[0]) <= opIndex;
-            });
-
-            return validChanges;
+          async log(/** @type {Record<string, any>} */ logArgs = {}) {
+            const found = await alone(async () => pickLog(await lookBack(targetOp), logArgs), true);
+            // The records of the operation log are not for the caller to change.
+            return structuredClone(found);
           },
 
           async status() {

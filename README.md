@@ -186,7 +186,7 @@ isomorphic-jj v1.0 achieves **complete JJ CLI semantic compatibility** while mai
 - **`bookmark(name)`** - Exact bookmark lookup (vs `bookmarks()` for patterns)
 
 ### Complete Workspace Operations
-- **`workspace.rename()`** - Rename workspaces by ID or name
+- **`workspace.rename()`** - Rename workspaces by ID
 - **`workspace.root()`** - Get workspace root directory
 - **`workspace.updateStale()`** - Update workspaces pointing to abandoned changes
 
@@ -560,9 +560,10 @@ await jj.undo();
 // Undo again to go back one more operation
 await jj.undo();
 
-// Time travel to any past state (ops is oldest first)
-const historical = await jj.operations.at({ operation: ops[0].operation });
-const oldLog = await historical.log({ revset: 'all()' });
+// Look at any past state. The newest operation is first
+const [, before] = await jj.operations.list();
+const historical = await jj.operations.at({ operation: before.id });
+const oldLog = await historical.log({ limit: 10 }); // the options of jj.log()
 ```
 
 ### Git Interoperability
@@ -802,7 +803,7 @@ const all = await jj.workspace.list();
 // ✨ NEW in v1.0: Complete workspace operations
 // Rename workspace
 await jj.workspace.rename({
-  workspace: workspace.id,  // or workspace name
+  workspace: workspace.id,
   newName: 'renamed-feature'
 });
 
