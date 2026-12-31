@@ -560,9 +560,10 @@ await jj.undo();
 // Undo again to go back one more operation
 await jj.undo();
 
-// Time travel to any past state (ops is oldest first)
-const historical = await jj.operations.at({ operation: ops[0].operation });
-const oldLog = await historical.log();
+// Look at any past state. The newest operation is first
+const [, before] = await jj.operations.list();
+const historical = await jj.operations.at({ operation: before.id });
+const oldLog = await historical.log({ limit: 10 }); // the options of jj.log()
 ```
 
 ### Git Interoperability

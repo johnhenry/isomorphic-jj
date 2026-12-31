@@ -2296,6 +2296,36 @@ console.log(`By: ${op.user.name} at ${op.timestamp}`);
 
 ---
 
+### `jj.operations.at(options)`
+Look at the repository as it was right after an operation. Nothing changes.
+
+**CLI equivalent**: `jj --at-operation`
+
+**Parameters**:
+```typescript
+{
+  operation: string;     // Operation ID
+}
+```
+
+**Returns**: `Promise<{ log, status }>`
+
+- `log(options?)` takes the options of `jj.log()`, and gives the changes as they were then. `@`, bookmarks
+  and tags in `revset` are those of that time too.
+- `status()` gives `{ workingCopy, operation, timestamp, description }`. `workingCopy` is a change ID.
+
+An operation that `operations.abandon()` removed can no longer be taken back, so what it did shows up in
+earlier ones too. The same goes for bookmarks and tags that 1.15.0 or earlier changed.
+
+**Example**:
+```javascript
+const [, before] = await jj.operations.list(); // the newest one is first
+const past = await jj.operations.at({ operation: before.id });
+const changes = await past.log({ revset: 'mine()', limit: 5 });
+```
+
+---
+
 ### `jj.operations.diff(options)`
 Compare repository state between two operations.
 
