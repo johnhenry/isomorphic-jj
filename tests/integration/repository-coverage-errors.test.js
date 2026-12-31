@@ -351,7 +351,9 @@ describe('repository.js coverage — errors & aliases', () => {
     });
 
     it('show throws for a change that is undefined', async () => {
-      await expect(jj.show({ change: undefined })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+      await expect(jj.show({ change: undefined })).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT',
+      });
     });
 
     it('show throws CHANGE_NOT_FOUND for unknown change', async () => {

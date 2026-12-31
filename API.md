@@ -857,21 +857,17 @@ Move a change to a new parent. The changes above it follow.
 **Parameters**:
 ```typescript
 {
-  source: string;        // ID of the change (also `changeId` or `from`)
-  destination: string;   // ID of the new parent (also `newParent` or `to`)
+  source: string;        // Change ID, name or revset for one change (also `changeId` or `from`)
+  destination: string;   // The new parent, given the same way (also `newParent` or `to`)
 }
 ```
 
 **Returns**: `Promise<Change & { conflicts: Conflict[] }>`
 
-Both are whole change IDs, and not names or `@`: `INVALID_CHANGE_ID`.
-
 **Example**:
 ```javascript
 // Rebase the current change onto main
-const { workingCopy } = await jj.status();
-const { changeId } = await jj.show({ change: 'main' });
-await jj.rebase({ source: workingCopy.changeId, destination: changeId });
+await jj.rebase({ source: '@', destination: 'main' });
 ```
 
 ---
@@ -1041,12 +1037,14 @@ Make changes siblings (parallel branches).
 **Returns**: `Promise<{ parallelized: object[], parent: string, conflicts?: Conflict[] }>`
 
 `parallelized` has `{ changeId, oldParents, newParent }` for each change, or
-`{ changeId, alreadyParallel: true }`. All of these are whole change IDs.
+`{ changeId, alreadyParallel: true }`.
 
 **Example**:
 ```javascript
-// IDs of changes
-await jj.parallelize({ changes: [one, two, three] });
+await jj.parallelize({
+  changes: ['feature-1', 'feature-2', 'feature-3'],
+  parent: 'main'
+});
 ```
 
 ---
@@ -2462,7 +2460,7 @@ Show the operations in which a change was the working copy or a head, the newest
 **Parameters**:
 ```typescript
 {
-  changeId?: string;     // ID of the change (default: all operations)
+  changeId?: string;     // The change (default: all operations)
   limit?: number;        // Maximum operations
 }
 ```
