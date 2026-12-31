@@ -4,14 +4,23 @@
 
 ### Fixed
 
-- `bookmark.delete()`, `tag.set()`, `git.fetch()`, `git.push()` and about 20 other methods can be the first
-  call on an instance. They threw `WORKING_COPY_NOT_LOADED`, many of them after they had done their work,
-  and `undo()` could not take that back
-  ([#245](https://github.com/johnhenry/isomorphic-jj/issues/245)).
+- One `undo()` takes back one operation, also when another process or instance worked on the repository
+  in between. It could take back several, as a new operation named an old one as its parent. A log that
+  already has such parents is read as if they were right
+  ([#238](https://github.com/johnhenry/isomorphic-jj/issues/238)).
 - A busy instance lets others at the repository. One that always had another call waiting never released
   the lock, and a second process threw `LOCKED` after its `lockTimeout`. After three seconds, it releases
   the lock now for about 0.2 seconds between two methods
   ([#239](https://github.com/johnhenry/isomorphic-jj/issues/239)).
+- `bookmark.delete()`, `tag.set()`, `git.fetch()`, `git.push()` and about 20 other methods can be the first
+  call on an instance. They threw `WORKING_COPY_NOT_LOADED`, many of them after they had done their work,
+  and `undo()` could not take that back
+  ([#245](https://github.com/johnhenry/isomorphic-jj/issues/245)).
+- Bookmarks, tags and remotes no longer record an old working copy after another process moved it. A later
+  `undo()` or `redo()` then put `@` on another change, whose next command took over the files on disk. A log
+  that has such entries already is read as if they were right. If changes are missing from `log()` after an
+  `undo()` and `redo()` in 2.5.0 or earlier, call `operations.restore()` with the operation before that
+  `undo()` ([#245](https://github.com/johnhenry/isomorphic-jj/issues/245)).
 
 ## 2.5.0 — 2026-12-31 — Calls at the same moment keep every change, and the past as it was
 

@@ -91,3 +91,103 @@ it('records the working copy that another instance moved', async () => {
   const [last] = await jj.operations.list({ limit: 1 });
   expect(last.view.workingCopy).toBe(changeId);
 });
+
+describe('an operation that recorded an old working copy', () => {
+  const logFile = () => path.join(dir, '.jj/repo/op_log/oplog.jsonl');
+  const linesOf = () => fs.readFileSync(logFile(), 'utf8').trim().split('\n').map(JSON.parse);
+  const names = async (jj) => (await jj.log()).map((one) => one.description).sort();
+  const at = async (jj) => (await jj.status()).workingCopy.changeId;
+  let two;
+  let jj;
+
+  /** "two" and "three" with a file each. An instance that knows neither makes a bookmark. */
+  const work = async (kind) => {
+    const first = await open();
+    await first.status();
+    jj = await open();
+    await jj.write({ path: 'fb', data: 'b' });
+    ({ changeId: two } = await jj.new({ message: 'two' }));
+    await jj.write({ path: 'f2', data: '2' });
+    const { changeId: three } = await jj.new({ message: 'three' });
+    await jj.write({ path: 'f3', data: '3' });
+    await first[kind].create({ name: 'new', changeId: two });
+    return three;
+  };
+  /** As 2.5.0 did. */
+  const damage = (withParent) => {
+    const lines = linesOf();
+    const old = lines.findLast((line) => line.view.workingCopy === ids.b);
+    const wrong = lines.find((line) => /^(bookmark|tag) create new/.test(line.description));
+    wrong.view.workingCopy = ids.b;
+    if (withParent) wrong.parents = [old.id];
+    fs.writeFileSync(logFile(), lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
+  };
+  /** An instance that believes the log, as 2.5.0 did. */
+  const openOld = async () => {
+    const one = await open();
+    one.oplog.load = async function () {
+      this.operations = await this.storage.readLines('repo/op_log/oplog.jsonl');
+      this.headOperationId = this.operations.at(-1).id;
+    };
+    return one;
+  };
+
+  it.each([
+    ['bookmark', false],
+    ['bookmark', true],
+    ['tag', false],
+    ['tag', true],
+  ])('%s: undo() and redo() keep @ and the files together (old log: %s)', async (kind, isOld) => {
+    const three = await work(kind);
+    await jj.new({ message: 'four' });
+    if (isOld) damage(false);
+    jj = await open();
+    await jj.undo(); // back to the bookmark
+    expect(await at(jj)).toBe(three);
+    // What is recorded next belongs to "three", and nothing gets into "b".
+    await jj.write({ path: 'f5', data: '5' });
+    await jj.new({ message: 'five' });
+    const files = async (changeId) => Object.keys((await jj.show({ changeId })).fileSnapshot).sort();
+    expect(await files(three)).toEqual(['a', 'f2', 'f3', 'f5', 'fb']);
+    expect(await files(ids.b)).toEqual(['a', 'fb']);
+    expect(await files(two)).toEqual(['a', 'f2', 'fb']);
+  });
+
+  it.each([false, true])('redo() of the bookmark brings @ back (old log: %s)', async (isOld) => {
+    const three = await work('bookmark');
+    if (isOld) damage(false);
+    jj = await open();
+    await jj.undo();
+    expect(await at(jj)).toBe(three);
+    await jj.redo();
+    expect(await at(jj)).toBe(three);
+    expect(await names(jj)).toEqual(expect.arrayContaining(['b', 'three', 'two']));
+  });
+
+  it('redo() shows the changes again that an earlier version hid', async () => {
+    const three = await work('bookmark');
+    const all = await names(jj);
+    damage(true);
+    await (await openOld()).undo();
+    jj = await open();
+    expect(await names(jj)).not.toContain('three');
+    await jj.redo();
+    expect(await names(jj)).toEqual(all);
+    expect(await at(jj)).toBe(three);
+    expect(fs.existsSync(path.join(dir, 'f3'))).toBe(true);
+  });
+
+  it('is not changed when the operation that moved @ was abandoned', async () => {
+    const { changeId } = await (await open()).new({ message: 'c' });
+    jj = await open();
+    const [moved] = await jj.operations.list({ limit: 1 });
+    await jj.edit({ changeId: ids.b });
+    await jj.edit({ changeId });
+    const [again] = await jj.operations.list({ limit: 1 });
+    await jj.bookmark.create({ name: 'new', changeId: ids.b });
+    await jj.operations.abandon({ operation: again.id });
+    const views = (await (await open()).operations.list()).map((one) => one.view.workingCopy);
+    expect(views.slice(0, 2)).toEqual([changeId, changeId]);
+    expect(moved.view.workingCopy).toBe(changeId);
+  });
+});

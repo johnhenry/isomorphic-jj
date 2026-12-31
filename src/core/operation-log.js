@@ -7,6 +7,11 @@
 import { JJError } from '../utils/errors.js';
 import { generateOperationId } from '../utils/id-generation.js';
 
+const LOG_PATH = 'repo/op_log/oplog.jsonl';
+
+/** How the operations are described that leave the working copy where it is. */
+const STAYS = /^(bookmark|tag|git (remote|fetch|push)|abandon operation|\w+ (\d+ stale )?workspace) ?/;
+
 export class OperationLog {
   /**
    * @param {Storage} storage - Storage manager instance
@@ -16,6 +21,10 @@ export class OperationLog {
     /** @type {any[]} */
     this.operations = [];
     this.headOperationId = null;
+    /** Of the file that `operations` is from. @type {string|null} */
+    this.version = null;
+    /** Those that named an older one as their parent, see load(). @type {Set<string>} */
+    this.relinked = new Set();
   }
 
   /**
@@ -25,17 +34,47 @@ export class OperationLog {
     this.operations = [];
     this.headOperationId = null;
 
-    await this.storage.write('repo/op_log/oplog.jsonl', '');
+    await this.storage.write(LOG_PATH, '');
   }
 
   /**
    * Load operation log from storage
    */
   async load() {
-    const lines = await this.storage.readLines('repo/op_log/oplog.jsonl');
+    const version = await this.storage.versionOf(LOG_PATH);
+    const lines = await this.storage.readLines(LOG_PATH);
 
+    // Each one follows the one before it. Up to 2.5.0, one could name an older parent when
+    // another process had added operations, and undo() took back all of those too (issue #238).
+    lines.forEach((/** @type {any} */ operation, /** @type {number} */ i) => {
+      const parents = i > 0 ? [lines[i - 1].id] : [];
+      if (operation.parents?.[0] !== parents[0]) this.relinked.add(operation.id);
+      operation.parents = parents;
+    });
+
+    // Up to 2.5.0, these could record an older working copy, when another process had moved it
+    // (issue #245). Not for those that come before an abandoned one, as that may have moved it.
+    const abandoned = lines.findLastIndex((op) => op.metadata?.abandonedOperation);
+    const earlier = new Set();
+    lines.forEach((/** @type {any} */ { view, description, eventType }, i) => {
+      const before = lines[i - 1]?.view?.workingCopy;
+      const isOld = view && view.workingCopy !== before && earlier.has(view.workingCopy);
+      if (i > abandoned && before && isOld && !eventType && STAYS.test(description)) {
+        view.workingCopy = before;
+      }
+      earlier.add(view?.workingCopy);
+    });
     this.operations = lines;
     this.headOperationId = lines.length > 0 ? lines[lines.length - 1].id : null;
+    this.version = version;
+  }
+
+  /**
+   * Load the log again when it is not the one in memory any more.
+   */
+  async refresh() {
+    const version = await this.storage.versionOf(LOG_PATH);
+    if (!version || version !== this.version) await this.load();
   }
 
   /**
@@ -45,10 +84,8 @@ export class OperationLog {
    * @returns {Promise<Record<string, any>>} Recorded operation with id
    */
   async recordOperation(operation) {
-    // Ensure operations are loaded
-    if (this.operations.length === 0 && this.headOperationId === null) {
-      await this.load();
-    }
+    // Another process can have added some. The parent of the new one is the last one there.
+    await this.refresh();
 
     // Set parent to current head
     if (this.headOperationId) {
@@ -84,7 +121,8 @@ export class OperationLog {
 
     // Append to log
     const line = JSON.stringify(fullOperation);
-    await this.storage.appendLine('repo/op_log/oplog.jsonl', line);
+    await this.storage.appendLine(LOG_PATH, line);
+    this.version = await this.storage.versionOf(LOG_PATH);
 
     // Update in-memory state
     this.operations.push(fullOperation);
@@ -99,9 +137,7 @@ export class OperationLog {
    * @returns {Promise<Array<any>>} Array of all operations (chronological order)
    */
   async list() {
-    if (this.operations.length === 0 && this.headOperationId === null) {
-      await this.load();
-    }
+    await this.refresh();
 
     return this.operations;
   }
@@ -112,9 +148,7 @@ export class OperationLog {
    * @returns {Promise<Object|null>} Latest operation or null if log is empty
    */
   async getHeadOperation() {
-    if (this.operations.length === 0 && this.headOperationId === null) {
-      await this.load();
-    }
+    await this.refresh();
 
     return this.operations.length > 0 ? this.operations[this.operations.length - 1] : null;
   }
@@ -128,9 +162,7 @@ export class OperationLog {
    * @returns {Promise<Object>} View from previous operation
    */
   async undo() {
-    if (this.operations.length === 0 && this.headOperationId === null) {
-      await this.load();
-    }
+    await this.refresh();
 
     if (this.operations.length === 0) {
       throw new JJError('NO_OPERATIONS_TO_UNDO', 'No operations to undo', {
@@ -166,9 +198,7 @@ export class OperationLog {
    * @returns {Promise<Object>} View from that operation
    */
   async getSnapshotAt(operationId) {
-    if (this.operations.length === 0 && this.headOperationId === null) {
-      await this.load();
-    }
+    await this.refresh();
 
     const operation = this.operations.find((op) => op.id === operationId);
 
@@ -189,9 +219,7 @@ export class OperationLog {
    * @returns {Promise<Object|null>} Operation or null if not found
    */
   async getOperation(operationId) {
-    if (this.operations.length === 0 && this.headOperationId === null) {
-      await this.load();
-    }
+    await this.refresh();
 
     return this.operations.find((op) => op.id === operationId) || null;
   }
@@ -206,9 +234,7 @@ export class OperationLog {
    * @returns {Promise<Object>} Result with abandoned operation and relinked children
    */
   async abandon(operationId) {
-    if (this.operations.length === 0 && this.headOperationId === null) {
-      await this.load();
-    }
+    await this.refresh();
 
     // Validate operationId
     if (!operationId) {
@@ -276,7 +302,8 @@ export class OperationLog {
     const content =
       this.operations.map((op) => JSON.stringify(op)).join('\n') +
       (this.operations.length > 0 ? '\n' : '');
-    await this.storage.write('repo/op_log/oplog.jsonl', content);
+    await this.storage.write(LOG_PATH, content);
+    this.version = await this.storage.versionOf(LOG_PATH);
 
     return {
       abandoned: operation,

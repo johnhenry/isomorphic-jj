@@ -7117,6 +7117,8 @@ export async function createJJ(options) {
         reversal.fileSnapshot &&
         head.eventType === 'redo' &&
         sinceUndo.every(isUndoOrRedo) &&
+        // The undo() before it can have gone further back than this one.
+        !oplog.relinked.has(targetOp.id) &&
         head.view?.fileSnapshot
       ) {
         // This goes back to where the redo started, so with what was edited there and no
@@ -7290,6 +7292,7 @@ export async function createJJ(options) {
         });
       }
 
+      const undone = undoOp;
       const targetOpId = undoOp.targetOpId || undoOp.undoneOpId;
       const targetOp = targetOpId && ops.find((op) => op.id === targetOpId);
       const redoneView = (targetOp && targetOp.view) || {};
@@ -7363,8 +7366,11 @@ export async function createJJ(options) {
       // undone stay hidden.
       const hiddenIn = (/** @type {any} */ op) => (op && op.view && op.view.hiddenChanges) || [];
       const landingOp = targetOp && ops.find((op) => op.id === targetOp.parents[0]);
+      // One of 2.5.0 or earlier can have taken back more than one operation (issue #238).
+      const hiddenBefore = hiddenIn(ops[ops.indexOf(undone) - 1]);
       const shown = new Set([
         ...((targetOp && targetOp.createdChanges) || []),
+        ...hiddenIn(undone).filter((/** @type {string} */ id) => !hiddenBefore.includes(id)),
         ...hiddenIn(landingOp),
       ]);
       const hiddenChanges = [
