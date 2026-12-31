@@ -51,6 +51,18 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+it('throws for two different sides, and changes nothing', async () => {
+  const conflictId = await setUp('mine\n', 'other\n');
+  const before = read('f');
+  await expect(
+    jj.conflicts.resolve({ conflictId, resolution: 'ours', strategy: 'theirs' })
+  ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  expect(read('f')).toEqual(before);
+  expect(await jj.conflicts.list()).toHaveLength(1);
+  await jj.conflicts.resolve({ conflictId, resolution: 'ours', strategy: 'ours' });
+  expect(read('f').toString()).toBe('mine\n');
+});
+
 describe.each([
   ['ours', 'mine\n'],
   ['theirs', 'other\n'],

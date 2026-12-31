@@ -111,9 +111,7 @@ describe('History Operations Integration', () => {
       const log = await jj.log({ revset: 'empty()' });
 
       expect(log.length).toBeGreaterThan(0);
-      log.forEach((change) => {
-        expect(change.tree).toBe('0000000000000000000000000000000000000000');
-      });
+      expect(log.map((change) => change.description)).toContain('Empty change');
     });
 
     it('should handle all() revset', async () => {

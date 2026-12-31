@@ -2198,6 +2198,23 @@ export async function createJJ(options) {
     );
 
   /**
+   * @param {any} change
+   * @returns {Promise<boolean>} Whether it does nothing, as in jj: it has the files, their
+   *   modes and the submodules of its parents, merged
+   */
+  const isEmptyChange = async (change) => {
+    const before = await mergeParents(change.parents || [], { id: change.changeId });
+    if (!isSameContent(await contentOf(change), before)) return false;
+    // Without a commit, nothing can have changed a submodule.
+    if (!gitBackend?.readCommitFiles || !isCommitId(change.commitId)) return true;
+    const now = await commitFiles.submodulesIn(change.commitId);
+    const { submodules } = await mergeParents(change.parents || [], { complete: true });
+    return Object.keys({ ...now, ...submodules }).every(
+      (name) => now[name]?.oid === submodules[name]?.oid
+    );
+  };
+
+  /**
    * @param {string|undefined} old
    * @param {string|undefined} ours
    * @param {string|undefined} theirs
@@ -4646,6 +4663,7 @@ export async function createJJ(options) {
 
   // Create revset engine with the middleware-wrapped graph (v0.4: added bookmarkStore)
   const revset = new RevsetEngine(graph, workingCopy, userConfig, bookmarks, tags, oplog);
+  revset.isEmptyChange = (change) => isEmptyChange(change);
 
   /**
    * The one change a caller named: a change ID, a tag or bookmark name, the beginning of a
@@ -6505,9 +6523,7 @@ export async function createJJ(options) {
       ).length;
 
       // Count empty commits
-      const emptyCommits = all.filter(
-        (/** @type {any} */ c) => c.tree === '0000000000000000000000000000000000000000'
-      ).length;
+      const emptyCommits = (await revset.evaluate('empty()')).length;
 
       // Count abandoned
       const abandonedCount = all.filter((/** @type {any} */ c) => c.abandoned).length;
@@ -10815,6 +10831,13 @@ export async function createJJ(options) {
 
         // As a word, it is the side (issue #209).
         if (STRATEGIES.includes(args.resolution)) {
+          if (args.strategy && args.strategy !== args.resolution) {
+            throw new JJError(
+              'INVALID_ARGUMENT',
+              `The resolution is "${args.resolution}" and the strategy "${args.strategy}"`,
+              { suggestion: 'Pass only one of them' }
+            );
+          }
           args = { conflictId: args.conflictId, strategy: args.resolution };
         }
 
@@ -13217,7 +13240,8 @@ export async function createJJ(options) {
       await workingCopy.load();
 
       const offset = args.offset || 1;
-      let currentChangeId = workingCopy.getCurrentChangeId();
+      const from = workingCopy.getCurrentChangeId();
+      let currentChangeId = from;
 
       // Move backward 'offset' times
       for (let i = 0; i < offset; i++) {
@@ -13238,7 +13262,7 @@ export async function createJJ(options) {
       await jj.edit({ changeId: currentChangeId });
 
       return {
-        from: workingCopy.getCurrentChangeId(),
+        from,
         to: currentChangeId,
         changeId: currentChangeId, // Add for convenience
         offset,

@@ -1167,6 +1167,8 @@ repositories you point it at.
   process that does nothing for 30 seconds in the middle of a method, because
   it is suspended or busy, counts as gone. Where `.jj` cannot be written, there
   is no lock, and on a full disk the methods that only read go on without it.
+  With `createJJ({ followHead: true })` and a `HEAD` that Git has moved, they
+  fail there too, as they have to record the new change first.
   `git.fetch()`, `git.push()` and `git.clone()` do not hold it while
   they use the network.
 - **No allowlisting of untrusted repository content.** Cloning or importing
