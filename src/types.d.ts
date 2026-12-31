@@ -150,8 +150,12 @@ export interface View {
  * What `operations.at()` gives: the repository as it was then, to look at
  */
 export interface PastRepository {
-  /** All changes of that time. There are no options. */
-  log(): Promise<Change[]>;
+  /**
+   * What {@link JJ.log} gave then: the changes with the description, the files and the parents
+   * of that time. `@`, bookmarks and tags in `revset` are those of that time too.
+   */
+  log(opts?: LogOptions & { count?: false }): Promise<Change[]>;
+  log(opts: LogOptions & { count: true }): Promise<number>;
   status(): Promise<{
     workingCopy: ChangeID;
     operation: OperationID;
