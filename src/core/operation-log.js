@@ -74,7 +74,7 @@ export class OperationLog {
    */
   correct(lines) {
     // Not before an abandoned one, which may have moved it.
-    const abandoned = lines.findLastIndex((op) => op.metadata?.abandonedOperation);
+    const abandoned = lines.map((op) => Boolean(op.metadata?.abandonedOperation)).lastIndexOf(true);
     const earlier = new Set();
     /** Where it is, if that is sure. @type {string|undefined} */
     let known;
