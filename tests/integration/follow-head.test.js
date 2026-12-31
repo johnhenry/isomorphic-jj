@@ -362,6 +362,7 @@ it('two instances at the same moment follow once', async () => {
   commit('three');
   await Promise.all([first.log(), jj.log(), first.status(), jj.status()]);
   await open();
+  await jj.log();
   expect(await follows()).toBe(1);
   expect((await parent()).commitId).toBe(head());
   expect(fs.readdirSync(path.join(dir, '.jj/repo/lock'))).toEqual([]);
