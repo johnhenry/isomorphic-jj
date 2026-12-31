@@ -101,7 +101,11 @@ it('placeFinder() takes what fits with the others', () => {
 
 it('placeFinder() can take names that differ in case for one', () => {
   const names = ['d/f/g', 'd/f', 'd/x', 'A/b'];
-  expect(names.filter(placeFinder(['D/f', 'a']).take)).toEqual(names);
+  expect(names.filter(placeFinder(['D/f', 'a']).take)).toEqual([
+    'd/f/g',
+    'd/x',
+    'A/b',
+  ]);
   const { take } = placeFinder(['D/f', 'a'], (name) => name.toLowerCase());
   expect(names.filter(take)).toEqual(['d/f', 'd/x']);
 });
