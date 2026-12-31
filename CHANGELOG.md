@@ -7,7 +7,9 @@
 - A lock for the repository. When two processes, or two instances in one, work on it at the same
   moment, the second one waits, and throws `LOCKED` after a minute
   (`createJJ({ lockTimeout })`). A lock that a killed process left is removed. When the filesystem
-  fails for more than five seconds, for example with too many open files, that is `LOCKED` too
+  fails for more than five seconds, for example with too many open files, that is `LOCKED` too. On a
+  full disk, methods that only read go on without the lock, and the others throw
+  `STORAGE_WRITE_FAILED` at once
   ([#146](https://github.com/johnhenry/isomorphic-jj/issues/146)).
 
 ## 2.3.0 — 2026-12-31 — Undo, sparse patterns and conflicts as in jj

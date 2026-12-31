@@ -20,6 +20,8 @@ const SILENT = 30 * BEAT;
 const STEP = 100;
 /** How long to try again when the filesystem fails, for example with too many open files. */
 const PATIENCE = 5 * BEAT;
+/** The disk is full. */
+const FULL = ['ENOSPC', 'EDQUOT'];
 /** Nothing can be written there. */
 const DENIED = ['EROFS', 'EACCES', 'EPERM'];
 
@@ -57,7 +59,8 @@ export class RepositoryLock {
     this.timeout = timeout;
     /** How many methods run. They share the lock. */
     this.users = 0;
-    /** @type {Promise<string|null>|null} The file of the lock, null when there is none */
+    /** @type {Promise<string|JJError|null>|null} The file of the lock. An error when the disk is
+     *  too full for one, null when there is none for another reason */
     this.held = null;
     /** @type {Promise<void>} */
     this.released = Promise.resolve();
@@ -75,13 +78,15 @@ export class RepositoryLock {
    *
    * @template T
    * @param {() => Promise<T>} method
+   * @param {boolean} [isReading] - Go on without the lock when the disk is too full for it
    * @returns {Promise<T>}
    */
-  async run(method) {
+  async run(method, isReading = false) {
     this.users++;
     try {
       this.held ??= this.released.then(() => this.take());
-      await this.held;
+      const held = await this.held;
+      if (held instanceof JJError && !isReading) throw held;
       return await method();
     } finally {
       if (--this.users === 0) {
@@ -107,8 +112,8 @@ export class RepositoryLock {
   }
 
   /**
-   * @returns {Promise<string|null>} null when this repository cannot have a lock: there is none
-   *   yet, or nothing can be written there
+   * @returns {Promise<string|JJError|null>} null when this repository cannot have a lock: there
+   *   is none yet, or nothing can be written there. An error when the disk is full
    */
   async take() {
     const file = `${this.dir}/${randomHex(16)}`;
@@ -144,6 +149,13 @@ export class RepositoryLock {
           if (error.code === 'LOCKED') throw error;
           // Of guardMetadata(): it refuses to write anything in this .jj.
           if (error instanceof JJError) return null;
+          if (FULL.includes(error.code)) {
+            return new JJError('STORAGE_WRITE_FAILED', `The disk is full: ${error.message}`, {
+              path: this.dir,
+              originalError: error.message,
+              suggestion: 'Nothing was changed. Make room, and try again',
+            });
+          }
           // Windows says so for a moment too, while another program looks at a file.
           if (DENIED.includes(error.code)) {
             if (error.code === 'EROFS' || this.isDenied || ++denied > 2) {
@@ -282,9 +294,9 @@ export class RepositoryLock {
     return file;
   }
 
-  /** @param {string|null} file */
+  /** @param {string|JJError|null} file */
   async release(file) {
-    if (file === null) return;
+    if (typeof file !== 'string') return;
     this.isBeating = false;
     clearTimeout(this.timer);
     await this.beating; // which would make the file again

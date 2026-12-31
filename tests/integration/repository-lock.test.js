@@ -125,6 +125,32 @@ it('is given back when a method fails, and is none where nothing can be written'
   expect(await (await open({ fs: readOnly })).log()).toHaveLength(1);
 });
 
+it.each(['ENOSPC', 'EDQUOT'])('on a full disk (%s), one can read', async (code) => {
+  let isFull = true;
+  const refuse = (name) => async (...args) => {
+    if (isFull) throw Object.assign(new Error(code), { code });
+    return fs.promises[name](...args);
+  };
+  const promises = { ...fs.promises, writeFile: refuse('writeFile'), mkdir: refuse('mkdir') };
+  jj = await open({ fs: { ...fs, promises } });
+  const start = Date.now();
+  expect(await jj.log()).toHaveLength(1);
+  await jj.status();
+  expect(await jj.bookmark.list()).toEqual([]);
+  expect(await jj.operations.list()).not.toHaveLength(0);
+  await expect(jj.bookmark.create({ name: 'b' })).rejects.toMatchObject({
+    code: 'STORAGE_WRITE_FAILED',
+    message: expect.stringContaining(code),
+  });
+  // Not together with one that reads either.
+  const [, made] = await Promise.allSettled([jj.log(), jj.new({ message: 'x' })]);
+  expect(made).toMatchObject({ status: 'rejected', reason: { code: 'STORAGE_WRITE_FAILED' } });
+  expect(Date.now() - start).toBeLessThan(4000); // not after waiting for the disk
+  isFull = false;
+  await jj.bookmark.create({ name: 'b' });
+  expect(await jj.log({ revset: 'all()' })).toHaveLength(1);
+});
+
 it('holds the lock during a long method, with a new content each second', async () => {
   const seen = new Set();
   const slow = {

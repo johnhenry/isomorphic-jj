@@ -13788,13 +13788,26 @@ export async function createJJ(options) {
   // One process at a time, also for the methods that only read: they record what is on disk
   // first. Not while something goes over the network, those three lock what comes after it.
   const network = ['clone', 'fetch', 'push'];
-  const withLock = (/** @type {any} */ holder, /** @type {string[]} */ except) => {
+  // These go on without the lock when the disk is too full for its file.
+  const reading = new Set([
+    ...['cat', 'diff', 'listFiles', 'log', 'obslog', 'read', 'show', 'stats', 'status'],
+    ...['bisect.status', 'bookmark.list', 'config.get', 'config.list', 'conflicts.list'],
+    ...['conflicts.markers', 'file.annotate', 'file.list', 'file.search', 'file.show', 'git.root'],
+    ...['operations.diff', 'operations.list', 'operations.show', 'sparse.list', 'tag.list'],
+    ...['workspace.get', 'workspace.list', 'workspace.root', 'git.remote.list'],
+  ]);
+  const withLock = (
+    /** @type {any} */ holder,
+    /** @type {string[]} */ except,
+    /** @type {string} */ space = ''
+  ) => {
     for (const [name, method] of Object.entries(holder)) {
       if (except.includes(name)) continue;
-      if (Object.getPrototypeOf(Object(method)) === Object.prototype) withLock(method, []);
-      else if (typeof method === 'function' && method.constructor.name === 'AsyncFunction') {
+      if (Object.getPrototypeOf(Object(method)) === Object.prototype) {
+        withLock(method, [], `${space}${name}.`);
+      } else if (typeof method === 'function' && method.constructor.name === 'AsyncFunction') {
         holder[name] = async function (/** @type {any[]} */ ...args) {
-          return await lock.run(() => method.apply(this, args));
+          return await lock.run(() => method.apply(this, args), reading.has(space + name));
         };
       }
     }
@@ -13803,7 +13816,7 @@ export async function createJJ(options) {
     ...['bisect', 'bookmark', 'config', 'conflicts', 'file', 'git', 'operations', 'remote'],
     ...['sparse', 'tag', 'workspace'],
   ]) {
-    withLock(jj[name], network);
+    withLock(jj[name], network, `${name}.`);
   }
   // `branch` can be the same object as `bookmark`, and the parts of the library are not here.
   const own = Object.entries(jj).filter(([, value]) => typeof value !== 'object');

@@ -1158,7 +1158,8 @@ repositories you point it at.
   know this lock, so do not run them on the repository at the same moment. A
   process that does nothing for 30 seconds in the middle of a method, because
   it is suspended or busy, counts as gone. Where `.jj` cannot be written, there
-  is no lock. `git.fetch()`, `git.push()` and `git.clone()` do not hold it while
+  is no lock, and on a full disk the methods that only read go on without it.
+  `git.fetch()`, `git.push()` and `git.clone()` do not hold it while
   they use the network.
 - **No allowlisting of untrusted repository content.** Cloning or importing
   a Git history runs its objects through the same parsing code regardless
