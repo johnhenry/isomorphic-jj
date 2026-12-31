@@ -7026,6 +7026,8 @@ export async function createJJ(options) {
         reversal.fileSnapshot &&
         head.eventType === 'redo' &&
         sinceUndo.every(isUndoOrRedo) &&
+        // The undo() before it can have gone further back than this one.
+        !oplog.relinked.has(targetOp.id) &&
         head.view?.fileSnapshot
       ) {
         // This goes back to where the redo started, so with what was edited there and no

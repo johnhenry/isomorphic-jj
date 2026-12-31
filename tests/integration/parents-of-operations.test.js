@@ -32,6 +32,13 @@ const messages = async (from) =>
     .filter((text) => text !== '(root)')
     .sort();
 
+/** Give operations a wrong parent, as 2.5.0 and earlier did: the second one. */
+const damage = (isWrong) => {
+  const lines = linesOf();
+  lines.forEach((line, i) => isWrong(i, lines) && (line.parents = [lines[1].id]));
+  fs.writeFileSync(logFile(), lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
+};
+
 /** undo() until only the root is left, then redo() until everything is back. */
 const undoAll = async (instances) => {
   const all = await messages(instances[0]);
@@ -87,8 +94,34 @@ it('two processes at the same moment', async () => {
 
 it('a log that has wrong parents already', async () => {
   for (const message of ['a', 'b', 'c', 'd']) await jj.new({ message });
-  const lines = linesOf();
-  for (const line of lines.slice(2)) line.parents = [lines[0].id];
-  fs.writeFileSync(logFile(), lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
+  damage((i) => i > 2);
   await undoAll([await open()]);
+});
+
+it('redo() brings back what an earlier version took away too much, and undo() goes on from there', async () => {
+  await jj.new({ message: 'a' });
+  await jj.new({ message: 'b' });
+  await jj.write({ path: 'fb', data: 'b' });
+  await jj.new({ message: 'c' });
+  await jj.write({ path: 'fc', data: 'c' });
+  await jj.new({ message: 'd' });
+  damage((i, lines) => i === lines.length - 1);
+
+  // An instance that believes the parents, as 2.5.0 did.
+  const old = await open();
+  old.oplog.load = async function () {
+    this.operations = await this.storage.readLines('repo/op_log/oplog.jsonl');
+    this.headOperationId = this.operations.at(-1).id;
+  };
+  await old.undo();
+  jj = await open();
+  expect(await messages(jj)).toEqual(['a']);
+  expect(await jj.listFiles()).toEqual([]);
+
+  await jj.redo();
+  expect(await messages(jj)).toEqual(['a', 'b', 'c', 'd']);
+  expect((await jj.listFiles()).sort()).toEqual(['fb', 'fc']);
+  await jj.undo();
+  expect(await messages(jj)).toEqual(['a', 'b', 'c']);
+  expect((await jj.listFiles()).sort()).toEqual(['fb', 'fc']);
 });

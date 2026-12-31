@@ -20,6 +20,8 @@ export class OperationLog {
     this.headOperationId = null;
     /** Of the file that `operations` is from. @type {string|null} */
     this.version = null;
+    /** Those that named an older one as their parent, see load(). @type {Set<string>} */
+    this.relinked = new Set();
   }
 
   /**
@@ -42,7 +44,9 @@ export class OperationLog {
     // Each one follows the one before it. Up to 2.5.0, one could name an older parent when
     // another process had added operations, and undo() took back all of those too (issue #238).
     lines.forEach((/** @type {any} */ operation, /** @type {number} */ i) => {
-      operation.parents = i > 0 ? [lines[i - 1].id] : [];
+      const parents = i > 0 ? [lines[i - 1].id] : [];
+      if (operation.parents?.[0] !== parents[0]) this.relinked.add(operation.id);
+      operation.parents = parents;
     });
     this.operations = lines;
     this.headOperationId = lines.length > 0 ? lines[lines.length - 1].id : null;
