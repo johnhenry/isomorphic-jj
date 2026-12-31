@@ -85,6 +85,21 @@ it('throws LOCKED when the other one takes too long, and changes nothing', async
   expect(await waiting.log({ revset: 'all()' })).toHaveLength(1);
 });
 
+it('waits too while the other one replaces graph.json, as on Windows', async () => {
+  const file = put({ pid: process.pid, host: os.hostname() });
+  const stat = async (place, ...rest) => {
+    if (!place.endsWith('graph.json')) return fs.promises.stat(place, ...rest);
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  };
+  const waiting = await open({
+    fs: { ...fs, promises: { ...fs.promises, stat } },
+    lockTimeout: 500,
+  });
+  await expect(waiting.new({ message: 'x' })).rejects.toMatchObject({ code: 'LOCKED' });
+  fs.unlinkSync(file);
+  expect(await jj.log({ revset: 'all()' })).toHaveLength(1);
+});
+
 it('waits until the other one is done', async () => {
   const file = put({ pid: process.pid, host: os.hostname() });
   const made = jj.new({ message: 'x' });

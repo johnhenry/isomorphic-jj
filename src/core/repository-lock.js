@@ -206,13 +206,17 @@ export class RepositoryLock {
 
   /** @returns {Promise<boolean>} Whether there is one, so that it can have a lock */
   async hasRepository() {
-    try {
-      await this.fs.promises.stat(`${this.repoDir}/store/graph.json`);
-      return true;
-    } catch (error) {
-      if (['ENOENT', 'ENOTDIR'].includes(error.code)) return false;
-      throw error;
+    // On Windows, a file can be gone for a moment while another process replaces it. That one
+    // has the lock then, so the directory is there, and nobody takes it away (issue #224).
+    for (const place of [`${this.repoDir}/store/graph.json`, this.dir]) {
+      try {
+        await this.fs.promises.stat(place);
+        return true;
+      } catch (error) {
+        if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
+      }
     }
+    return false;
   }
 
   /**
