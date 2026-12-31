@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.5.1 — 2027-01-01 — One undo() takes back one operation, also with several processes
 
 ### Fixed
 
@@ -23,8 +23,9 @@
 - Bookmarks, tags and remotes no longer record an old working copy after another process moved it. A later
   `undo()` or `redo()` then put `@` on another change, whose next command took over the files on disk. A log
   that has such entries already is read as if they were right. If changes are missing from `log()` after an
-  `undo()` and `redo()` in 2.5.0 or earlier, call `operations.restore()` with the operation before that
-  `undo()` ([#245](https://github.com/johnhenry/isomorphic-jj/issues/245)).
+  `undo()` and `redo()` in 2.5.0 or earlier, or a change has files of another one, call
+  `operations.restore()` with the operation before the first `undo()`
+  ([#245](https://github.com/johnhenry/isomorphic-jj/issues/245)).
 
 ## 2.5.0 — 2026-12-31 — Calls at the same moment keep every change, and the past as it was
 
