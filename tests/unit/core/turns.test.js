@@ -93,3 +93,16 @@ it('many may wait for longer than the timeout, as long as it goes on', async () 
   const all = Array.from({ length: 12 }, (_, i) => turns.run(method(`${i}`, 50)));
   expect(await Promise.all(all)).toHaveLength(12);
 });
+
+it('does not count the time in which the whole process stood still', async () => {
+  const turns = new Turns(300);
+  const { method } = recorder();
+  const first = turns.run(async () => {
+    await sleep(50);
+    const end = Date.now() + 600;
+    while (Date.now() < end);
+    await sleep(50);
+  });
+  expect(await turns.run(method('second'))).toBe('second');
+  await first;
+});
