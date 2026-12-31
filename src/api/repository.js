@@ -501,7 +501,7 @@ export async function createJJ(options) {
   };
 
   /**
-   * @param {ReturnType<typeof computeGraphReversal>} reversal
+   * @param {Awaited<ReturnType<typeof computeGraphReversal>>} reversal
    * @param {string|undefined} changeId - That is checked out then
    */
   const settleLegacyFiles = async (reversal, changeId) => {
@@ -3094,7 +3094,7 @@ export async function createJJ(options) {
    *   createdChanges: string[],
    * }}
    */
-  const computeGraphReversal = (/** @type {any[]} */ ops, /** @type {any} */ landingOp) => {
+  const computeGraphReversal = async (/** @type {any[]} */ ops, /** @type {any} */ landingOp) => {
     const landingIndex = ops.findIndex((op) => op.id === landingOp.id);
 
     /** @type {Record<string, any>} */
@@ -3266,7 +3266,7 @@ export async function createJJ(options) {
    * content, is already correct as recorded, see computeGraphReversal's doc
    * comment).
    *
-   * @param {ReturnType<typeof computeGraphReversal>} reversal
+   * @param {Awaited<ReturnType<typeof computeGraphReversal>>} reversal
    * @returns {Promise<void>}
    */
   const applyGraphReversal = async (reversal) => {
@@ -6941,7 +6941,7 @@ export async function createJJ(options) {
       const landingOp = landingOpId ? ops.find((op) => op.id === landingOpId) : null;
       assertUndoable(targetOp, landingOp);
 
-      const reversal = computeGraphReversal(ops, landingOp);
+      const reversal = await computeGraphReversal(ops, landingOp);
       const head = ops[ops.length - 1];
       const sinceUndo = ops.slice(ops.findIndex((op) => op.id === head.redoOf));
       if (
@@ -7516,7 +7516,7 @@ export async function createJJ(options) {
         }
 
         // Checked before anything below changes.
-        const reversal = computeGraphReversal(ops, targetOp);
+        const reversal = await computeGraphReversal(ops, targetOp);
         await graph.load();
         await settleLegacyFiles(reversal, targetOp.view?.workingCopy);
         await assertFilesRestorable(reversal.fileSnapshot, reversal.legacyFiles);
