@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Data loss: `conflicts.resolve()` and `conflicts.resolveAll()` replaced a file that you had put at
+  the path of the conflict by hand, for example where the merge had deleted it, and `undo()` did not
+  bring it back. Now it is recorded first, and `undo()` brings it back. A file that is ignored, or
+  that nothing tracks with `autoSnapshot: false`, stays, and so does the conflict: `resolve()` throws
+  `FILE_RESTORE_FAILED` ([#206](https://github.com/johnhenry/isomorphic-jj/issues/206)).
+
 ## 2.3.0 — 2026-12-31 — Undo, sparse patterns and conflicts as in jj
 
 ### Changed

@@ -2132,6 +2132,11 @@ A conflict of type `path`, between a file and a directory, has no markers, and
 change as it is, and `strategy: 'theirs'` puts the other side in the place; the changes above
 follow. With `resolution`, there is a file with that content.
 
+A file that you put at the path yourself, for example where the merge had deleted it, is recorded
+and replaced, with a warning, and `undo()` brings it back. One that is ignored, or with
+`autoSnapshot: false` one that nothing tracks, stays: `resolve()` throws `FILE_RESTORE_FAILED`,
+and `resolveAll()` prints a warning and resolves the others.
+
 **CLI equivalent**: N/A (programmatic API)
 
 **Parameters**:
