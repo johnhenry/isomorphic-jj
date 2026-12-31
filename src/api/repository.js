@@ -2203,7 +2203,8 @@ export async function createJJ(options) {
    *   modes and the submodules of its parents, merged
    */
   const isEmptyChange = async (change) => {
-    const parents = madeFrom(change);
+    // A change imported from Git has its history in the commit only.
+    const parents = change.parents?.length ? madeFrom(change) : change.importedParents || [];
     const before = await mergeParents(parents, { id: change.changeId });
     if (!isSameContent(await contentOf(change), before)) return false;
     // Without a commit, nothing can have changed a submodule.
