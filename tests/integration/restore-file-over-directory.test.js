@@ -66,6 +66,30 @@ it.each([
   expect(onDisk()).toEqual({ 'a.txt': 'changed\n', [now]: 'by hand\n' });
 });
 
+const isOneName = () => fs.existsSync(at('.JJ')); // macOS and Windows
+
+it('a file in a directory with the other case', async () => {
+  await jj.write({ path: 'a.txt', data: 'a\n' });
+  await jj.write({ path: 'D/f', data: 'then\n' });
+  const [target] = await jj.operations.list();
+  await jj.write({ path: 'a.txt', data: 'changed\n' });
+  if (isOneName()) fs.rmSync(at('D'), { recursive: true });
+  else await jj.remove({ path: 'D/f' });
+  fs.mkdirSync(at('d/f'), { recursive: true });
+  fs.writeFileSync(at('d/f/g'), 'by hand\n');
+  await jj.write({ path: 'd/e', data: 'now\n' });
+  const before = onDisk();
+
+  await jj.operations.restore({ operation: target.id });
+  expect(onDisk()['a.txt']).toBe('a\n');
+  const restored = Object.entries(onDisk()).map(([name, data]) => [name.toLowerCase(), data]);
+  expect(Object.fromEntries(restored)['d/f']).toBe('then\n');
+  await jj.undo();
+  const lower = (files) =>
+    Object.fromEntries(Object.entries(files).map(([name, data]) => [name.toLowerCase(), data]));
+  expect(lower(onDisk())).toEqual(lower(before));
+});
+
 it('placeFinder() takes what fits with the others', () => {
   const { take } = placeFinder(['a', 'b/c']);
   expect(['a/x', 'a/x/y', 'b', 'b/d', 'ab', 'b/d/e', 'n/o', 'n'].filter(take)).toEqual([
@@ -73,4 +97,11 @@ it('placeFinder() takes what fits with the others', () => {
     'ab',
     'n/o',
   ]);
+});
+
+it('placeFinder() can take names that differ in case for one', () => {
+  const names = ['d/f/g', 'd/f', 'd/x', 'A/b'];
+  expect(names.filter(placeFinder(['D/f', 'a']).take)).toEqual(names);
+  const { take } = placeFinder(['D/f', 'a'], (name) => name.toLowerCase());
+  expect(names.filter(take)).toEqual(['d/f', 'd/x']);
 });
