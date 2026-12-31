@@ -158,11 +158,18 @@ export async function createJJ(options) {
    * @param {boolean} [isReading]
    * @returns {Promise<T>}
    */
-  const alone = (method, isReading) =>
+  const alone = async (method, isReading) => {
+    const start = async () => {
+      // Not every method does, and another process can have moved it (issue #245). Those that
+      // cannot do without it say why.
+      await workingCopy.load().catch(() => {});
+      return await method();
+    };
     // Outside, so that those that wait for their turn share the lock. Each taking it again
     // would cost time, and another process would hold up one after the other. Inside, as it can
     // have been given away meanwhile, see letOthersIn().
-    lock.run(() => turns.run(() => lock.run(method, isReading), isReading), isReading);
+    return await lock.run(() => turns.run(() => lock.run(start, isReading), isReading), isReading);
+  };
   const userConfig = new UserConfig(storage, options.author);
 
   storage.undoPaths = new Set([

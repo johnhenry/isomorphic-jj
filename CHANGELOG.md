@@ -57,6 +57,10 @@
   the slower one could write over what was committed after the first, without an error. Now one of them
   makes the repository, and the other one waits and throws `ALREADY_INITIALIZED`
   ([#226](https://github.com/johnhenry/isomorphic-jj/issues/226)).
+- `bookmark.delete()`, `tag.set()`, `git.fetch()`, `git.push()` and about 20 other methods can be the first
+  call on an instance. They threw `WORKING_COPY_NOT_LOADED`, many of them after they had done their work,
+  and `undo()` could not take that back
+  ([#245](https://github.com/johnhenry/isomorphic-jj/issues/245)).
 - A busy instance lets others at the repository. One that always had another call waiting never released
   the lock, and a second process threw `LOCKED` after its `lockTimeout`. After three seconds, it releases
   the lock now for about 0.2 seconds between two methods
