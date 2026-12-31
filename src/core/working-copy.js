@@ -64,6 +64,12 @@ export class WorkingCopy {
     this.state = null;
     /** @type {string[]} Files that the last snapshot() found and cannot record */
     this.refused = [];
+    /**
+     * Whether a file that nothing tracks yet stays so because of its name. Set by repository.js.
+     *
+     * @type {(name: string) => boolean}
+     */
+    this.isRefused = () => false;
     /** @type {Set<string>} */
     this.trackedAtLoad = new Set();
     /**
@@ -209,15 +215,27 @@ export class WorkingCopy {
    *   tracked as long as nothing ignores it, until a change has it. See dropIgnored() in
    *   repository.js
    */
-  async trackFile(path, fileState, { settled = true } = {}) {
-    path = validatePath(path); // Normalize path
+  async trackFile(path, fileState, options) {
+    await this.trackFiles([[path, fileState]], options);
+  }
 
+  /**
+   * As trackFile(), for many files. It saves the state once.
+   *
+   * @param {Iterable<[string, Object]>} files - path and file state of each
+   * @param {{ settled?: boolean }} [options]
+   */
+  async trackFiles(files, { settled = true } = {}) {
+    const states = Array.from(files, ([path, state]) => [validatePath(path), state]);
+    if (states.length === 0) return;
     if (!this.state) {
       await this.load();
     }
 
-    this.state.fileStates[path] = { ...fileState, ...(settled && { settled }) };
-    this.disown(path);
+    for (const [path, state] of /** @type {[string, Object][]} */ (states)) {
+      this.state.fileStates[path] = { ...state, ...(settled && { settled }) };
+      this.disown(path);
+    }
     await this.save();
   }
 
@@ -489,7 +507,11 @@ export class WorkingCopy {
     /** @type {string[]} */
     const refused = [];
     const fresh = onDisk.filter(
-      (rel) => !trackedBefore.has(rel) && this.matchesSparsePatterns(rel) && isWorkingCopyPath(rel)
+      (rel) =>
+        !trackedBefore.has(rel) &&
+        this.matchesSparsePatterns(rel) &&
+        isWorkingCopyPath(rel) &&
+        !this.isRefused(rel)
     );
     const leftOut = fresh.length > 0 ? await this.leaveOut(fresh) : new Set();
 
@@ -497,7 +519,7 @@ export class WorkingCopy {
       if (leftOut.has(rel)) continue;
       // Respect sparse checkout: don't snapshot files outside the sparse set.
       if (!this.matchesSparsePatterns(rel)) continue;
-      if (!isWorkingCopyPath(rel)) {
+      if (!isWorkingCopyPath(rel) || (!trackedBefore.has(rel) && this.isRefused(rel))) {
         refused.push(rel);
         continue;
       }
@@ -549,7 +571,8 @@ export class WorkingCopy {
       if (!seen.has(rel)) {
         delete this.state.fileStates[rel];
         // Tracked by an older version: it is still there.
-        if (!refused.includes(rel)) deleted.push(rel);
+        // Outside the sparse patterns, it is not looked at.
+        if (!refused.includes(rel) && this.matchesSparsePatterns(rel)) deleted.push(rel);
       }
     }
 

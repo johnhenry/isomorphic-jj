@@ -50,6 +50,8 @@ export interface User {
  */
 export interface Author extends User {
   timestamp: Date;
+  /** Of an imported commit, in minutes, as `Date.getTimezoneOffset()` has it. Absent for UTC */
+  timezoneOffset?: number;
 }
 
 /**
@@ -247,7 +249,8 @@ export interface Status {
   removed: string[];
   /**
    * Files in the repository directory whose name cannot be recorded, because
-   * Windows or macOS would take it for something else (`git~1`, `.git.`).
+   * Windows or macOS would take it for something else (`git~1`, `.git.`). With a Git
+   * backend also those that isomorphic-git does not write (`...`, `git~2`, `a\\b`).
    * Also files of the user that nothing tracks, where the change has one of that name.
    */
   notRecorded: string[];
@@ -484,6 +487,8 @@ export interface NewArgs {
   from?: Revset;
   insertAfter?: ChangeID;
   insertBefore?: ChangeID;
+  /** Do not record the edits on disk in the current change. */
+  preserveSnapshot?: boolean;
 }
 
 /**
@@ -541,9 +546,12 @@ export interface SquashArgs {
  */
 export interface SplitArgs {
   changeId: ChangeID;
-  description1: string;
-  description2: string;
-  /** Has no effect yet: both changes get all files (issue #160). */
+  description1?: string;
+  description2?: string;
+  /**
+   * Files and directories for the first part. The second part, on top, has the rest.
+   * Without it, the first part has all, and the second does nothing.
+   */
   paths?: string[];
 }
 
@@ -844,6 +852,11 @@ export interface RestoreArgs {
   from?: Revset;
   to?: Revset;
   paths?: string[];
+  /**
+   * Also remove the files of `to` that `from` lacks, as `jj restore` does: all of them, or those
+   * in `paths`. Ignored and untracked files stay. Default: false
+   */
+  removeExtra?: boolean;
 }
 
 /**
@@ -980,6 +993,14 @@ export interface BackgroundOptions {
 // ============================================================================
 
 /**
+ * Where a change above the changed one kept its version of a file, because both changed it
+ * and the two cannot be merged. The field is only there when that happened.
+ */
+export interface Kept {
+  keptVersions?: Array<{ changeId: ChangeID; path: string }>;
+}
+
+/**
  * Write operation result
  */
 export interface WriteResult extends FileInfo {}
@@ -1033,13 +1054,13 @@ export interface MergeResult {
  * Absorb operation arguments
  */
 export interface AbsorbArgs {
-  /** Change to absorb into (optional, defaults to working copy parent) */
+  /** Absorb only into this change (default: all the ancestors that wrote the lines) */
   changeId?: ChangeID;
-  /** Destination change to absorb into (alias for changeId) */
+  /** The same as `changeId` */
   destination?: ChangeID;
   /** Dry run mode - don't apply changes */
   dryRun?: boolean;
-  /** Specific paths to absorb */
+  /** Absorb only these files and directories */
   paths?: string[];
 }
 
@@ -1111,6 +1132,16 @@ export interface SparseAddArgs {
 export interface SparseRemoveArgs {
   /** Patterns to remove from sparse checkout */
   patterns: string[];
+}
+
+/**
+ * Result of the methods that change the sparse patterns
+ */
+export interface SparseResult {
+  /** The patterns now; empty means every file */
+  patterns: string[];
+  /** Files left as they are on disk, where another program changed them */
+  notRestored?: string[];
 }
 
 /**
@@ -1223,7 +1254,7 @@ export interface JJ extends EventTarget {
   read(args: ReadArgs): Promise<string | Uint8Array>;
   cat(args: ReadArgs): Promise<string | Uint8Array>;
   moveFile(args: MoveFileArgs): Promise<MoveResult>;
-  moveChange(args: MoveChangeArgs): Promise<Change>;
+  moveChange(args: MoveChangeArgs): Promise<Change & Kept>;
   /**
    * @deprecated Use moveFile() for files or moveChange() for history operations
    */
@@ -1234,7 +1265,7 @@ export interface JJ extends EventTarget {
   writeStream(args: WriteStreamArgs): Promise<any>;
 
   // Change operations
-  describe(args?: DescribeArgs): Promise<Change>;
+  describe(args?: DescribeArgs): Promise<Change & Kept>;
   /** Edit change metadata without modifying content (matches `jj metaedit`). */
   metaedit(args: {
     revision?: ChangeID;
@@ -1249,11 +1280,11 @@ export interface JJ extends EventTarget {
   /** `conflicts` is there when several parents differ. */
   // With quotes, as TypeScript reads `new (...)` here as a constructor.
   // prettier-ignore
-  'new'(args?: NewArgs): Promise<Change & { conflicts?: Conflict[] }>;
-  amend(args?: AmendArgs): Promise<Change>;
-  commit(args?: CommitArgs): Promise<Change>;
+  'new'(args?: NewArgs): Promise<Change & Kept & { conflicts?: Conflict[] }>;
+  amend(args?: AmendArgs): Promise<Change & Kept>;
+  commit(args?: CommitArgs): Promise<Change & Kept>;
   edit(args: EditArgs): Promise<void>;
-  status(): Promise<Status>;
+  status(): Promise<Status & Kept>;
   stats(): Promise<RepositoryStats>;
   /**
    * Snapshot the working directory (disk-walk), reconciling tracked file state
@@ -1261,15 +1292,15 @@ export interface JJ extends EventTarget {
    * Runs automatically before status/describe/diff/read/file.* unless the repo
    * was created with `{ autoSnapshot: false }`.
    */
-  snapshot(): Promise<{ added: string[]; modified: string[]; deleted: string[] }>;
+  snapshot(): Promise<{ added: string[]; modified: string[]; deleted: string[] } & Kept>;
 
   // History editing
-  squash(args?: SquashArgs): Promise<Change & { conflicts: Conflict[] }>;
-  split(args: SplitArgs): Promise<SplitResult>;
-  rebase(args: RebaseArgs): Promise<Change>;
+  squash(args?: SquashArgs): Promise<Change & Kept & { conflicts: Conflict[] }>;
+  split(args: SplitArgs): Promise<SplitResult & Kept>;
+  rebase(args: RebaseArgs): Promise<Change & Kept>;
   abandon(args: AbandonArgs): Promise<void>;
   unabandon(args: UnabandonArgs): Promise<void>;
-  absorb(args?: AbsorbArgs): Promise<AbsorbResult>;
+  absorb(args?: AbsorbArgs): Promise<AbsorbResult & Kept>;
 
   /**
    * Auto-resolve divergent copies of a change — multiple visible commits
@@ -1614,6 +1645,8 @@ export interface JJ extends EventTarget {
     from: ChangeID;
     to: ChangeID;
     restoredPaths: string[];
+    /** With `removeExtra` only */
+    removedPaths?: string[];
     /** When the files come from several parents that differ. */
     conflicts?: Conflict[];
   }>;
@@ -1649,11 +1682,11 @@ export interface JJ extends EventTarget {
   // Sparse checkout
   sparse: {
     list(): Promise<string[]>;
-    set(args: SparseSetArgs): Promise<void>;
-    add(args: SparseAddArgs): Promise<void>;
-    remove(args: SparseRemoveArgs): Promise<void>;
-    reset(): Promise<void>;
-    clear(): Promise<void>;
+    set(args: SparseSetArgs): Promise<SparseResult>;
+    add(args: SparseAddArgs): Promise<SparseResult>;
+    remove(args: SparseRemoveArgs): Promise<SparseResult>;
+    reset(): Promise<SparseResult>;
+    clear(): Promise<SparseResult>;
   };
 
   // Tags (immutable references; `set` is the v1.5 upsert)
