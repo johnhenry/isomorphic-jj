@@ -108,6 +108,20 @@ export function isWorkingCopyPath(filePath, onWindows = globalThis.process?.plat
 }
 
 /**
+ * isomorphic-git writes no tree with a name that Windows or macOS could take for `.`, `..` or
+ * `.git`, or for a path, although Git does, such as `...` and `a\\b`.
+ *
+ * @param {string} filePath - Path relative to the repository
+ * @returns {boolean} True for a file that a Git commit can have
+ */
+export const isTreePath = (filePath) =>
+  filePath.split('/').every((part) => {
+    const plain = plainName(part);
+    if (part.includes('\\') || /^\.git$|^\.?git~[1-9]$/.test(plain)) return false;
+    return plain !== '' || part.replace(IGNORED_IN_NAMES, '').split(':')[0] === '';
+  });
+
+/**
  * Normalize a file path by stripping leading slashes
  *
  * @param {string} path - File path to normalize

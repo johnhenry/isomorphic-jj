@@ -67,7 +67,37 @@ const isFolded = (dir) =>
  * @returns {boolean} True for an error of this file, to be passed on as it is
  */
 export const isMetadataError = (error) =>
-  ['LINKED_METADATA', 'TRACKED_METADATA', 'GIT_INDEX_DAMAGED'].includes(error?.code);
+  ['LINKED_METADATA', 'TRACKED_METADATA', 'GIT_INDEX_DAMAGED', 'NOT_MAIN_WORKSPACE'].includes(
+    error?.code
+  );
+
+/**
+ * In a second workspace, a file leads to the main repository: `.jj` in one of ours, and
+ * `.jj/repo` in one that jj made. The store is not followed, so say what to open.
+ *
+ * @param {any} fs
+ * @param {string} dir
+ * @param {string} file
+ * @returns {Promise<JJError>}
+ */
+const isWorkspace = async (fs, dir, file) => {
+  const text = String(await fs.promises.readFile(file, 'utf8').catch(() => '')).trim();
+  const isOurs = text.startsWith('jjdir: ');
+  const main = isOurs && withSlashes(text.slice('jjdir: '.length)).replace(/\/\.jj\/?$/, '');
+  return new JJError(
+    'NOT_MAIN_WORKSPACE',
+    main
+      ? `${dir} is a second workspace of the repository in ${main}`
+      : `${dir} is a second workspace of another repository`,
+    {
+      path: file,
+      ...(main && { main }),
+      suggestion: main
+        ? `It cannot be opened directly. Open the main one: createJJ({ fs, dir: ${JSON.stringify(main)} })`
+        : 'It was made by jj, whose repositories isomorphic-jj cannot open. Use a clone made with git',
+    }
+  );
+};
 
 /**
  * @param {any} fs
@@ -211,7 +241,8 @@ async function assertNotIn(fs, index, directory, dir) {
 
 /**
  * A filesystem that throws LINKED_METADATA instead of following a symbolic link in
- * the `.jj` of a repository, and TRACKED_METADATA for a `.jj` that came with a commit.
+ * the `.jj` of a repository, TRACKED_METADATA for a `.jj` that came with a commit, and
+ * NOT_MAIN_WORKSPACE in the directory of a second workspace.
  * Everything the library reads and writes there goes through it, so that no caller has
  * to remember to check.
  *
@@ -246,6 +277,10 @@ export function guardMetadata(fs, dir) {
       const stats = await look(fs, path);
       if (!stats) return;
       if (stats.isSymbolicLink?.()) throw isLinked(path);
+      const canBeFile = path === root || path === `${root}/repo`;
+      if (canBeFile && path !== fullPath && stats.isFile?.()) {
+        throw await isWorkspace(fs, dir, path);
+      }
     }
   };
 

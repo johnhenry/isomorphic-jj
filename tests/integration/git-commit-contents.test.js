@@ -606,6 +606,37 @@ describe('issue #82 — commits from Git and from older versions', () => {
     await checkCommits();
   });
 
+  it('names them also when only the checked-out branch has the commit (#120)', async () => {
+    await put('a.txt', 'a');
+    await jj.describe({ message: 'one' });
+    const one = current();
+    await jj.new({ message: 'two' });
+    await makeOld(one, { add: { 'deleted.txt': 'still here' } });
+
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    expect((await jj.git.export()).mismatched).toMatchObject([
+      { changeId: one, files: ['deleted.txt'] },
+    ]);
+    warn.mockRestore();
+  });
+
+  it('keeps files outside the sparse patterns that an old change left out', async () => {
+    await put('README.md', 'read me');
+    await put('src/a.js', 'a');
+    await jj.describe({ message: 'one' });
+    const one = current();
+    const all = await names(one);
+    await jj.sparse.set({ patterns: ['src/**'] });
+    await makeOld(one, { omit: ['README.md'] });
+    await put('src/a.js', 'b');
+    await jj.describe({ message: 'one' });
+    expect(await names(one)).toEqual(all);
+    await jj.new({ message: 'two' });
+    await put('src/a.js', 'c');
+    await jj.describe({ message: 'two' });
+    expect(await names(current())).toEqual(all);
+  });
+
   it('leaves out names that Git refuses, and says so', async () => {
     await put('a.txt', 'a');
     await jj.describe({ message: 'one' });

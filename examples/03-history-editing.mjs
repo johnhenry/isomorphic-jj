@@ -27,8 +27,10 @@ try {
     changeId: big.changeId,
     description1: 'Add docs',
     description2: 'Add tests',
-    paths1: ['docs/api.md', 'docs/guide.md'],
+    paths: ['docs/api.md', 'docs/guide.md'],
   });
+  const first = Object.keys(original.fileSnapshot).filter((name) => /^(docs|test)/.test(name));
+  if (first.join() !== 'docs/api.md,docs/guide.md') throw new Error(`split() left ${first}`);
   console.log('split one change into two:');
   console.log(`  ${original.changeId.slice(0, 8)}  ${original.description}`);
   console.log(`  ${extracted.changeId.slice(0, 8)}  ${extracted.description}`);

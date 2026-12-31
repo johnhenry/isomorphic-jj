@@ -55,6 +55,8 @@ export class ChangeGraph {
     this.hasReferences = () => false;
     /** Whether changes may still have ignored files, as 1.15.0 and earlier recorded them. */
     this.isUpgraded = false;
+    /** What save() throws until the next load(). @type {Error|null} */
+    this.mustNotSave = null;
   }
 
   /**
@@ -95,6 +97,15 @@ export class ChangeGraph {
     });
   }
 
+  /** @returns {Promise<boolean>} Whether the operation log has any, readable or not */
+  async hasOperations() {
+    try {
+      return (await this.storage.readLines('repo/op_log/oplog.jsonl')).length > 0;
+    } catch {
+      return true;
+    }
+  }
+
   /**
    * Load graph from storage
    */
@@ -103,7 +114,10 @@ export class ChangeGraph {
 
     if (!data) {
       throw new JJError('STORAGE_CORRUPT', 'repo/store/graph.json not found', {
-        suggestion: 'Initialize repository with init() or check .jj directory',
+        suggestion: (await this.hasOperations())
+          ? 'There was a repository, and its operation log is still there. Put .jj back from a ' +
+            'backup. init() does not start over as long as the log has operations'
+          : 'Initialize repository with init() or check .jj directory',
       });
     }
 
@@ -116,6 +130,7 @@ export class ChangeGraph {
 
     this.nodes.clear();
     this.commitIndex.clear();
+    this.mustNotSave = null;
     this.isUpgraded = data.snapshotFormat !== SNAPSHOT_FORMAT || data.hasIgnored === true;
 
     for (const [changeId, change] of Object.entries(upgradeGraphData(data).changes)) {
@@ -128,6 +143,7 @@ export class ChangeGraph {
    * Save graph to storage
    */
   async save() {
+    if (this.mustNotSave) throw this.mustNotSave;
     /** @type {Record<string, any>} */
     const changes = {};
     for (const [changeId, change] of this.nodes.entries()) {

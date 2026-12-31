@@ -9,10 +9,7 @@ import path from 'path';
 import { pipeline } from 'stream/promises';
 import { Readable } from 'stream';
 
-// The streaming API is built on real Node fs streams, whose flush/read timing
-// is platform- and Node-version-sensitive on Windows. Skip the whole suite
-// there (streaming is a documented Node/POSIX-oriented feature).
-(process.platform === 'win32' ? describe.skip : describe)('Streaming API', () => {
+describe('Streaming API', () => {
   let tempDir;
   let jj;
 
