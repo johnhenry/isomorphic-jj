@@ -254,17 +254,24 @@ export class RepositoryLock {
    */
   async drop(file) {
     const { promises } = this.fs;
-    for (let i = 0; i < 10; i++) {
+    for (let waited = 0; waited < PATIENCE; waited += STEP / 2) {
       try {
         await promises.unlink(file);
         return;
       } catch (error) {
         if (['ENOENT', 'ENOTDIR', 'EROFS'].includes(error.code)) return;
         if (!(await promises.stat(file).catch(() => null))) return;
-        await sleep(STEP / 2);
       }
+      if (waited >= PATIENCE / 10) {
+        const text = JSON.stringify({ released: true });
+        const isWritten = promises.writeFile(file, text, 'utf8').then(
+          () => true,
+          () => false
+        );
+        if (await isWritten) return;
+      }
+      await sleep(STEP / 2);
     }
-    await promises.writeFile(file, JSON.stringify({ released: true }), 'utf8').catch(() => {});
   }
 
   /** @returns {Promise<boolean>} Whether there is one, so that it can have a lock */
