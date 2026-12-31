@@ -11066,10 +11066,9 @@ export async function createJJ(options) {
           suggestion: [
             'Use the programmatic conflict API instead:',
             '  - jj.conflicts.list() to see conflicts',
-            '  - jj.conflicts.get({ conflictId }) to inspect a conflict',
             '  - jj.conflicts.markers({ conflictId }) to get conflict markers',
-            '  - jj.conflicts.resolve({ conflictId, resolution }) to resolve',
-            '  - jj.conflicts.resolveMany({ strategy, paths }) for bulk resolution',
+            '  - jj.conflicts.resolve({ conflictId, strategy }) or { conflictId, resolution } to resolve',
+            '  - jj.conflicts.resolveAll({ strategy, filter: { path } }) for bulk resolution',
             '',
             'Interactive conflict resolution requires a terminal and editor,',
             'which are not available in JavaScript/browser contexts.',

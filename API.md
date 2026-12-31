@@ -2090,11 +2090,11 @@ When a command gives a change other files, the changes above it follow. If one o
   conflictId: string;
   path: string;
   type: 'content' | 'path' | 'add-add' | 'delete-modify' | 'modify-delete';
-  sides: Array<{
-    name: string;        // 'ours' | 'theirs' | 'base'
-    content: string;
-    changeId: string;
-  }>;
+  sides: {               // A side that does not have the file is left out
+    base?: string;
+    left?: string;       // 'ours'
+    right?: string;      // 'theirs'
+  };
   changes?: string[];    // The changes in which the file has the conflict markers
   files?: {              // Type 'path' only: what each side has there, by file path
     left: Record<string, string>;   // Kept
@@ -2113,29 +2113,6 @@ A conflict of type `path` leaves no markers in a file. It goes off the list when
 
 ---
 
-### `jj.conflicts.get(options)`
-Get details of a specific conflict.
-
-**CLI equivalent**: N/A (programmatic API)
-
-**Parameters**:
-```typescript
-{
-  conflictId: string;
-}
-```
-
-**Returns**: `Promise<Conflict>`
-
-**Example**:
-```javascript
-const conflict = await jj.conflicts.get({
-  conflictId: 'conflict-123'
-});
-```
-
----
-
 ### `jj.conflicts.markers(options)`
 Get conflict markers for a conflict.
 
@@ -2145,7 +2122,6 @@ Get conflict markers for a conflict.
 ```typescript
 {
   conflictId: string;
-  style?: 'diff3' | 'merge';  // Marker style (default: 'diff3')
 }
 ```
 
@@ -2154,14 +2130,11 @@ Get conflict markers for a conflict.
 **Example**:
 ```javascript
 const markers = await jj.conflicts.markers({
-  conflictId: 'conflict-123',
-  style: 'diff3'
+  conflictId: 'conflict-123'
 });
 console.log(markers);
 // <<<<<<< ours
 // our content
-// ||||||| base
-// base content
 // =======
 // their content
 // >>>>>>> theirs
@@ -2192,18 +2165,23 @@ and `resolveAll()` prints a warning and resolves the others.
 ```typescript
 {
   conflictId: string;
-  resolution: 'ours' | 'theirs' | 'union' | string;  // Strategy or content
+  // One of:
+  strategy?: 'ours' | 'theirs' | 'union';
+  resolution?: string | Uint8Array;  // The content of the file
+  driver?: string;                   // Name of a registered merge driver
 }
 ```
 
-**Returns**: `Promise<{ conflictId: string; resolved: boolean }>`
+`resolution` is always content: with `resolution: 'ours'`, the file has the text `ours`.
+
+**Returns**: `Promise<{ resolved: boolean }>`
 
 **Example**:
 ```javascript
 // Use strategy
 await jj.conflicts.resolve({
   conflictId: 'conflict-123',
-  resolution: 'ours'
+  strategy: 'ours'
 });
 
 // Use custom content
@@ -2215,8 +2193,8 @@ await jj.conflicts.resolve({
 
 ---
 
-### `jj.conflicts.resolveMany(options)`
-Resolve multiple conflicts with bulk strategies.
+### `jj.conflicts.resolveAll(options)`
+Resolve all conflicts, or some of them, with one strategy.
 
 **CLI equivalent**: N/A (programmatic API)
 
@@ -2224,21 +2202,22 @@ Resolve multiple conflicts with bulk strategies.
 ```typescript
 {
   strategy: 'ours' | 'theirs' | 'union';
-  paths?: string[];      // Filter by paths
+  filter?: { path?: string };  // One path, or a pattern: `*` is any text, also with `/`
 }
 ```
 
-**Returns**: `Promise<{ resolved: number }>`
+**Returns**: `Promise<{ resolved: number; total: number }>`. A conflict that cannot be resolved
+stays open, with a warning.
 
 **Example**:
 ```javascript
 // Resolve all conflicts with "ours"
-await jj.conflicts.resolveMany({ strategy: 'ours' });
+await jj.conflicts.resolveAll({ strategy: 'ours' });
 
-// Resolve specific paths with "theirs"
-await jj.conflicts.resolveMany({
+// Resolve some of them with "theirs"
+await jj.conflicts.resolveAll({
   strategy: 'theirs',
-  paths: ['package.json', 'package-lock.json']
+  filter: { path: 'src/config/*' }
 });
 ```
 

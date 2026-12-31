@@ -65,6 +65,12 @@
   `jj` does. Off by default, where the methods that make commits throw `GIT_HEAD_MOVED` as before.
   The next major version will turn it on ([#155](https://github.com/johnhenry/isomorphic-jj/issues/155)).
 
+### Documentation
+
+- API.md had wrong options for `conflicts.resolve()` and `conflicts.markers()`, and two methods that do
+  not exist, `conflicts.get()` and `conflicts.resolveMany()`. The error of `jj.resolve()` named them too
+  ([#209](https://github.com/johnhenry/isomorphic-jj/issues/209)).
+
 ## 2.3.0 — 2026-12-31 — Undo, sparse patterns and conflicts as in jj
 
 ### Changed
