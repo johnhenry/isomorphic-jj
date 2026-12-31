@@ -345,15 +345,15 @@ class JJError extends Error {
 
 **Common Error Codes**:
 - `INVALID_ARGUMENT` - Missing or invalid parameter, or a name that a method does not know where it would act on the working copy: `abandon({ id })`
-- `NOT_FOUND` - Change, file, or bookmark not found
-- `ALREADY_EXISTS` - Resource already exists
-- `CONFLICT` - Operation resulted in conflicts
-- `STORAGE_ERROR` - Filesystem or storage error
+- `CHANGE_NOT_FOUND`, `FILE_NOT_FOUND`, `WORKSPACE_NOT_FOUND` - There is no such one
+- `NOT_FOUND` - Bookmark or Git remote not found
+- `BOOKMARK_EXISTS`, `ALREADY_INITIALIZED` - It exists already
+- `INVALID_REVSET` - Not a valid revset
+- `GIT_HEAD_MOVED` - A commit was made with Git, see `git.import()`
 - `STORAGE_READ_FAILED` - Failed to read from storage
 - `STORAGE_WRITE_FAILED` - Failed to write to storage
 - `LOCKED` - Another process, or another instance, was at work on the repository for longer than `lockTimeout`
 - `UNSUPPORTED_OPERATION` - Operation not supported in current environment
-- `VALIDATION_ERROR` - Validation failed
 - `OPERATION_NOT_FOUND` - Operation not found in log
 - `CANNOT_ABANDON` - Cannot abandon (e.g., last operation)
 
@@ -395,14 +395,11 @@ import type {
   Operation,
   OperationID,
   Workspace,
-  StatusResult,
-  DiffResult,
-  AnnotationLine,
+  Status,
   RepositoryStats,
-  RevsetQuery,
-  MergeStrategy,
+  Revset,
   ConflictType,
-  FileStatus
+  JJError
 } from '@johnhenry/isomorphic-jj';
 ```
 
@@ -422,7 +419,6 @@ Initialize a new JJ repository.
 {
   userName: string;      // User name for commits
   userEmail: string;     // User email for commits
-  colocated?: boolean;   // Create colocated .git (default: false)
 }
 ```
 
@@ -434,8 +430,7 @@ Throws `ALREADY_INITIALIZED` when there is a repository. With a `git` option it 
 ```javascript
 await jj.init({
   userName: 'Alice Developer',
-  userEmail: 'alice@example.com',
-  colocated: true
+  userEmail: 'alice@example.com'
 });
 ```
 
@@ -446,19 +441,15 @@ Get the current working copy status.
 
 **CLI equivalent**: `jj status`
 
-**Returns**: `Promise<StatusResult>`
+**Returns**: `Promise<Status>`
 ```typescript
 {
-  workingCopy: {
-    changeId: string;
-    commitId: string;
-    parents: string[];
-    description: string;
-  };
-  modifiedFiles: string[];
-  addedFiles: string[];
-  removedFiles: string[];
-  hasConflicts: boolean;
+  workingCopy: Change;       // The change that is checked out
+  modified: string[];
+  added: string[];
+  removed: string[];
+  notRecorded: string[];     // Files on disk that the change does not get
+  conflicts: Conflict[];     // Those that are not resolved
 }
 ```
 
@@ -466,7 +457,7 @@ Get the current working copy status.
 ```javascript
 const status = await jj.status();
 console.log(`Current change: ${status.workingCopy.changeId}`);
-console.log(`Modified files: ${status.modifiedFiles.join(', ')}`);
+console.log(`Modified files: ${status.modified.join(', ')}`);
 ```
 
 ---
@@ -481,8 +472,8 @@ Show the revision history.
 {
   revset?: string;       // Revset query (default: "all()")
   limit?: number;        // Maximum number of changes
-  offset?: number;       // Skip N changes
-  template?: string;     // Output template
+  offset?: number;       // Skip N changes, before `limit` counts
+  count?: boolean;       // Return only how many there are, without `limit` and `offset`
 }
 ```
 
@@ -492,17 +483,18 @@ Show the revision history.
   changeId: string;
   commitId: string;
   parents: string[];
-  children: string[];
   description: string;
   author: {
     name: string;
     email: string;
     timestamp: string;
   };
-  isEmpty: boolean;
-  isWip: boolean;
+  timestamp: string;
+  fileSnapshot?: Record<string, string>;  // See `read()` for the content of a file
 }
 ```
+
+`show()` gives the children too. For the empty changes, use the revset `empty()`.
 
 **Example**:
 ```javascript
@@ -518,7 +510,7 @@ const mine = await jj.log({ revset: 'mine()' });
 
 ---
 
-### `jj.show(options)`
+### `jj.show(options?)`
 Show details of a specific change.
 
 **CLI equivalent**: `jj show`
@@ -526,23 +518,26 @@ Show details of a specific change.
 **Parameters**:
 ```typescript
 {
-  changeId?: string;     // Change ID (default: "@" = working copy)
-  diff?: boolean;        // Include diff (default: false)
+  change?: string;       // Change ID, name or revset for one change (default: "@")
+  changeId?: string;     // The same
 }
 ```
 
-**Returns**: `Promise<Change>`
+**Returns**: `Promise<Change & { children, bookmarks, operations }>`
+
+`children` are changes, `bookmarks` names, and `operations` those in which it was the working copy or
+a head.
 
 **Example**:
 ```javascript
 // Show working copy
 const current = await jj.show();
 
-// Show specific change with diff
-const change = await jj.show({
-  changeId: 'abc123',
-  diff: true
-});
+// Show a specific change
+const change = await jj.show({ change: 'main' });
+
+// What it did
+const diff = await jj.diff({ to: change.changeId });
 ```
 
 ---
@@ -599,6 +594,8 @@ Manage repository configuration.
 
 **CLI equivalent**: `jj config get`, `jj config set`, `jj config list`
 
+The values are for this repository. The configuration files of `jj` are not read.
+
 **Example**:
 ```javascript
 // Get config value
@@ -608,8 +605,7 @@ const value = await jj.config.get({ name: 'user.name' });
 // Set config value
 await jj.config.set({
   name: 'user.email',  // Recommended (also accepts 'key' for compatibility)
-  value: 'alice@example.com',
-  scope: 'repo'  // 'user' | 'repo' | 'global'
+  value: 'alice@example.com'
 });
 
 // List all config
@@ -854,33 +850,28 @@ const { original, new: second } = await jj.split({
 ---
 
 ### `jj.rebase(options)`
-Move changes to a new parent (proper JJ CLI semantics).
+Move a change to a new parent. The changes above it follow.
 
 **CLI equivalent**: `jj rebase`
 
 **Parameters**:
 ```typescript
 {
-  source?: string | string[];    // Changes to rebase (default: "@")
-  destination?: string;          // New parent (default: "@")
+  source: string;        // ID of the change (also `changeId` or `from`)
+  destination: string;   // ID of the new parent (also `newParent` or `to`)
 }
 ```
 
-**Returns**: `Promise<{ changeIds: string[] }>`
+**Returns**: `Promise<Change & { conflicts: Conflict[] }>`
+
+Both are whole change IDs, and not names or `@`: `INVALID_CHANGE_ID`.
 
 **Example**:
 ```javascript
-// Rebase current change onto main
-await jj.rebase({
-  source: '@',
-  destination: 'main'
-});
-
-// Rebase multiple changes
-await jj.rebase({
-  source: ['feature-1', 'feature-2'],
-  destination: 'main'
-});
+// Rebase the current change onto main
+const { workingCopy } = await jj.status();
+const { changeId } = await jj.show({ change: 'main' });
+await jj.rebase({ source: workingCopy.changeId, destination: changeId });
 ```
 
 ---
@@ -1047,24 +1038,33 @@ Make changes siblings (parallel branches).
 }
 ```
 
-**Returns**: `Promise<{ changeIds: string[] }>`
+**Returns**: `Promise<{ parallelized: object[], parent: string, conflicts?: Conflict[] }>`
+
+`parallelized` has `{ changeId, oldParents, newParent }` for each change, or
+`{ changeId, alreadyParallel: true }`. All of these are whole change IDs.
 
 **Example**:
 ```javascript
-await jj.parallelize({
-  changes: ['feature-1', 'feature-2', 'feature-3'],
-  parent: 'main'
-});
+// IDs of changes
+await jj.parallelize({ changes: [one, two, three] });
 ```
 
 ---
 
-### `jj.next()`, `jj.prev()`
+### `jj.next(options?)`, `jj.prev(options?)`
 Navigate between changes.
 
 **CLI equivalent**: `jj next`, `jj prev`
 
-**Returns**: `Promise<{ changeId: string }>`
+**Parameters**:
+```typescript
+{
+  offset?: number;       // How many changes to go (default: 1)
+}
+```
+
+**Returns**: `Promise<{ from: string, to: string, changeId: string, offset: number }>`. `changeId` is the
+same as `to`.
 
 **Example**:
 ```javascript
@@ -1091,7 +1091,7 @@ Automatically merge working copy changes into their ancestor changes based on li
 }
 ```
 
-**Returns**: `Promise<{ absorbed: boolean, affectedChanges: string[], wouldAbsorb?: boolean }>`
+**Returns**: `Promise<{ absorbed?: boolean, affectedChanges: string[], wouldAbsorb?: boolean }>`
 
 **Example**:
 ```javascript
@@ -1112,6 +1112,8 @@ console.log(result.affectedChanges); // ['ancestor-change-id']
 const preview = await jj.absorb({ dryRun: true });
 console.log(preview.wouldAbsorb); // true
 ```
+
+With `dryRun`, there is `wouldAbsorb` and no `absorbed`.
 
 **Use Cases**:
 - Fix typos in previous changes without manual rebasing
@@ -1137,7 +1139,7 @@ change.
 ### `jj.bisect.*`
 Binary search to find the first change that introduced a bug.
 
-**CLI equivalent**: `jj op log` (bisect functionality)
+**CLI equivalent**: `jj bisect` (its `run` has no equivalent here)
 
 #### `jj.bisect.start(options)`
 Start a bisect session.
@@ -1254,15 +1256,16 @@ Write file to working copy.
 {
   path: string;          // File path
   data: string | Uint8Array;  // File content
-  encoding?: string;     // Text encoding (default: 'utf-8')
   track?: boolean;       // Put an ignored file in the change too (default: false)
 }
 ```
 
-**Returns**: `Promise<void>`
+**Returns**: `Promise<{ path, size, mode, mtime, type }>`
 
 A file that `.gitignore` names, and that the change does not track, is written to disk only. With
 `track: true` it is in the change, as with `jj file track --include-ignored`.
+
+A string is written as UTF-8. For another encoding, pass bytes.
 
 **Example**:
 ```javascript
@@ -1320,7 +1323,6 @@ List tracked files.
 ```typescript
 {
   changeId?: string;     // Change to list (default: "@")
-  pattern?: string;      // Glob pattern filter
 }
 ```
 
@@ -1331,8 +1333,8 @@ List tracked files.
 // List all files
 const files = await jj.listFiles();
 
-// List with pattern
-const jsFiles = await jj.listFiles({ pattern: '**/*.js' });
+// Only some of them
+const jsFiles = files.filter((name) => name.endsWith('.js'));
 ```
 
 ---
@@ -1351,7 +1353,7 @@ Move or rename a file.
 }
 ```
 
-**Returns**: `Promise<void>`
+**Returns**: `Promise<MoveResult>`
 
 Under a name that `.gitignore` has, the file is not in the change any more, and a warning says
 so. With `track: true` it stays in the change.
@@ -1382,7 +1384,7 @@ Remove a file.
 }
 ```
 
-**Returns**: `Promise<void>`
+**Returns**: `Promise<RemoveResult>`
 
 **Example**:
 ```javascript
@@ -1404,13 +1406,13 @@ Show which revision modified each line (git blame equivalent).
 }
 ```
 
-**Returns**: `Promise<AnnotationLine[]>`
+**Returns**: `Promise<object[]>`
 ```typescript
 {
   lineNumber: number;
   content: string;
   changeId: string;
-  author: string;
+  author: { name: string; email: string; timestamp: string };
   timestamp: string;
 }
 ```
@@ -1422,7 +1424,7 @@ const annotations = await jj.file.annotate({
 });
 
 annotations.forEach(line => {
-  console.log(`${line.lineNumber}: ${line.author} - ${line.content}`);
+  console.log(`${line.lineNumber}: ${line.author.name} - ${line.content}`);
 });
 ```
 
@@ -1441,7 +1443,7 @@ Change file permissions (Node.js only).
 }
 ```
 
-**Returns**: `Promise<void>`
+**Returns**: `Promise<{ path: string, mode: number, modeOctal: string }>`
 
 **Example**:
 ```javascript
@@ -1465,25 +1467,18 @@ These methods throw helpful errors explaining that explicit file tracking is not
 
 ## Bookmark Operations
 
-### `jj.bookmark.list(options?)`
+### `jj.bookmark.list()`
 List all bookmarks.
 
 **CLI equivalent**: `jj bookmark list`
-
-**Parameters**:
-```typescript
-{
-  remote?: string;       // Filter by remote
-}
-```
 
 **Returns**: `Promise<Bookmark[]>`
 ```typescript
 {
   name: string;
   changeId: string;
-  remote?: string;       // For remote bookmarks
-  tracked?: boolean;     // Whether remote is tracked
+  remote: string | null; // For remote bookmarks
+  tracking?: { remote: string; ref: string };  // For a local one with `bookmark.track()`
 }
 ```
 
@@ -1492,8 +1487,8 @@ List all bookmarks.
 // List all bookmarks
 const bookmarks = await jj.bookmark.list();
 
-// List remote bookmarks
-const remote = await jj.bookmark.list({ remote: 'origin' });
+// Only those of a remote
+const remote = bookmarks.filter((bookmark) => bookmark.remote === 'origin');
 ```
 
 ---
@@ -1507,11 +1502,11 @@ Create or update a bookmark.
 ```typescript
 {
   name: string;          // Bookmark name
-  changeId?: string;     // Target change (default: "@")
+  changeId: string;      // Target change (also `target`, `change` or `revision`)
 }
 ```
 
-**Returns**: `Promise<{ name: string }>`
+**Returns**: `Promise<{ name: string, changeId: string }>`
 
 **Example**:
 ```javascript
@@ -1536,7 +1531,7 @@ Create a new bookmark (fails if exists).
 }
 ```
 
-**Returns**: `Promise<{ name: string }>`
+**Returns**: `Promise<{ name: string, changeId: string }>`
 
 **Example**:
 ```javascript
@@ -1561,7 +1556,7 @@ Move a bookmark to a new change.
 }
 ```
 
-**Returns**: `Promise<{ name: string }>`
+**Returns**: `Promise<{ name: string, from: string, to: string }>`
 
 **Example**:
 ```javascript
@@ -1585,7 +1580,7 @@ Delete a bookmark.
 }
 ```
 
-**Returns**: `Promise<{ name: string }>`
+**Returns**: `Promise<{ deleted: string }>`
 
 **Example**:
 ```javascript
@@ -1607,7 +1602,7 @@ Rename a bookmark.
 }
 ```
 
-**Returns**: `Promise<{ oldName: string; newName: string }>`
+**Returns**: `Promise<{ oldName: string, newName: string, changeId: string }>`
 
 **Example**:
 ```javascript
@@ -1624,23 +1619,24 @@ Manage remote bookmark tracking.
 
 **CLI equivalent**: `jj bookmark track`, `jj bookmark untrack`, `jj bookmark forget`
 
+`remote` is `'origin'` when it is left out.
+
 **Example**:
 ```javascript
 // Track remote bookmark
 await jj.bookmark.track({
-  bookmark: 'main',
+  name: 'main',
   remote: 'origin'
 });
 
 // Untrack remote bookmark
 await jj.bookmark.untrack({
-  bookmark: 'feature',
-  remote: 'origin'
+  name: 'feature'
 });
 
 // Forget remote bookmark
 await jj.bookmark.forget({
-  bookmark: 'deleted-branch',
+  name: 'deleted-branch',
   remote: 'origin'
 });
 ```
@@ -1737,17 +1733,17 @@ Rename a workspace.
 **Parameters**:
 ```typescript
 {
-  oldName: string;
+  workspace: string;     // Workspace ID, as returned by add() or list()
   newName: string;
 }
 ```
 
-**Returns**: `Promise<{ oldName: string; newName: string }>`
+**Returns**: `Promise<Workspace>`
 
 **Example**:
 ```javascript
 await jj.workspace.rename({
-  oldName: 'old-name',
+  workspace: workspace.id,
   newName: 'new-name'
 });
 ```
@@ -1777,16 +1773,16 @@ Update stale workspaces.
 **Parameters**:
 ```typescript
 {
-  workspace?: string;    // Specific workspace (default: all stale)
+  workspace?: string;    // ID or name of one workspace (default: all stale)
 }
 ```
 
-**Returns**: `Promise<{ updated: string[] }>`
+**Returns**: `Promise<{ updated: number, workspaces: Array<{ id: string, name: string }> }>`
 
 **Example**:
 ```javascript
 const result = await jj.workspace.updateStale();
-console.log(`Updated ${result.updated.length} workspaces`);
+console.log(`Updated ${result.updated} workspaces`);
 ```
 
 ---
@@ -1799,15 +1795,15 @@ Forget a workspace without deleting files.
 **Parameters**:
 ```typescript
 {
-  name: string;          // Workspace to forget
+  id: string;            // Workspace ID, as returned by add() or list()
 }
 ```
 
-**Returns**: `Promise<{ name: string }>`
+**Returns**: `Promise<{ forgotten: true }>`
 
 **Example**:
 ```javascript
-await jj.workspace.forget({ name: 'external-workspace' });
+await jj.workspace.forget({ id: workspace.id });
 ```
 
 ---
@@ -1905,13 +1901,13 @@ await clone.log();
 // Fetch from remote
 await jj.git.fetch({
   remote: 'origin',
-  refspecs: ['main']
+  refs: ['main']
 });
 
 // Push to remote
 await jj.git.push({
   remote: 'origin',
-  bookmark: 'main',
+  refs: ['main'],
   force: false
 });
 ```
@@ -1997,22 +1993,23 @@ await jj.git.remote.setUrl({
 ---
 
 ### `jj.git.root()`
-Get Git repository root directory.
+Get the root directory of the repository, and its Git directory.
 
 **CLI equivalent**: `jj git root`
 
-**Returns**: `Promise<string>`
+**Returns**: `Promise<{ root: string, gitDir: string }>`
 
 **Example**:
 ```javascript
-const gitRoot = await jj.git.root();
-console.log(`Git root: ${gitRoot}`);
+const { root, gitDir } = await jj.git.root();
+console.log(`Git root: ${root}`);
 ```
 
 ---
 
 ### `jj.remote.*` - Convenience Aliases
-All `jj.git.*` methods also available as `jj.remote.*` for convenience.
+`jj.remote.fetch()`, `jj.remote.push()` and `jj.remote.add()` do the same as `jj.git.fetch()`,
+`jj.git.push()` and `jj.git.remote.add()`.
 
 **Example**:
 ```javascript
@@ -2026,28 +2023,28 @@ await jj.remote.fetch({ remote: 'origin' });
 ## Conflict Management
 
 ### `jj.merge(options)`
-Merge changes together.
+Merge a change into the working copy. For a change with several parents, as `jj new a b` makes,
+use `jj.new({ parents: [a, b] })`.
 
-**CLI equivalent**: `jj merge`
+**CLI equivalent**: N/A (`jj merge` was removed from `jj`)
 
 **Parameters**:
 ```typescript
 {
-  sources: string[];     // Changes to merge (minimum 2)
-  message?: string;      // Description for merge change
+  source: string;        // Change ID, name or revset for one change
+  dest?: string;         // Only the working copy; another change is an error
+  dryRun?: boolean;      // Report the conflicts, and write nothing
+  drivers?: MergeDrivers; // Merge drivers for this merge only
 }
 ```
 
-**Returns**: `Promise<{ changeId: string; hasConflicts: boolean }>`
+**Returns**: `Promise<{ merged: boolean, conflicts: Conflict[], base: string, left: string, right: string }>`
 
 **Example**:
 ```javascript
-const result = await jj.merge({
-  sources: ['feature-1', 'feature-2'],
-  message: 'Merge features'
-});
+const result = await jj.merge({ source: 'feature' });
 
-if (result.hasConflicts) {
+if (result.conflicts.length > 0) {
   console.log('Merge has conflicts - use conflict API to resolve');
 }
 ```
@@ -2235,8 +2232,8 @@ List operation history.
 **Parameters**:
 ```typescript
 {
-  limit?: number;        // Maximum operations (default: 50)
-  offset?: number;       // Skip N operations
+  limit?: number;        // Maximum operations (default: all)
+  offset?: number;       // Skip the newest N, before `limit` counts
 }
 ```
 
@@ -2254,6 +2251,8 @@ List operation history.
   metadata: Record<string, any>;
 }
 ```
+
+The newest one is first.
 
 **Example**:
 ```javascript
@@ -2305,22 +2304,17 @@ Compare repository state between two operations.
 }
 ```
 
-**Returns**: `Promise<OperationDiff>`
+**Returns**: `Promise<object>`
 ```typescript
 {
   from: string;
   to: string;
-  changes: Array<{
-    type: 'added' | 'removed' | 'modified';
-    changeId: string;
-    description: string;
-  }>;
-  bookmarks: Array<{
-    type: 'added' | 'removed' | 'moved';
-    name: string;
-    from?: string;
-    to?: string;
-  }>;
+  addedHeads: string[];      // Change IDs
+  removedHeads: string[];
+  changes: string[];         // Both of these together
+  bookmarkChanges: Record<string, { from?: string; to?: string }>;
+  bookmarks: string[];       // The names in `bookmarkChanges`
+  workingCopyChanged: boolean;
 }
 ```
 
@@ -2344,7 +2338,18 @@ Undo the last operation.
 
 Takes no options, and throws `INVALID_ARGUMENT` for any: each call undoes one operation, and the next call the one before it.
 
-**Returns**: `Promise<{ operation: string }>`
+**Returns**: `Promise<UndoResult>`
+```typescript
+{
+  undoneOperation: { description: string; timestamp: string; user: object };
+  restoredState: {
+    workingCopy: string;     // Change ID
+    heads: string[];
+    fileCount: number;
+    notRestored?: string[];  // Files that stayed as they are
+  };
+}
+```
 
 **Example**:
 ```javascript
@@ -2371,7 +2376,7 @@ Restore repository to a specific operation. Restores the view: changes created a
 }
 ```
 
-**Returns**: `Promise<{ operation: string }>`
+**Returns**: `Promise<{ restoredTo: string, timestamp: string, description: string, notRestored?: string[] }>`
 
 **Example**:
 ```javascript
@@ -2450,26 +2455,26 @@ console.log(`Relinked ${result.relinkedChildren.length} children`);
 ---
 
 ### `jj.obslog(options?)`
-Show the evolution history of a change.
+Show the operations in which a change was the working copy or a head, the newest one first.
 
 **CLI equivalent**: `jj obslog`
 
 **Parameters**:
 ```typescript
 {
-  changeId?: string;     // Change to show (default: "@")
+  changeId?: string;     // ID of the change (default: all operations)
+  limit?: number;        // Maximum operations
 }
 ```
 
-**Returns**: `Promise<ChangeEvolution[]>`
+**Returns**: `Promise<object[]>`
 ```typescript
 {
-  changeId: string;
-  commitId: string;
   description: string;
   operation: string;
   timestamp: string;
-  eventType: 'create' | 'modify' | 'rebase' | 'squash' | 'split';
+  user: object;
+  eventType: string;         // 'modify' when the operation has no other type
 }
 ```
 
@@ -2495,12 +2500,20 @@ Get repository statistics.
 {
   changes: {
     total: number;
-    byAuthor: Record<string, number>;
-    byMonth: Record<string, number>;
+    active: number;                    // Not abandoned
+    abandoned: number;
+    merges: number;
+    empty: number;
+    mine: number;
+    byAuthor: Record<string, number>;  // By email, or by name without one
+  };
+  authors: {
+    total: number;
+    breakdown: Record<string, number>; // The same as `changes.byAuthor`
   };
   files: {
-    total: number;
-    byExtension: Record<string, number>;
+    total: number;                     // In all changes
+    list: string[];
   };
   bookmarks: {
     total: number;
@@ -2509,7 +2522,9 @@ Get repository statistics.
   };
   operations: {
     total: number;
+    latest: string;                    // Its description
   };
+  currentUser: { name: string; email: string };
 }
 ```
 
@@ -2553,7 +2568,7 @@ Revsets are powerful query expressions for selecting changes. All methods that a
 
 | Revset | Description | Example |
 |--------|-------------|---------|
-| `@-` | Parent of working copy | `jj.show({ changeId: '@-' })` |
+| `@-` | Parent of working copy | `jj.show({ change: '@-' })` |
 | `@--` | Grandparent | `@--` |
 | `@+` | Children of working copy | `@+` |
 | `@++` | Grandchildren | `@++` |
@@ -2576,8 +2591,8 @@ Revsets are powerful query expressions for selecting changes. All methods that a
 | `last(N)` | Last N changes | `last(10)` |
 | `last(Nd)` | Last N days | `last(7d)` |
 | `last(Nh)` | Last N hours | `last(24h)` |
-| `since(date)` | Changes since date | `since("2025-01-01")` |
-| `between(start, end)` | Changes between dates | `between("2025-01-01", "2025-02-01")` |
+| `since(date)` | Changes since date | `since(2025-01-01)` |
+| `between(start, end)` | Changes between dates | `between(2025-01-01, 2025-02-01)` |
 
 ### Set Operations
 
@@ -2816,11 +2831,10 @@ class JJError extends Error {
 ### Common Error Codes
 
 - `INVALID_ARGUMENT` - Missing or invalid parameter
-- `NOT_FOUND` - Change, file, or bookmark not found
-- `CONFLICT` - Operation resulted in conflicts
-- `STORAGE_ERROR` - Filesystem or storage error
+- `CHANGE_NOT_FOUND`, `FILE_NOT_FOUND`, `BOOKMARK_EXISTS`
+- `STORAGE_READ_FAILED`, `STORAGE_WRITE_FAILED` - Filesystem error, for example a full disk
 - `UNSUPPORTED_OPERATION` - Operation not supported in current environment
-- `VALIDATION_ERROR` - Validation failed
+See [`JJError`](#jjerror) for more.
 
 ### Example
 
@@ -2828,7 +2842,7 @@ class JJError extends Error {
 try {
   await jj.bookmark.create({ name: 'main' });
 } catch (error) {
-  if (error.code === 'ALREADY_EXISTS') {
+  if (error.code === 'BOOKMARK_EXISTS') {
     console.log(error.suggestion);  // "Use jj.bookmark.set() to update existing bookmark"
   } else {
     throw error;

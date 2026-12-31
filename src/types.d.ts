@@ -138,8 +138,10 @@ export interface View {
  */
 export interface Bookmark {
   name: string;
-  target: ChangeID;
-  remote?: string;
+  changeId: ChangeID;
+  /** `null` for a local one */
+  remote: string | null;
+  tracking?: { remote: string; ref: string };
 }
 
 // ============================================================================
@@ -254,7 +256,7 @@ export interface Status {
    * Also files of the user that nothing tracks, where the change has one of that name.
    */
   notRecorded: string[];
-  conflicts: string[];
+  conflicts: Conflict[];
 }
 
 /**
@@ -263,24 +265,34 @@ export interface Status {
 export interface RepositoryStats {
   changes: {
     total: number;
+    active: number;
+    abandoned: number;
     mine: number;
     merges: number;
     empty: number;
+    /** By email, or by name without one */
+    byAuthor: Record<string, number>;
   };
   files: {
+    /** In all changes */
     total: number;
-    modified: number;
-    added: number;
-    removed: number;
+    list: string[];
   };
   authors: {
     total: number;
-    list: Array<{ name: string; email: string; count: number }>;
+    breakdown: Record<string, number>;
   };
   bookmarks: {
+    total: number;
     local: number;
     remote: number;
   };
+  operations: {
+    total: number;
+    /** Its description */
+    latest: string;
+  };
+  currentUser: User;
 }
 
 // ============================================================================
@@ -628,6 +640,8 @@ export interface ConvergeResult {
 export interface LogOptions {
   revset?: Revset;
   limit?: number;
+  /** How many to skip, before `limit` counts. */
+  offset?: number;
   /** If true, return count of commits instead of commit objects */
   count?: boolean;
 }
@@ -636,14 +650,20 @@ export interface LogOptions {
  * Show change arguments
  */
 export interface ShowArgs {
-  change: Revset;
+  /** Default: `@` */
+  change?: Revset;
+  /** The same as `change` */
+  changeId?: Revset;
 }
 
 /**
  * Obslog options
  */
 export interface ObslogOptions {
-  change?: Revset;
+  /** Default: all operations */
+  changeId?: ChangeID;
+  /** The same as `changeId` */
+  change?: ChangeID;
   limit?: number;
 }
 
@@ -1045,7 +1065,8 @@ export interface UndoResult {
   };
   restoredState: {
     workingCopy: ChangeID;
-    filesRestored: number;
+    heads: ChangeID[];
+    fileCount: number;
     /** Files left as they are, because the operation could not read them. */
     notRestored?: string[];
   };
@@ -1085,20 +1106,12 @@ export interface AbsorbArgs {
  * Absorb operation result
  */
 export interface AbsorbResult {
-  /** Changes that were absorbed */
-  absorbed: Array<{
-    path: string;
-    hunks: number;
-    destination: ChangeID;
-  }>;
+  /** Whether something was absorbed. Not there with `dryRun` */
+  absorbed?: boolean;
   /** Changes affected by the absorb */
   affectedChanges: ChangeID[];
-  /** Changes that would be absorbed (dry run mode) */
-  wouldAbsorb?: Array<{
-    path: string;
-    hunks: number;
-    destination: ChangeID;
-  }>;
+  /** With `dryRun`: whether something would be absorbed */
+  wouldAbsorb?: boolean;
 }
 
 /**
@@ -1395,8 +1408,22 @@ export interface JJ extends EventTarget {
   // Queries
   log(opts?: LogOptions & { count?: false }): Promise<Change[]>;
   log(opts: LogOptions & { count: true }): Promise<number>;
-  show(args: ShowArgs): Promise<Change>;
-  obslog(opts?: ObslogOptions): Promise<Operation[]>;
+  show(args?: ShowArgs): Promise<
+    Change & {
+      children: Change[];
+      bookmarks: string[];
+      operations: Array<{ id: OperationID; timestamp: string; description: string }>;
+    }
+  >;
+  obslog(opts?: ObslogOptions): Promise<
+    Array<{
+      eventType: string;
+      description: string;
+      operation: OperationID;
+      timestamp: string;
+      user: OperationUser;
+    }>
+  >;
 
   // Operations
   /**
@@ -1419,7 +1446,8 @@ export interface JJ extends EventTarget {
     };
   }>;
   operations: {
-    list(opts?: { limit?: number }): Promise<Operation[]>;
+    /** The newest one first. `offset` skips some, before `limit` counts. */
+    list(opts?: { limit?: number; offset?: number }): Promise<Operation[]>;
     at(args: { operation: OperationID }): Promise<JJ>;
     show(args: OperationShowArgs): Promise<Operation & { changes: Change[] }>;
     diff(args: OperationDiffArgs): Promise<{
