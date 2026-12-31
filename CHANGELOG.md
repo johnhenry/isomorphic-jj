@@ -44,6 +44,11 @@
 - `duplicate({ changes })` keeps the order of the changes: the copy of a change is on top of the copy
   of its parent, and not on the original. `destination`, which the types had, was ignored. The copies
   go there now, with their files merged as `rebase()` does ([#190](https://github.com/johnhenry/isomorphic-jj/issues/190)).
+### Documentation
+
+- The README says that a bare Git repository in the working copy, which was replaced by a file, can
+  come back without its empty directories
+  ([#132](https://github.com/johnhenry/isomorphic-jj/issues/132)).
 
 ## 2.3.0 — 2026-12-31 — Undo, sparse patterns and conflicts as in jj
 

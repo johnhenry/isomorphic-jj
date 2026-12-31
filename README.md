@@ -1109,6 +1109,13 @@ See [ROADMAP.md](./ROADMAP.md) for detailed plans, and [CHANGELOG.md](./CHANGELO
 - Remote operations require CORS proxy for most Git hosts
 - Memory limits apply (use `limit` options for large repos)
 
+### Limits
+
+- Empty directories are not recorded, as in Git. This matters for a bare Git repository inside the
+  working copy, which is recorded like other files: when a change has a file in its place and
+  `undo()` brings the repository back, `refs/` or `objects/` can be missing, and Git does not open
+  it. No content is lost. `mkdir -p refs objects` in that repository helps.
+
 ---
 
 ## Security model
