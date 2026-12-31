@@ -1226,7 +1226,11 @@ export interface JJ extends EventTarget {
     list(opts?: { includeResolved?: boolean }): Promise<Conflict[]>;
     resolve(args: {
       conflictId: string;
-      resolution?: string | Uint8Array;
+      /**
+       * The content of the file. The words `'ours'`, `'theirs'` and `'union'` are not
+       * content: they do what `strategy` does. As bytes, they are content too.
+       */
+      resolution?: 'ours' | 'theirs' | 'union' | (string & {}) | Uint8Array;
       driver?: string;
       strategy?: 'ours' | 'theirs' | 'union';
     }): Promise<any>;
