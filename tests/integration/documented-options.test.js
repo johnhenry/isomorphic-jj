@@ -25,9 +25,14 @@ it('show() without options shows the working copy, and takes changeId', async ()
   expect((await jj.show({})).changeId).toBe(ids[2]);
   expect((await jj.show({ changeId: ids[0] })).changeId).toBe(ids[0]);
   expect((await jj.show({ changeId: '@-' })).changeId).toBe(ids[1]);
-  await expect(jj.show({ changeId: undefined })).rejects.toMatchObject({
-    code: 'INVALID_ARGUMENT',
-  });
+  expect((await jj.show({ change: ids[0], changeId: ids[0] })).changeId).toBe(ids[0]);
+  const wrong = [
+    ...[{ changeId: undefined }, { id: ids[0] }, { revision: ids[0] }, null, ids[0], [ids[0]]],
+    { change: ids[0], changeId: ids[1] },
+  ];
+  for (const args of wrong) {
+    await expect(jj.show(args)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  }
 });
 
 it('log() and operations.list() skip the newest ones with offset', async () => {

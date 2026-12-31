@@ -6655,11 +6655,18 @@ export async function createJJ(options) {
      * @returns {Promise<Object>} Detailed change information
      */
     async show(args = {}) {
-      const named = ['change', 'changeId'].filter((name) => name in args);
-      // Not `@` for a variable that has nothing in it.
-      if (named.some((name) => !args[name])) {
-        throw new JJError('INVALID_ARGUMENT', `Missing ${named[0]} argument`, {
+      const isObject = args !== null && typeof args === 'object';
+      const named = isObject ? ['change', 'changeId'].filter((name) => name in args) : [];
+      // Not `@` for a variable that has nothing in it, or for a name that is not known.
+      const isEmpty = isObject && Object.keys(args).length === 0;
+      if (named.some((name) => !args[name]) || (named.length === 0 && !isEmpty)) {
+        throw new JJError('INVALID_ARGUMENT', `Missing ${named[0] || 'change'} argument`, {
           suggestion: 'Provide { change: changeId }, or nothing for the working copy',
+        });
+      }
+      if (named.length === 2 && args.change !== args.changeId) {
+        throw new JJError('INVALID_ARGUMENT', '`change` and `changeId` name two changes', {
+          suggestion: 'Provide one of them',
         });
       }
       args = { change: args.change || args.changeId || '@' };

@@ -4,16 +4,36 @@
 
 ### Added
 
-- `show()` without options shows the working copy, and `changeId` is the same as `change`.
+- `show()` and `show({})` show the working copy, where they threw before, and `changeId` is the same as
+  `change`. An object with neither of them but with other names still throws `INVALID_ARGUMENT`, and so do
+  `null`, a string, and a `change` and `changeId` that differ.
   `log({ offset })` and `operations.list({ offset })` skip the newest ones, before `limit` counts. API.md
   had all three ([#217](https://github.com/johnhenry/isomorphic-jj/issues/217)).
 
 ### Fixed
 
-- API.md and the types say what the methods take, return and throw. In the types, `Bookmark` had
-  `target` for `changeId`, and `RepositoryStats`, `AbsorbResult`, `UndoResult`, `Status.conflicts` and the
-  result of `obslog()` had fields that were never there. *What to do:* when the type check fails for one of
-  these, the field was `undefined` before too
+- **The types say what the methods return.** A test compares them with real results now. What the methods
+  return is the same as before, but a type check can fail where it relied on a wrong type
+  ([#217](https://github.com/johnhenry/isomorphic-jj/issues/217)):
+  - Every timestamp is a string, and was typed `Date`: in `Change`, `Author`, `Operation`, `UndoResult`,
+    `file.annotate()` and `operations.restore()`. *What to do:* `new Date(change.timestamp)`.
+  - `mtime` of `write()` and `remove()` is a `Date`, and was typed as a number. `type` of `write()` is
+    `'text'` or `'binary'`, and `remove()` has none.
+  - `Operation.view.heads` is an array, not a `Set`, and `bookmarks` and `remoteBookmarks` are objects, not
+    `Map`s. `children` of `show()` are change IDs, not changes. `good` and `bad` of `bisect` are arrays.
+  - `Bookmark` had `target` for `changeId`. `RepositoryStats`, `UndoResult`, `Workspace` (`active`) and the
+    result of `obslog()` had fields that were never there. `Status.conflicts` are objects, not paths.
+    `absorbed` and `wouldAbsorb` are booleans, not arrays. `Bookmark.remote` is `null` for a local one, and `changeId` of a
+    workspace can be `null`.
+  - `workspace.get()` takes the ID itself, and throws for one that is not there. `operations.at()` gives an
+    object with `log()` and `status()` only, and `log()` takes no options.
+  - Methods that were typed `void` return something: `edit()`, `abandon()`, `unabandon()`, `git.fetch()`,
+    `remote.add()`, `remote.fetch()`, `remote.push()`, `workspace.remove()` and those of `bisect`.
+  - New in the types: `changeId` of `next()` and `prev()`, `changes` and `bookmarks` of
+    `operations.diff()`, `notRestored` of `operations.restore()`, `tags` of `operations.revert()`,
+    `preview` of `absorb()`, `base`, `left`, `right` and `dryRun` of `merge()`, `created` of a workspace,
+    `files.byExtension` of `stats()`, and `size`, `mode` and `mtime` of `move()`.
+- API.md says what the methods take, return and throw
   ([#217](https://github.com/johnhenry/isomorphic-jj/issues/217)).
 
 ## 2.4.0 — 2026-12-31 — Sparse patterns delete files, a lock, and followHead
