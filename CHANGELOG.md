@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The file of the lock does not stay behind when both deleting it and looking at it are denied for a
+  moment. The next method waited for up to 30 seconds then
+  ([#230](https://github.com/johnhenry/isomorphic-jj/issues/230)).
+
 ## 2.5.1 — 2026-12-31 — One undo() takes back one operation, also with several processes
 
 ### Fixed
@@ -12,9 +20,6 @@
   in between. It could take back several, as a new operation named an old one as its parent. A log that
   already has such parents is read as if they were right
   ([#238](https://github.com/johnhenry/isomorphic-jj/issues/238)).
-- The file of the lock does not stay behind when both deleting it and looking at it are denied for a
-  moment. The next method waited for up to 30 seconds then
-  ([#230](https://github.com/johnhenry/isomorphic-jj/issues/230)).
 - A busy instance lets others at the repository. One that always had another call waiting never released
   the lock, and a second process threw `LOCKED` after its `lockTimeout`. After three seconds, it releases
   the lock now for about 0.2 seconds between two methods
