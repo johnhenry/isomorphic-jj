@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- When a command stopped halfway, the Git commit of a change could stay without the files of the
+  change, and `git.export()` put a branch on it. The next command, or `git.export()`, makes the commit
+  now ([#214](https://github.com/johnhenry/isomorphic-jj/issues/214)).
+
 ## 2.3.0 — 2026-12-31 — Undo, sparse patterns and conflicts as in jj
 
 ### Changed
