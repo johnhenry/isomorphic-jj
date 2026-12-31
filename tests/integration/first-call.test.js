@@ -31,7 +31,8 @@ const calls = {
   'git.remote.add': (jj) => jj.git.remote.add({ name: 'two', url: 'http://127.0.0.1:1/x' }),
   'git.remote.remove': (jj) => jj.git.remote.remove({ name: 'origin' }),
   'git.remote.rename': (jj) => jj.git.remote.rename({ oldName: 'origin', newName: 'o' }),
-  'git.remote.setUrl': (jj) => jj.git.remote.setUrl({ name: 'origin', url: 'http://127.0.0.1:1/y' }),
+  'git.remote.setUrl': (jj) =>
+    jj.git.remote.setUrl({ name: 'origin', url: 'http://127.0.0.1:1/y' }),
   merge: (jj) => jj.merge({ source: ids.b }),
   'file.annotate': (jj) => jj.file.annotate({ path: 'a' }),
   'file.search': (jj) => jj.file.search({ pattern: 'a' }),
@@ -58,13 +59,18 @@ const errorOf = (promise) =>
 it.each(Object.entries(calls))('%s', async (_, call) => {
   const copy = `${dir}-copy`;
   fs.cpSync(dir, copy, { recursive: true });
+  const countOf = (one) =>
+    fs.readFileSync(path.join(one, '.jj/repo/op_log/oplog.jsonl'), 'utf8').split('\n').length;
+  /** What it throws, and how many operations it records. */
+  const tryIt = async (jj, one) => {
+    const before = countOf(one);
+    return [await errorOf(call(jj)), countOf(one) - before];
+  };
   try {
-    const warm = await open({ dir: copy });
+    const warm = await open({ dir: copy, autoSnapshot: false });
     await warm.status();
-    const expected = await errorOf(call(warm));
-    expect(await errorOf(call(await open({ autoSnapshot: false })))).toBe(expected);
-    const names = async (jj) => (await jj.operations.list()).map((one) => one.description);
-    expect((await names(await open())).length).toBe((await names(warm)).length);
+    const expected = await tryIt(warm, copy);
+    expect(await tryIt(await open({ autoSnapshot: false }), dir)).toEqual(expected);
   } finally {
     fs.rmSync(copy, { recursive: true, force: true, maxRetries: 5 });
   }
