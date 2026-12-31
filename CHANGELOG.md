@@ -15,6 +15,13 @@
   result of `obslog()` had fields that were never there. *What to do:* when the type check fails for one of
   these, the field was `undefined` before too
   ([#217](https://github.com/johnhenry/isomorphic-jj/issues/217)).
+- **Methods of one instance that are called at the same moment do not lose a change.** With
+  `Promise.all([jj.new(), jj.new()])`, for example, a change could be missing afterwards, without an
+  error. They run one after the other now, in the order of the calls, and those that only read run
+  together. *What to do:* nothing. A method that waits throws `LOCKED` when the one at work gets nothing
+  done for `lockTimeout`, 60 seconds unless you set it. That happens when it waits for one that waits.
+  A method that you replace on the instance (`jj.describe = ...`) is not what the other methods call
+  ([#227](https://github.com/johnhenry/isomorphic-jj/issues/227)).
 
 ## 2.4.0 — 2026-12-31 — Sparse patterns delete files, a lock, and followHead
 

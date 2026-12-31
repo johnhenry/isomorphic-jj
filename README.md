@@ -1171,6 +1171,11 @@ repositories you point it at.
   they do not record what is new on disk. When a command ran with `sudo`,
   `.jj/repo/lock` can belong to root: give it back to its owner with `chown`.
   Do not run `init()` twice at the same moment: it does not take the lock.
+  Methods of one instance that you call at the same moment, for example with
+  `Promise.all()`, wait for each other too. Those that only read run together.
+  What a merge driver of yours calls runs in the middle of the merge. A call
+  from elsewhere cannot be told from that, so `await` a merge that uses one
+  before you change something else.
   With `createJJ({ followHead: true })` and a `HEAD` that Git has moved, they
   fail there too, as they have to record the new change first.
   `git.fetch()`, `git.push()` and `git.clone()` do not hold it while
