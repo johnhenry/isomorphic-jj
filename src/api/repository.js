@@ -20,6 +20,7 @@ import {
   isUnreadable,
   linkTarget,
   linksLast,
+  withExecutable,
   withoutLeadingSlash,
 } from '../core/file-contents.js';
 import { CommitFiles, SUBMODULE, isCommitId } from '../core/commit-files.js';
@@ -1626,6 +1627,7 @@ export async function createJJ(options) {
     const settleOwn = await watchIgnored([...writes, ...deletes]);
     await workingCopy.setOwn({ ...workingCopy.own, ...ownNow });
 
+    const wanted = executables && new Set(executables);
     const write = async (/** @type {string} */ filePath) => {
       // Again, because a link may have been written just before.
       if (await contents.linkAbove(filePath)) {
@@ -1634,7 +1636,8 @@ export async function createJJ(options) {
       }
       const fullPath = path.join(dir, filePath);
       const isNew = !(await contents.lstat(fullPath));
-      await contents.write(fullPath, snapshot[filePath], workingCopy.modeOf(filePath));
+      const executable = wanted?.has(filePath);
+      await contents.write(fullPath, snapshot[filePath], workingCopy.modeOf(filePath), executable);
       if (isNew && !executables && workingCopy.wasExecutable(filePath)) {
         await setExecutable(filePath, true);
       }
@@ -1648,10 +1651,7 @@ export async function createJJ(options) {
       const stats = await contents.lstat(fullPath);
       if (!fs.promises.chmod || !stats || stats.isSymbolicLink?.()) return;
       if (((stats.mode & 0o111) !== 0) === executable) return;
-      await fs.promises.chmod(
-        fullPath,
-        executable ? stats.mode | ((stats.mode & 0o444) >> 2) : stats.mode & ~0o111
-      );
+      await fs.promises.chmod(fullPath, withExecutable(stats.mode, executable));
     };
 
     // Write before deleting, so that a full disk stops this with every file
@@ -1707,8 +1707,7 @@ export async function createJJ(options) {
       await write(filePath);
     }
 
-    if (executables) {
-      const wanted = new Set(executables);
+    if (wanted) {
       const left = new Set(kept.map((file) => file.path));
       for (const filePath of Object.keys(snapshot)) {
         if (!left.has(filePath)) await setExecutable(filePath, wanted.has(filePath));

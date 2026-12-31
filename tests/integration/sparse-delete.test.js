@@ -285,4 +285,39 @@ describe('when the process ends halfway', () => {
     },
     240000
   );
+
+  (process.platform === 'win32' ? it.skip : it)(
+    'a file is executable as soon as it is there',
+    async () => {
+      fs.chmodSync(at('a.txt'), 0o755);
+      await jj.describe({ message: 'two' });
+      await jj.sparse.set(D);
+      const saved = `${dir}-saved`;
+      fs.cpSync(dir, saved, { recursive: true });
+      try {
+        let isDone = false;
+        let limit = 0;
+        for (; !isDone; limit++) {
+          fs.rmSync(dir, { recursive: true, force: true });
+          fs.cpSync(saved, dir, { recursive: true });
+          jj = await createJJ({ fs: stopping(limit), dir, git });
+          isDone = await jj.sparse.reset().then(
+            () => limit > 0,
+            () => false
+          );
+          const mode = fs.existsSync(at('a.txt')) && fs.statSync(at('a.txt')).mode & 0o111;
+          expect({ limit, mode }).toEqual({ limit, mode: mode === false ? false : 0o111 });
+          fs.rmSync(at('.jj/repo/lock'), { recursive: true, force: true });
+          await open();
+          await jj.describe({ message: 'after' });
+          const { executables } = await jj.graph.getChange(two);
+          expect({ limit, executables }).toEqual({ limit, executables: ['a.txt'] });
+        }
+        expect(limit).toBeGreaterThan(10);
+      } finally {
+        fs.rmSync(saved, { recursive: true, force: true });
+      }
+    },
+    120000
+  );
 });
