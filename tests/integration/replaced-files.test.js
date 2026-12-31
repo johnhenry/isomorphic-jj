@@ -20,8 +20,8 @@ const flickering = (name, code) => {
     promises[method] = async (file, ...rest) => {
       const text = String(file).replaceAll('\\', '/');
       if (text.includes('/.jj/') && text.endsWith(`/${name}`) && fs.existsSync(text)) {
-        const count = counts.get(text) ?? 0;
-        counts.set(text, count + 1);
+        const count = counts.get(method + text) ?? 0;
+        counts.set(method + text, count + 1);
         if (count % 3 < 2) {
           seen.failed++;
           throw Object.assign(new Error(`${code}: ${name}`), { code });
@@ -82,6 +82,28 @@ it.each(files.flatMap((name) => ['ENOENT', 'EPERM', 'EBUSY'].map((code) => [name
     expect({ ...after, changes: 0, operations: 0 }).toEqual({ ...before, changes: 0, operations: 0 });
   }
 );
+
+it('a file that another program reads right now is replaced a moment later', async () => {
+  // What Windows says to rename() while somebody has the target open.
+  const promises = Object.create(fs.promises);
+  const failed = new Map();
+  promises.rename = async (from, to) => {
+    const count = failed.get(to) ?? 0;
+    if (String(to).includes('.jj') && count < 3) {
+      failed.set(to, count + 1);
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    }
+    return fs.promises.rename(from, to);
+  };
+  const jj = await createJJ({ fs: { ...fs, promises }, dir });
+  await jj.init({ userName: 'Somebody', userEmail: 's@example.com' });
+  await jj.new({ message: 'made' });
+  expect(failed.size).toBeGreaterThan(3);
+  const seen = await (await createJJ({ fs, dir })).log({ revset: 'all()' });
+  expect(seen.map((change) => change.description)).toContain('made');
+  const names = fs.readdirSync(path.join(dir, '.jj/repo/store'));
+  expect(names.filter((name) => name.includes('.tmp.'))).toEqual([]);
+});
 
 it('a file that stays denied is an error, and is not replaced', async () => {
   const first = await createJJ({ fs, dir });

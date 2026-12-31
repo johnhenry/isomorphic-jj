@@ -243,8 +243,8 @@ export class Storage {
       // Write to temp file
       await this.fs.promises.writeFile(tmpPath, jsonData, 'utf8');
 
-      // Atomic rename
-      await this.fs.promises.rename(tmpPath, fullPath);
+      // Atomic rename. Windows refuses it while another process has the file open.
+      await settled(this.fs, fullPath, () => this.fs.promises.rename(tmpPath, fullPath));
 
       // Update cache
       if (typeof data !== 'string') {

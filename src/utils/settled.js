@@ -12,8 +12,8 @@ const TRIES = 20;
 export const isBusy = (error) => BUSY.includes((error?.context?.originalError ?? error)?.code);
 
 /**
- * Look at a file that gets replaced by a rename. A moment in which it cannot be seen is
- * waited for. The error of the last look is thrown: ENOENT when there is no such file.
+ * Look at a file that gets replaced by a rename, or replace it. A moment in which that cannot
+ * be done is waited for. The error of the last try is thrown: ENOENT when there is no such file.
  *
  * @template T
  * @param {any} fs
