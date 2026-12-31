@@ -258,9 +258,10 @@ async function assertNotIn(fs, index, directory, dir) {
  * @param {any} fs - Filesystem implementation
  * @param {string} dir - Repository directory
  * @param {() => Error|null} [refusal] - Why nothing may be written now, in the whole directory
+ * @param {(path: any) => void} [onUse] - Called each time
  * @returns {any}
  */
-export function guardMetadata(fs, dir, refusal) {
+export function guardMetadata(fs, dir, refusal, onUse) {
   if (typeof dir !== 'string') return fs;
   const root = join(withSlashes(dir), '.jj');
   const checkTracked = trackedCheck(fs, dir);
@@ -301,6 +302,7 @@ export function guardMetadata(fs, dir, refusal) {
       const method = fs.promises[name];
       if (typeof method !== 'function') return method;
       return async (/** @type {any[]} */ ...args) => {
+        onUse?.(args[0]);
         const refused = WRITING.has(String(name)) && refusal?.();
         if (refused) throw refused;
         const onTheLink = ON_THE_LINK.has(String(name));
