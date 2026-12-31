@@ -361,9 +361,9 @@ describe('when the filesystem fails', () => {
     async (rights) => {
       const place = path.join(dir, '.jj/repo/lock');
       fs.mkdirSync(place, { recursive: true });
+      jj = await open(); // which reads the directory
       fs.chmodSync(place, rights);
       try {
-        jj = await open();
         const start = Date.now();
         await jj.status();
         expect(Date.now() - start).toBeLessThan(4000);
