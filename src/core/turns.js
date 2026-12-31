@@ -24,6 +24,12 @@ export class Turns {
     this.timeout = timeout;
     /** Goes up with everything that happens, see goesOn(). */
     this.progress = 0;
+    /**
+     * Before a turn starts: null, or what has to be done first, while no method is at work.
+     * @type {() => (() => Promise<void>)|null}
+     */
+    this.isDue = () => null;
+    this.isPausing = false;
     /** New calls go to the last one. @type {Level[]} */
     this.levels = [];
     this.open();
@@ -99,7 +105,7 @@ export class Turns {
       const look = () => {
         // The others are not in the way as long as they get something done. When a method waits
         // for one that waits here, nothing happens any more.
-        if (this.progress !== progress) {
+        if (this.isPausing || this.progress !== progress) {
           ({ progress } = this);
           left = this.timeout;
         }
@@ -131,9 +137,31 @@ export class Turns {
     this.progress++;
   }
 
+  /**
+   * @param {Level} level
+   * @param {() => Promise<void>} method - Runs alone, before the next turn
+   */
+  async pause(level, method) {
+    level.isAlone = true;
+    this.isPausing = true;
+    try {
+      await method();
+    } finally {
+      this.isPausing = false;
+      level.isAlone = false;
+      this.next(level);
+    }
+  }
+
   /** @param {Level} level - Whose next turns start, if they can */
   next(level) {
     while (level.waiting.length > 0 && !level.isAlone) {
+      const pause = level === this.levels[0] && this.isDue();
+      if (pause) {
+        // No more that read, so that those at work come to an end.
+        if (level.reading === 0) this.pause(level, pause);
+        return;
+      }
       const [{ isReading, start }] = level.waiting;
       if (!isReading && level.reading > 0) return;
       level.waiting.shift();
