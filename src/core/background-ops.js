@@ -218,13 +218,8 @@ export class BackgroundOps {
     const watcherId = await this.watch(
       this.dir,
       (/** @type {any} */ event, /** @type {any} */ filename) => {
-        if (filename && filename.startsWith('.jj/')) {
-          return; // Ignore .jj directory changes
-        }
-
-        if (filename && filename.startsWith('.git/')) {
-          return; // Ignore .git directory changes
-        }
+        // The snapshot writes there itself. Windows gives the name with `\\`.
+        if (/^\.(jj|git)([\\/]|$)/.test(filename || '')) return;
 
         // Debounce: wait for changes to settle
         const existingTimer = this.timers.get(watcherId);

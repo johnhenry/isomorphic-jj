@@ -627,14 +627,18 @@ Create a new change.
 {
   message?: string;           // Change description
   parents?: string[];         // Parent change IDs (default: ["@"])
+  from?: string;              // One parent, as a change ID or a name
   insertAfter?: string;       // Insert as child of this change
   insertBefore?: string;      // Insert as parent of this change
+  preserveSnapshot?: boolean; // Do not record the edits on disk in the current change
 }
 ```
 
 **Returns**: `Promise<{ changeId: string, conflicts?: Conflict[] }>`
 
-With several `parents`, the change starts with the files of all of them, merged as in `jj`. Where they differ on the same lines, or where one has a file and another one a directory, there is a conflict: it is in `conflicts` and in `conflicts.list()`, and a text gets markers. What such a change did itself is what `diff()`, `squash()`, `rebase()` and `restore()` compare with that merge, and not with the first parent.
+With both `insertAfter` and `insertBefore`, the new change takes the place of `insertAfter` below the other change, as in `jj`. A parent of that change which is not `insertAfter` stays a parent, and the files of the changes above follow. If `insertBefore` is already below `insertAfter`, that would be a loop: `INVALID_OPERATION`. When none of `parents`, `from`, `insertAfter` and `insertBefore` is given, an option that `new()` does not know throws `INVALID_ARGUMENT`.
+
+With several `parents`, the change starts with the files of all of them, merged as in `jj`. Where they differ on the same lines, or where one has a file and another one a directory, there is a conflict: it is in `conflicts` and in `conflicts.list()`, and a text gets markers. In a shallow Git clone that does not have the common commit, every file that differs is a conflict; its `message` says so. What such a change did itself is what `diff()`, `squash()`, `rebase()` and `restore()` compare with that merge, and not with the first parent.
 
 **Example**:
 ```javascript
@@ -822,12 +826,15 @@ Make two changes of one. The change keeps its ID and gets `description1`, and a 
 ```typescript
 {
   changeId: string;      // Change to split
-  description1: string;  // Description of the first part
-  description2: string;  // Description of the second part, on top
+  description1?: string; // Description of the first part
+  description2?: string; // Description of the second part, on top
+  paths?: string[];      // Files and directories for the first part
 }
 ```
 
-Both changes have all the files for now. `paths` is accepted and has no effect yet ([#160](https://github.com/johnhenry/isomorphic-jj/issues/160)): take out by hand what does not belong into the first part, with `edit()`, `remove()` and `describe()`.
+With `paths`, the first part has only what the change did to these files and directories, and the second part has the rest. A name is taken as it is, there are no patterns. Without `paths`, the first part has everything, and the second does nothing. When the change does nothing to the paths, the first part is empty, and there is a warning.
+
+As in `jj`, everything that was on the change goes onto the second part: the changes above it, its bookmarks, and the working copy. No file on disk changes. An option that `split()` does not know throws `INVALID_ARGUMENT`.
 
 **Returns**: `Promise<{ original: Change, new: Change }>`
 
@@ -836,7 +843,8 @@ Both changes have all the files for now. `paths` is accepted and has no effect y
 const { original, new: second } = await jj.split({
   changeId: '@',
   description1: 'Feature',
-  description2: 'Tests for the feature'
+  description2: 'Tests for the feature',
+  paths: ['src']
 });
 ```
 
@@ -994,13 +1002,16 @@ Restore paths from another revision.
 {
   from?: string;         // Source revision (default: "@-")
   to?: string;           // Target revision (default: "@")
-  paths?: string[];      // Specific paths (default: all files of `from`)
+  paths?: string[];      // Specific files (default: all files of `from`)
+  removeExtra?: boolean; // Also remove the files that `from` does not have (default: false)
 }
 ```
 
-Files that `from` does not have stay as they are; `jj restore` removes them ([#165](https://github.com/johnhenry/isomorphic-jj/issues/165)). With `to`, the changes above that one follow.
+`paths` takes the names of files. A directory in it restores nothing, unlike with `jj restore`, and there is no error: `restoredPaths` has what was restored.
 
-**Returns**: `Promise<{ from: string, to: string, restoredPaths: string[] }>`, and `conflicts` when there are any
+Files that `from` does not have stay as they are, unlike with `jj restore`. With `removeExtra: true` they are removed as there: all of them, or only those in `paths`. Ignored files stay, and so does a new file that no command has recorded yet. `undo()` brings the removed files back, with the edits that they had. With `to`, the changes above that one follow.
+
+**Returns**: `Promise<{ from: string, to: string, restoredPaths: string[] }>`, with `removedPaths` when `removeExtra` is set, and `conflicts` when there are any
 
 **Example**:
 ```javascript
@@ -1012,6 +1023,9 @@ await jj.restore({
   from: 'main',
   paths: ['src/config.js']
 });
+
+// Make the working copy the same as main, also where main has no file
+await jj.restore({ from: 'main', removeExtra: true });
 ```
 
 ---
@@ -1091,7 +1105,9 @@ Automatically merge working copy changes into their ancestor changes based on li
 **Parameters**:
 ```typescript
 {
-  dryRun?: boolean;  // Preview changes without applying (default: false)
+  dryRun?: boolean;      // Preview changes without applying (default: false)
+  changeId?: string;     // Absorb only into this change (also `destination`)
+  paths?: string[];      // Absorb only these files and directories
 }
 ```
 
@@ -1678,6 +1694,8 @@ const workspace = await jj.workspace.add({
 });
 ```
 
+Open the main repository to work with it. `createJJ()` with the directory of another workspace throws `NOT_MAIN_WORKSPACE` at the first call, and names the directory to open.
+
 ---
 
 ### `jj.workspace.list()`
@@ -1814,6 +1832,18 @@ await jj.workspace.forget({ name: 'external-workspace' });
 
 ---
 
+## Sparse Patterns
+
+### `jj.sparse.set({ patterns })`, `add()`, `remove()`, `reset()`, `clear()`, `list()`
+
+Limit the working copy to the files that match, for example `jj.sparse.set({ patterns: ['src/**'] })`. A pattern is a path, a directory with a trailing slash, or has `*` and `**`.
+
+A change keeps its files outside the patterns. They stay on disk, unlike with `jj`, and nothing looks at them there: `edit()`, `new()` and `undo()` neither write nor delete them. `write()`, `remove()`, `moveFile()`, `restore()`, `merge()` and conflict resolution throw `FILE_NOT_IN_SPARSE` if they would change one.
+
+The methods that change the patterns record the working copy first, and then write the files that are inside again as the change has them. They return `{ patterns, notRestored? }`: `notRestored` has the files that another program changed meanwhile, which stay as they are. `status()` has them in `notRecorded`, and the change keeps its version until `write({ path, data, track: true })` or `restore()` of the file.
+
+---
+
 ## Git Operations
 
 ### `jj.git.init(options?)`
@@ -1830,9 +1860,11 @@ Throws, and changes nothing:
 - `ALREADY_INITIALIZED` when there is a `.jj` repository, also one made by `jj`. Open
   your own with `createJJ()`. One that an earlier `init()` did not finish is started
   again.
+- `GIT_OBJECT_MISSING` when the commit that `HEAD` is at is not in the repository.
 - `GIT_WORKTREE_NOT_SUPPORTED` in a directory made by `git worktree add`.
 - `GIT_FORMAT_NOT_SUPPORTED` for a Git repository with SHA-256 object IDs or a reftable.
-- `GIT_SPARSE_CHECKOUT` when `git sparse-checkout` left files out of the directory. The
+- `GIT_SPARSE_CHECKOUT` when `git sparse-checkout` left files out of the directory, or Git was
+  told to skip one that is missing (`git update-index --skip-worktree`). The
   next commit would delete them. All methods that make commits throw it too. Run
   `git sparse-checkout disable` first.
 
@@ -1925,11 +1957,11 @@ const change = (await jj.log({ revset: 'all()' })).find((c) => c.commitId === co
 await jj.new({ parents: [change.changeId] });
 ```
 
-`git.import()` alone is not enough: the working copy has to be on top of the commit. Instead of `new()`, `rebase({ changeId, newParent })` puts your change on it. Do not use `edit()` on an imported commit you want to keep: the next command that records something makes the commit again, with "Imported from Git ref ..." and your name in place of its message and author ([#124](https://github.com/johnhenry/isomorphic-jj/issues/124)). `undo()` of `new()` or `rebase()` protects the commit again.
+`git.import()` alone is not enough: the working copy has to be on top of the commit. Instead of `new()`, `rebase({ changeId, newParent })` puts your change on it. `edit()` on an imported commit changes that commit: the next command that records a change to its files makes it again, with the same message, author and dates, as `git commit --amend` does. `undo()` of `new()` or `rebase()` protects the commit again.
 
 What you changed since the last `describe()` is in the change that was checked out before, also when the Git commit has it too. A switch to an older branch, a new branch and `git reset` to an earlier commit need none of this.
 
-A Git commit has exactly the files that its change tracks. An ignored file is tracked only when Git tracked it before `git.init()` or in an imported commit, or when you asked for it with `track: true`, so any other one stays out, also when a parent has a file with that name. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`. They also print a warning for every change whose files have the markers of an unresolved conflict, because its commit has them too.
+A Git commit has exactly the files that its change tracks. An ignored file is tracked only when Git tracked it before `git.init()` or in an imported commit, or when you asked for it with `track: true`, so any other one stays out, also when a parent has a file with that name. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`. They also print a warning for every change whose files have the markers of an unresolved conflict, because its commit has them too, and for every change with an open conflict of type `path`, because its commit has only one side. `git.push()` checks the changes that it pushes and those below them. `git.export()` checks those of all bookmarks and of the checked-out Git branch.
 
 ---
 
@@ -2030,6 +2062,8 @@ List all conflicts in working copy.
 
 **CLI equivalent**: `jj resolve --list` (concept)
 
+When a command gives a change other files, the changes above it follow. If one of those changed the same lines of a file, deleted it, or has one that is not text, it keeps its version. That is not a conflict in this list, unlike in `jj`. The result of the command names it instead, for example `keptVersions: [{ changeId, path: 'logo.png' }]`. All methods that can do this have the field, `status()` and `describe()` too, as they record what is on disk; it is only there when this happened. The other version is in the change below.
+
 **Returns**: `Promise<Conflict[]>`
 ```typescript
 {
@@ -2054,6 +2088,8 @@ List all conflicts in working copy.
 const conflicts = await jj.conflicts.list();
 console.log(`Found ${conflicts.length} conflicts`);
 ```
+
+A conflict of type `path` leaves no markers in a file. It goes off the list when the change has exactly the `right` side there, for example because you put it there by hand and called `describe()`, and when its change is abandoned. After `undo()` it is there again. For anything else, call `conflicts.resolve()` or `conflicts.markResolved()`.
 
 ---
 
@@ -2321,6 +2357,8 @@ await jj.undo();
 for (let i = 0; i < 3; i++) await jj.undo();
 ```
 
+`jj.redo()` takes back the last `undo()`, and the next call the one before it. When another operation came after the `undo()`, it throws `NOTHING_TO_REDO` and changes nothing.
+
 ---
 
 ### `jj.operations.restore(options)`
@@ -2347,7 +2385,12 @@ await jj.operations.restore({
 ---
 
 ### `jj.operations.revert(options)`
-Revert a specific operation (create inverse operation).
+Take back what one operation did, and keep what came after it. This is a new operation, so `undo()` works for it.
+
+- A description, an author, a bookmark or a tag goes back by itself, whatever else later operations did.
+- What the operation did to files, parents or whole changes, as `squash()`, `rebase()`, `abandon()` and `new()` do, goes back together. Changes that were made on top since then follow. A change that it created is abandoned.
+
+Throws `CANNOT_REVERT`, and changes nothing, when a later operation changed the same thing again, for the first operation, for `undo()` and `redo()`, for one that changed only files on disk (use `restore()`), and for one that changed workspaces, sparse patterns or Git remotes. `jj` keeps both versions in some of these cases, as a conflict or a divergent change.
 
 **CLI equivalent**: `jj operation revert`
 
@@ -2358,7 +2401,7 @@ Revert a specific operation (create inverse operation).
 }
 ```
 
-**Returns**: `Promise<{ operation: string }>`
+**Returns**: `Promise<{ reverted: string, description: string, inverseChanges: { bookmarks: object, tags: object } }>`
 
 **Example**:
 ```javascript
@@ -2544,13 +2587,27 @@ Revsets are powerful query expressions for selecting changes. All methods that a
 |----------|-------------|---------|
 | `\|` | Union | `mine() \| author("bob")` |
 | `&` | Intersection | `merge() & mine()` |
-| `~` | Difference | `all() ~ empty()` |
+| `~` | Difference, or with one side all changes but these | `all() ~ empty()`, `~empty()` |
+
+### Ranges
+
+A side can be any revset without `&`, `|` and `~`, or one in parentheses.
+
+| Revset | Description | Example |
+|--------|-------------|---------|
+| `x..y` | `y` and all below it, without `x` and all below `x` | `main..@` |
+| `..y` | `y` and all below it | `..main-` |
+| `x..` | All visible changes, without `x` and all below `x` | `main..` |
+| `x::y` | `x`, `y` and all changes on a way from `x` up to `y` | `main::@` |
+| `::y` | The same as `..y` | `::@` |
+| `x::` | `x` and all above it | `main::` |
 
 ### Bookmarks and Tags
 
 | Revset | Description | Example |
 |--------|-------------|---------|
 | `name` | A tag, a bookmark, or the beginning of a change or commit ID, in this order | `main`, `main-` |
+| `"name"` | The same, for a name with characters that have a meaning in a revset | `"a & b"`, `"a & b"-` |
 | `bookmarks()` | All bookmarked changes | `bookmarks()` |
 | `bookmark(name)` | Specific bookmark | `bookmark("main")` |
 | `tags()` | All tagged changes | `tags()` |
@@ -2562,7 +2619,7 @@ Revsets are powerful query expressions for selecting changes. All methods that a
 | Revset | Description | Example |
 |--------|-------------|---------|
 | `common_ancestor(a, b)` | Latest common ancestor | `common_ancestor(main, feature)` |
-| `range(from, to)` | All changes between | `range(main, @)` |
+| `range(from..to)` | The same as `from..to` | `range(main..@)` |
 | `diverge_point(a, b)` | Where changes diverged | `diverge_point(main, feature)` |
 | `connected(set)` | The set, and all changes between its members | `connected(heads(all()) \| root())` |
 
@@ -2578,7 +2635,7 @@ await jj.log({
 
 // Changes between main and working copy
 await jj.log({
-  revset: 'range(main, @)'
+  revset: 'main..@'
 });
 
 // All merge conflicts
