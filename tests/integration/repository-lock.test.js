@@ -197,6 +197,54 @@ it('holds the lock during a long method, with a new content each second', async 
   expect(locks()).toEqual([]); // no beat after the end
 }, 20000);
 
+it.each([
+  ['changes something', () => jj.describe({ message: 'busy' })],
+  ['only reads', () => jj.log()],
+])(
+  'one that %s all the time lets another one in',
+  async (_, method) => {
+    const second = await open({ lockTimeout: 8000 });
+    let isDone = false;
+    let calls = 0;
+    const busy = Array.from({ length: 3 }, async (_, i) => {
+      await sleep(i * 5);
+      for (const end = Date.now() + 15000; !isDone && Date.now() < end; calls++) await method();
+    });
+    await sleep(200);
+    const { changeId } = await second.new({ message: 'second' }).finally(() => (isDone = true));
+    await Promise.all(busy);
+    expect(calls).toBeGreaterThan(20);
+    expect((await jj.log()).map((change) => change.changeId)).toContain(changeId);
+    expect(locks()).toEqual([]);
+  },
+  40000
+);
+
+it('those that wait throw LOCKED when the other one does not give the lock back', async () => {
+  let file;
+  const promises = Object.create(fs.promises);
+  promises.unlink = async (name) => {
+    await fs.promises.unlink(name);
+    if (!file && /repo[\\/]lock/.test(name)) file = put({ pid: process.pid, host: os.hostname() });
+  };
+  jj = await open({ fs: { ...fs, promises }, lockTimeout: 1000 });
+  let count = 0;
+  jj.addEventListener('change:updating', () => {
+    // The first one takes longer than an instance keeps the lock.
+    const end = Date.now() + 3300;
+    if (count++ === 0) while (Date.now() < end);
+  });
+  const first = jj.describe({ message: 'first' });
+  const others = ['a', 'b'].map((message) => jj.new({ message }));
+  await first;
+  for (const one of await Promise.allSettled([...others, jj.log()])) {
+    expect(one.reason).toMatchObject({ code: 'LOCKED', context: { pid: process.pid } });
+  }
+  fs.unlinkSync(file);
+  await jj.new({ message: 'later' });
+  expect((await jj.log()).map((change) => change.description).sort()).toEqual(['first', 'later']);
+}, 90000);
+
 describe('when the filesystem fails', () => {
   /** An fs where `fails` gives the error code for a call on a file of the lock, or nothing. */
   const failing = (fails) => {

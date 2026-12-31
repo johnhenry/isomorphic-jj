@@ -8,6 +8,10 @@
   in between. It could take back several, as a new operation named an old one as its parent. A log that
   already has such parents is read as if they were right
   ([#238](https://github.com/johnhenry/isomorphic-jj/issues/238)).
+- A busy instance lets others at the repository. One that always had another call waiting never released
+  the lock, and a second process threw `LOCKED` after its `lockTimeout`. After three seconds, it releases
+  the lock now for about 0.2 seconds between two methods
+  ([#239](https://github.com/johnhenry/isomorphic-jj/issues/239)).
 
 ## 2.5.0 — 2026-12-31 — Calls at the same moment keep every change, and the past as it was
 
