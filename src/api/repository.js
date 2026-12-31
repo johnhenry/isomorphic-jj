@@ -2725,43 +2725,82 @@ export async function createJJ(options) {
     );
 
   /**
+   * @param {any} conflict
+   * @param {string|undefined} onDisk - What the tracked file on disk has
+   * @returns {Promise<Set<string>>} The changes that get its resolution
+   */
+  const changesToResolve = async (conflict, onDisk) => {
+    const ids = new Set(await changesWith(conflict));
+    // merge() leaves the conflict on disk only. And somebody can be at work on the markers.
+    const isBeingEdited = typeof onDisk === 'string' && /^<<<<<<< /m.test(onDisk);
+    if (ids.size === 0 || isBeingEdited) ids.add(workingCopy.getCurrentChangeId());
+    return ids;
+  };
+
+  /**
+   * What is on disk before conflicts are resolved. A file that nothing tracks can be at the
+   * path of one, for example where the merge had deleted it. It is recorded when the
+   * resolution takes its place.
+   *
+   * @param {any[]} toResolve
+   * @returns {Promise<Record<string, string>>}
+   */
+  const recordBeforeResolving = async (toResolve) => {
+    if (toResolve.some((conflict) => conflict.files)) return recordWorkingCopy();
+    const files = await snapshotFilesystem();
+    /** @type {Record<string, string>} */
+    const also = {};
+    for (const conflict of toResolve) {
+      const name = conflict.path;
+      const ids = await changesToResolve(conflict, entryOf(files, name));
+      if (!ids.has(workingCopy.getCurrentChangeId()) || hasFromDisk(files, name)) continue;
+      if ((await contents.inTheWay(name)).length === 0) also[name] = '';
+    }
+    return Object.keys(also).length > 0 ? snapshotFilesystem({ also }) : files;
+  };
+
+  /**
    * Put the resolution of a conflict into every change that has its markers, and on disk
    * when the checked-out change is one of them.
    *
    * @param {any} conflict
    * @param {string|Uint8Array} content
    * @param {Record<string, any>} changeSnapshot - Gets the changes as they were
-   * @param {string|undefined} onDisk - What the file on disk has
-   * @returns {Promise<void>}
+   * @param {Record<string, string>} recorded - From recordBeforeResolving()
+   * @returns {Promise<() => Promise<void>>} To call when the operation is recorded: writes
+   *   the file on disk
    */
-  const applyResolution = async (conflict, content, changeSnapshot, onDisk) => {
+  const applyResolution = async (conflict, content, changeSnapshot, recorded) => {
+    const name = conflict.path;
     const wcId = workingCopy.getCurrentChangeId();
-    const ids = new Set(await changesWith(conflict));
-    // merge() leaves the conflict on disk only. And somebody can be at work on the markers.
-    const isBeingEdited = typeof onDisk === 'string' && /^<<<<<<< /m.test(onDisk);
-    if (ids.size === 0 || isBeingEdited) ids.add(wcId);
+    const ids = await changesToResolve(conflict, entryOf(recorded, name));
     // The user's own file of that name stays, and the change gets the resolution.
-    const isOnDisk = ids.has(wcId) && !workingCopy.isOwn(conflict.path);
-    const settleOwn = await watchIgnored(isOnDisk ? [conflict.path] : []);
-    const entry = isOnDisk
-      ? await writeResolution(conflict.path, content)
-      : await contents.encode(content);
-    if (isOnDisk) {
-      // Keep the tracker in line with this write (issue #48), or the next automatic
-      // snapshot reports the file as modified and records another operation.
-      const { mtime, size, mode } = await lstat(fs, path.join(dir, conflict.path));
-      await workingCopy.trackFile(conflict.path, { mtime, size, mode });
-      await settleOwn();
-    } else if (ids.has(wcId)) {
-      await workingCopy.setOwn({ ...workingCopy.own, [conflict.path]: entry });
-    }
+    const isOnDisk = ids.has(wcId) && !workingCopy.isOwn(name);
+    if (isOnDisk) await assertCanResolve(name, recorded);
+    const entry = await contents.encode(content);
     for (const changeId of ids) {
       const change = await graph.getChange(changeId);
       if (!change) continue;
       changeSnapshot[changeId] ??= structuredClone(change);
-      change.fileSnapshot = { ...(await filesOf(change)), [conflict.path]: entry };
+      change.fileSnapshot = { ...(await filesOf(change)), [name]: entry };
       await graph.updateChange(change);
     }
+    if (!isOnDisk) {
+      if (ids.has(wcId)) await workingCopy.setOwn({ ...workingCopy.own, [name]: entry });
+      return async () => {};
+    }
+    const tracked = new Set(await workingCopy.listFiles());
+    if (hasFromDisk(recorded, name) && !tracked.has(name)) await warnReplaced([name]);
+    await workingCopy.expectFiles([name]);
+    return async () => {
+      const settleOwn = await watchIgnored([name]);
+      await contents.write(path.join(dir, name), entry);
+      // Keep the tracker in line with this write (issue #48), or the next automatic
+      // snapshot reports the file as modified and records another operation.
+      const { mtime, size, mode } = await lstat(fs, path.join(dir, name));
+      await workingCopy.trackFile(name, { mtime, size, mode });
+      await settleOwn();
+    };
   };
 
   /**
@@ -4393,11 +4432,13 @@ export async function createJJ(options) {
   }
 
   /**
+   * Throw unless the resolution of a conflict can be written to a path, and what is there
+   * now is recorded.
+   *
    * @param {string} filePath
-   * @param {string|Uint8Array} content
-   * @returns {Promise<string>} The entry of the written file, see FileContents
+   * @param {Record<string, string>} recorded - From recordBeforeResolving()
    */
-  async function writeResolution(filePath, content) {
+  async function assertCanResolve(filePath, recorded) {
     if (!isWorkingCopyPath(filePath) || (await contents.linkAbove(filePath))) {
       throw new JJError('INVALID_PATH', `Not a file of the working copy: ${filePath}`, {
         path: filePath,
@@ -4410,9 +4451,13 @@ export async function createJJ(options) {
         suggestion: 'conflicts.markResolved() takes a conflict off the list',
       });
     }
-    const entry = await contents.encode(content);
-    await contents.write(path.join(dir, filePath), entry);
-    return entry;
+    const there = await contents.lstat(path.join(dir, filePath));
+    if (!there || there.isDirectory() || hasFromDisk(recorded, filePath)) return;
+    throw new JJError(
+      'FILE_RESTORE_FAILED',
+      `Cannot write ${filePath}: a file that is not recorded is in its place. The conflict stays open`,
+      { files: [filePath], suggestion: `Move ${filePath} somewhere else, and try again` }
+    );
   }
 
   /**
@@ -10429,9 +10474,7 @@ export async function createJJ(options) {
         /** @type {Record<string, any>} */
         const changeSnapshot = {};
         if (conflict.files && args.strategy !== 'ours') await changeWith(conflict);
-        const fileSnapshotBefore = conflict.files
-          ? await recordWorkingCopy()
-          : await snapshotFilesystem();
+        const fileSnapshotBefore = await recordBeforeResolving([conflict]);
         // A copy, because resolveConflict() below changes the conflict object itself.
         conflictsBefore ??= snapshotConflicts();
         const conflictsSnapshotBefore = conflictsBefore;
@@ -10474,10 +10517,9 @@ export async function createJJ(options) {
           throw new JJError('INVALID_ARGUMENT', 'Must provide resolution, driver, or strategy');
         }
 
-        if (!conflict.files) {
-          const onDisk = entryOf(fileSnapshotBefore, conflict.path);
-          await applyResolution(conflict, resolvedContent, changeSnapshot, onDisk);
-        }
+        const writeOut =
+          !conflict.files &&
+          (await applyResolution(conflict, resolvedContent, changeSnapshot, fileSnapshotBefore));
 
         // Mark conflict as resolved
         await conflicts.resolveConflict(args.conflictId, 'manual');
@@ -10518,7 +10560,9 @@ export async function createJJ(options) {
           },
         });
 
-        if (conflict.files) await checkOutAgain(changeSnapshot);
+        // Only now, so that what they replace is in the log also when this stops halfway.
+        if (writeOut) await writeOut();
+        else await checkOutAgain(changeSnapshot);
         return { resolved: true };
       },
 
@@ -10556,21 +10600,22 @@ export async function createJJ(options) {
         /** @type {Record<string, any>} */
         const changeSnapshot = {};
         const hasPaths = toResolve.some((conflict) => conflict.files);
-        const fileSnapshotBefore = hasPaths
-          ? await recordWorkingCopy()
-          : await snapshotFilesystem();
+        const fileSnapshotBefore = await recordBeforeResolving(toResolve);
         conflictsBefore ??= snapshotConflicts();
         const conflictsSnapshot = conflictsBefore;
 
         // Resolve each conflict
         let resolvedCount = 0;
+        /** @type {Array<() => Promise<void>>} */
+        const writes = [];
         for (const conflict of toResolve) {
           try {
             if (conflict.files) await applyPathResolution(conflict, args, changeSnapshot);
             else {
               const resolvedContent = await _resolveWithStrategy(conflict, args.strategy);
-              const onDisk = entryOf(fileSnapshotBefore, conflict.path);
-              await applyResolution(conflict, resolvedContent, changeSnapshot, onDisk);
+              writes.push(
+                await applyResolution(conflict, resolvedContent, changeSnapshot, fileSnapshotBefore)
+              );
             }
 
             // Mark as resolved
@@ -10600,6 +10645,7 @@ export async function createJJ(options) {
               fileSnapshot: fileSnapshotBefore,
             },
           });
+          for (const writeOut of writes) await writeOut();
           if (hasPaths) await checkOutAgain(changeSnapshot);
         }
 
