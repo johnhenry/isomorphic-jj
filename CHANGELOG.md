@@ -2,8 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- `show()` without options shows the working copy, and `changeId` is the same as `change`.
+  `log({ offset })` and `operations.list({ offset })` skip the newest ones, before `limit` counts. API.md
+  had all three ([#217](https://github.com/johnhenry/isomorphic-jj/issues/217)).
+
 ### Fixed
 
+- API.md and the types say what the methods take, return and throw. In the types, `Bookmark` had
+  `target` for `changeId`, and `RepositoryStats`, `AbsorbResult`, `UndoResult`, `Status.conflicts` and the
+  result of `obslog()` had fields that were never there. *What to do:* when the type check fails for one of
+  these, the field was `undefined` before too
+  ([#217](https://github.com/johnhenry/isomorphic-jj/issues/217)).
 - **Methods of one instance that are called at the same moment do not lose a change.** With
   `Promise.all([jj.new(), jj.new()])`, for example, a change could be missing afterwards, without an
   error. They run one after the other now, in the order of the calls, and those that only read run

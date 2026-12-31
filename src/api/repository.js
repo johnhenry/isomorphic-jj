@@ -6652,6 +6652,8 @@ export async function createJJ(options) {
         return bTime - aTime;
       });
 
+      if (args.offset > 0) changes = changes.slice(args.offset);
+
       // Apply limit if specified
       if (args.limit) {
         changes = changes.slice(0, args.limit);
@@ -6663,15 +6665,18 @@ export async function createJJ(options) {
     /**
      * Show detailed information about a specific change
      *
-     * @param {Record<string, any>} args - Arguments
+     * @param {Record<string, any>} [args={}] - `change`, or `changeId`: default `@`
      * @returns {Promise<Object>} Detailed change information
      */
-    async show(args) {
-      if (!args || !args.change) {
-        throw new JJError('INVALID_ARGUMENT', 'Missing change argument', {
-          suggestion: 'Provide { change: changeId }',
+    async show(args = {}) {
+      const named = ['change', 'changeId'].filter((name) => name in args);
+      // Not `@` for a variable that has nothing in it.
+      if (named.some((name) => !args[name])) {
+        throw new JJError('INVALID_ARGUMENT', `Missing ${named[0]} argument`, {
+          suggestion: 'Provide { change: changeId }, or nothing for the working copy',
         });
       }
+      args = { change: args.change || args.changeId || '@' };
 
       await graph.load();
 
@@ -7381,6 +7386,8 @@ export async function createJJ(options) {
         // unchanged.
         let ops = (await oplog.list()).slice();
 
+        const offset = opts.offset || 0;
+        if (offset > 0) ops = ops.slice(0, -offset);
         if (opts.limit && opts.limit > 0) {
           ops = ops.slice(-opts.limit);
         }
