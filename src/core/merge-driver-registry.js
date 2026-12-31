@@ -181,6 +181,12 @@ export class MergeDriverRegistry {
     this.drivers = [];
     /** @type {any} */
     this.jj = jj; // JJ instance for event emission
+    /**
+     * How to wait for a driver. Set by repository.js.
+     *
+     * @type {<T>(callback: () => Promise<T>) => Promise<T>}
+     */
+    this.aside = (callback) => callback();
     // Expose the built-in fallback driver so callers (e.g. ConflictModel) can
     // detect when findDriver() fell through to it rather than resolving a
     // real custom driver, and skip driver execution in that case.
@@ -352,7 +358,9 @@ export class MergeDriverRegistry {
       isBinary,
     };
 
-    return await driver(driverContext);
+    if (driver === defaultMergeDriver) return await driver(driverContext);
+    // It is the user's code and may call methods of the repository.
+    return await this.aside(() => driver(driverContext));
   }
 
   /**

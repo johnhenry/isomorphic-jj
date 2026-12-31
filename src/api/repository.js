@@ -9,6 +9,7 @@ import { OperationLog } from '../core/operation-log.js';
 import { BookmarkStore } from '../core/bookmark-store.js';
 import { TagStore } from '../core/tag-store.js';
 import { RepositoryLock } from '../core/repository-lock.js';
+import { Turns } from '../core/turns.js';
 import { RevsetEngine } from '../core/revset-engine.js';
 import { ConflictModel } from '../core/conflict-model.js';
 import {
@@ -137,6 +138,17 @@ export async function createJJ(options) {
   const conflicts = new ConflictModel(storage, fs, mergeDrivers, contents); // v0.5: pass registry
   const workspaces = new WorkspaceManager(storage, fs, dir);
   const lock = new RepositoryLock(fs, dir, options.lockTimeout);
+  const turns = new Turns(options.lockTimeout);
+  mergeDrivers.aside = (callback) => turns.aside(callback);
+  /**
+   * For what is not in a turn of a method: streams, and what comes after the network.
+   *
+   * @template T
+   * @param {() => Promise<T>} method
+   * @param {boolean} [isReading]
+   * @returns {Promise<T>}
+   */
+  const alone = (method, isReading) => turns.run(() => lock.run(method, isReading), isReading);
   const userConfig = new UserConfig(storage, options.author);
 
   storage.undoPaths = new Set([
@@ -4947,7 +4959,7 @@ export async function createJJ(options) {
   };
 
   // Create JJ instance (backgroundOps will be initialized after jj object is created)
-  const jj = /** @type {any} */ ({
+  let jj = /** @type {any} */ ({
     storage,
     graph,
     workingCopy,
@@ -4982,6 +4994,8 @@ export async function createJJ(options) {
       // Otherwise, initialize without Git backend (mock backend, etc.)
       await assertNotInitialized();
       await storage.init();
+      await lock.begin();
+      await assertNotInitialized(); // Another one can have made it meanwhile
 
       // Initialize user config first
       await userConfig.init({
@@ -5340,7 +5354,7 @@ export async function createJJ(options) {
       }
 
       const fullPath = path.join(dir, args.path);
-      const track = await lock.run(async () => {
+      const track = await alone(async () => {
         await workingCopy.load();
         assertInSparse([args.path]);
         return await recordBeforeWriting(/** @type {any} */ (args));
@@ -5355,7 +5369,7 @@ export async function createJJ(options) {
       // Track file when stream finishes
       stream.on('finish', async () => {
         try {
-          await lock.run(async () => {
+          await alone(async () => {
             await workingCopy.load();
             await track();
           });
@@ -7413,7 +7427,7 @@ export async function createJJ(options) {
         return {
           async log(_logArgs = {}) {
             // Get changes that existed at this operation
-            await lock.run(() => graph.load(), true);
+            await alone(() => graph.load(), true);
             const allChanges = await graph.getAllChanges();
 
             // Filter to changes that existed before or at this operation
@@ -9794,6 +9808,8 @@ export async function createJJ(options) {
         await gitBackend.checkRepository?.();
         await assertHeadIsThere();
         await storage.init();
+        await lock.begin();
+        await assertNotInitialized(); // Another one can have made it meanwhile
 
         // Initialize Git backend
         await gitBackend.init({
@@ -9889,7 +9905,7 @@ export async function createJJ(options) {
           });
         }
 
-        await lock.run(async () => {}); // Not only after the fetch, when it cannot be written
+        await alone(async () => {}); // Not only after the fetch, when it cannot be written
         const result = await gitBackend.fetch({
           remote: args.remote,
           refs: args.refs,
@@ -9903,7 +9919,7 @@ export async function createJJ(options) {
         });
 
         // Record operation
-        await lock.run(async () =>
+        await alone(async () =>
           oplog.recordOperation({
             timestamp: new Date().toISOString(),
             user: await getUserOplogInfo(),
@@ -9934,7 +9950,7 @@ export async function createJJ(options) {
           });
         }
 
-        await lock.run(() => graph.load());
+        await alone(() => graph.load());
         const pushed = [];
         for (const ref of args.refs || []) {
           const oid = await gitBackend.readRef?.(ref);
@@ -9953,7 +9969,7 @@ export async function createJJ(options) {
         });
 
         // Record operation
-        await lock.run(async () =>
+        await alone(async () =>
           oplog.recordOperation({
             timestamp: new Date().toISOString(),
             user: await getUserOplogInfo(),
@@ -10112,15 +10128,13 @@ export async function createJJ(options) {
               workingCopy: workingCopy.getCurrentChangeId(),
             },
           };
-          await lock
-            .run(() => oplog.recordOperation(operation))
-            .catch((/** @type {any} */ error) => {
-              throw new JJError(
-                error.code ?? 'STORAGE_WRITE_FAILED',
-                `Cloned into ${fullCloneDir}, but not recorded in ${dir}: ${error.message}`,
-                { left: fullCloneDir, originalError: error }
-              );
-            });
+          await alone(() => oplog.recordOperation(operation)).catch((/** @type {any} */ error) => {
+            throw new JJError(
+              error.code ?? 'STORAGE_WRITE_FAILED',
+              `Cloned into ${fullCloneDir}, but not recorded in ${dir}: ${error.message}`,
+              { left: fullCloneDir, originalError: error }
+            );
+          });
         }
 
         return {
@@ -11786,7 +11800,8 @@ export async function createJJ(options) {
        */
       async start() {
         if (!jj.backgroundOps) {
-          jj.backgroundOps = new BackgroundOps(jj, fs, dir);
+          // It is outside of the turns, so it calls the methods as the user does.
+          instance.backgroundOps = new BackgroundOps(instance, fs, dir);
         }
         await jj.backgroundOps.start();
         return { started: true };
@@ -12319,7 +12334,7 @@ export async function createJJ(options) {
      */
     get branch() {
       // Return bookmark namespace as branch alias
-      return jj.bookmark;
+      return this.bookmark;
     },
 
     /**
@@ -14045,6 +14060,9 @@ export async function createJJ(options) {
     },
   };
 
+  // What the caller gets, see the end.
+  const instance = jj;
+
   // Add EventTarget capabilities to jj instance
   const eventTarget = new EventTarget();
   jj.addEventListener = eventTarget.addEventListener.bind(eventTarget);
@@ -14312,7 +14330,7 @@ export async function createJJ(options) {
     ...['conflicts.list', 'conflicts.markers'],
     ...['file.annotate', 'file.list', 'file.search', 'file.show', 'git.root'],
     ...['operations.at', 'operations.diff', 'operations.list', 'operations.show'],
-    ...['sparse.list', 'tag.list'],
+    ...['sparse.list', 'tag.list', 'template.files'],
     ...['workspace.get', 'workspace.list', 'workspace.root', 'git.remote.list'],
   ]);
   // Outside of all but the lock, as `@` is another change after it. undo(), redo() and
@@ -14341,11 +14359,14 @@ export async function createJJ(options) {
       const method = holder[key];
       if (typeof method !== 'function') continue;
       holder[key] = async function (/** @type {any[]} */ ...args) {
+        // A stream has no turn and no lock of its own yet.
+        if (name.endsWith('Stream')) {
+          await alone(followHead, name === 'readStream');
+          return await method.apply(this, args);
+        }
         // Not in the middle of another method, which may call this one.
         if (running === 0) {
-          // In the lock of the method, but a stream has none of its own yet.
-          const isReading = reading.has(name) || name === 'readStream';
-          following ??= lock.run(followHead, isReading).finally(() => {
+          following ??= lock.run(followHead, reading.has(name)).finally(() => {
             following = null;
           });
         }
@@ -14360,37 +14381,53 @@ export async function createJJ(options) {
     }
   }
 
-  // One process at a time, also for the methods that only read: they record what is on disk
-  // first. Not while something goes over the network, those three lock what comes after it.
-  const network = ['clone', 'fetch', 'push'];
-  const withLock = (
-    /** @type {any} */ holder,
-    /** @type {string[]} */ except,
-    /** @type {string} */ space = ''
-  ) => {
-    for (const [name, method] of Object.entries(holder)) {
-      if (except.includes(name)) continue;
+  // One process at a time, and one method of this instance, also for the methods that only
+  // read: they record what is on disk first. Not while something goes over the network, those
+  // three lock what comes after it.
+  //
+  // The caller gets `instance`, whose methods wait for their turn. From here on `jj` is another
+  // object for the methods in this file: what they call belongs to their own turn. Waiting for
+  // another one there would never end.
+  //
+  // Every function gets this unless it is named here, so that a new one cannot be forgotten.
+  // Whether one is `async` does not tell: a bundler can compile that away.
+  const withoutTurn = [
+    ...['git.clone', 'git.fetch', 'git.push', 'remote.fetch', 'remote.push'],
+    // A stream has to be with the caller before it can have an error.
+    ...['readStream', 'writeStream'],
+    // These have nothing to do with the repository, and no promise.
+    ...['addEventListener', 'dispatchEvent', 'removeEventListener'],
+    ...['template.format_path', 'template.join'],
+    // The parts of the library, which the methods use in their turn.
+    ...['backend', 'backgroundOps', 'bookmarks', 'conflictModel', 'graph', 'mergeDrivers'],
+    ...['oplog', 'revset', 'storage', 'tags', 'userConfig', 'workingCopy', 'workspaces'],
+    'background', // calls the methods as the user does
+    'branch', // the same as `bookmark`
+  ];
+  /**
+   * @param {any} holder - Its methods get the lock and the turns
+   * @param {string} [space]
+   * @returns {any} The same for the methods in this file, without the turns
+   */
+  const withLock = (holder, space = '') => {
+    const inner = Object.create(holder);
+    for (const name of Object.keys(holder)) {
+      if (withoutTurn.includes(space + name) || (space === '' && name.startsWith('_'))) continue;
+      const method = holder[name];
       if (Object.getPrototypeOf(Object(method)) === Object.prototype) {
-        withLock(method, [], `${space}${name}.`);
-      } else if (typeof method === 'function' && method.constructor.name === 'AsyncFunction') {
-        holder[name] = async function (/** @type {any[]} */ ...args) {
-          return await lock.run(() => method.apply(this, args), reading.has(space + name));
-        };
+        inner[name] = withLock(method, `${space}${name}.`);
+      } else if (typeof method === 'function') {
+        const isReading = reading.has(space + name);
+        const locked = async (/** @type {any[]} */ ...args) =>
+          await lock.run(() => method.apply(inner, args), isReading);
+        inner[name] = locked;
+        holder[name] = async (/** @type {any[]} */ ...args) =>
+          await turns.run(() => locked(...args), isReading);
       }
     }
+    return inner;
   };
-  for (const name of [
-    ...['bisect', 'bookmark', 'config', 'conflicts', 'file', 'git', 'operations', 'remote'],
-    ...['sparse', 'tag', 'workspace'],
-  ]) {
-    withLock(jj[name], network, `${name}.`);
-  }
-  // `branch` can be the same object as `bookmark`, and the parts of the library are not here.
-  const own = Object.entries(jj).filter(([, value]) => typeof value !== 'object');
-  const methods = Object.fromEntries(own.filter(([name]) => !name.startsWith('_')));
-  // A stream has to be with the caller before it can have an error.
-  withLock(methods, ['readStream', 'writeStream']);
-  Object.assign(jj, methods);
+  jj = withLock(instance);
 
-  return jj;
+  return instance;
 }

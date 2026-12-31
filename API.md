@@ -64,6 +64,10 @@ Create a new JJ repository instance. This is the primary entry point for all iso
 
 **Returns**: `Promise<JJ>`
 
+The parts of the library on the instance, such as `jj.graph` and `jj.workingCopy`, are internal. Their
+methods do not wait for the methods that are at work: `jj.graph.load()` in the middle of one can lose a
+change. Use `log()`, `show()` and `status()`.
+
 The JJ instance provides access to all repository operations through organized namespaces:
 - Core operations: `init()`, `status()`, `log()`, `show()`, `diff()`, `describe()`, `commit()`, etc.
 - `bookmark.*` - Bookmark management
@@ -352,7 +356,7 @@ class JJError extends Error {
 - `GIT_HEAD_MOVED` - A commit was made with Git, see `git.import()`
 - `STORAGE_READ_FAILED` - Failed to read from storage
 - `STORAGE_WRITE_FAILED` - Failed to write to storage
-- `LOCKED` - Another process, or another instance, was at work on the repository for longer than `lockTimeout`
+- `LOCKED` - Another process, another instance, or another method of this one, was at work on the repository for longer than `lockTimeout`
 - `UNSUPPORTED_OPERATION` - Operation not supported in current environment
 - `OPERATION_NOT_FOUND` - Operation not found in log
 - `CANNOT_ABANDON` - Cannot abandon (e.g., last operation)

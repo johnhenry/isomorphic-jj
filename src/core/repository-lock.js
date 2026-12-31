@@ -75,6 +75,8 @@ export class RepositoryLock {
     this.timer = undefined;
     /** @type {Promise<void>} */
     this.beating = Promise.resolve();
+    /** While init() makes the repository. */
+    this.isNew = false;
     /** Who only reads does not wait again for a lock that was denied. */
     this.isDenied = false;
   }
@@ -131,6 +133,24 @@ export class RepositoryLock {
     }
   }
 
+  /**
+   * For init(), in run(): take the lock although there is no repository yet. From then on the
+   * others see the directory of the lock, and wait. `.jj/repo` has to be there.
+   *
+   * @returns {Promise<void>}
+   */
+  async begin() {
+    if ((await this.held) !== null) return;
+    this.isNew = true;
+    try {
+      this.held = this.take();
+      const held = await this.held;
+      if (held instanceof JJError) throw held;
+    } finally {
+      this.isNew = false;
+    }
+  }
+
   /** @param {boolean} isReading */
   async leave(isReading) {
     if (!isReading) this.changing--;
@@ -171,7 +191,7 @@ export class RepositoryLock {
       for (;;) {
         const step = STEP * (0.5 + Math.random());
         try {
-          if (!(await this.hasRepository())) return null;
+          if (!this.isNew && !(await this.hasRepository())) return null;
           if (await this.tryToTake(file, seen, step)) {
             this.isDenied = false;
             return this.keep(file);
