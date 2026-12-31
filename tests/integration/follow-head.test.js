@@ -331,3 +331,27 @@ it('when the process ends halfway, the next command does the rest', async () => 
     fs.rmSync(saved, { recursive: true, force: true });
   }
 }, 240000);
+
+it('keeps the files outside the sparse patterns', async () => {
+  fs.mkdirSync(path.join(dir, 'in'));
+  put('in/a', 'a');
+  await jj.describe({ message: 'files' });
+  await jj.sparse.set({ patterns: ['in/**'] });
+  const before = run('ls-tree', '-r', '--name-only', 'HEAD').split('\n');
+  expect(before).toEqual(expect.arrayContaining(['.gitignore', 'in/a', 'one', 'two']));
+  put('in/a', 'by git');
+  run('add', 'in/a');
+  run('commit', '-q', '-m', 'git');
+  const oid = head();
+
+  await jj.log();
+  expect((await parent()).commitId).toBe(oid);
+  expect(Object.keys((await change()).fileSnapshot).sort()).toEqual([...before].sort());
+  await jj.new();
+  await jj.describe({ message: 'next' });
+  expect(run('ls-tree', '-r', '--name-only', 'HEAD').split('\n')).toEqual(before);
+  await jj.sparse.reset();
+  expect(read('one')).toBe('one');
+  expect(read('.gitignore')).toBe('.jj/\n');
+  expect(read('in/a')).toBe('by git');
+});

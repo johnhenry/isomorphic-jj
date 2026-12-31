@@ -4061,7 +4061,9 @@ export async function createJJ(options) {
       parent.abandoned = false;
       await baseGraph.updateChange(parent);
     }
-    const { files } = checkPaths(await filesOf(parent));
+    const whole = await filesOf(parent);
+    // What can be on disk: not what is outside the sparse patterns.
+    const { files } = checkPaths(whole);
 
     // undo() leaves all of these on disk.
     await trackWorkingCopy();
@@ -4094,8 +4096,9 @@ export async function createJJ(options) {
       committer: { name, email, timestamp },
       description: '(no description)',
       timestamp,
-      fileSnapshot: files,
+      fileSnapshot: { ...whole },
       executables: await commitFiles.executables(parent),
+      ...(parent.outsideSparse && { outsideSparse: { ...parent.outsideSparse } }),
       autoCreated: true,
     };
     // Not through `graph`: that makes a commit and moves the branch to it. As after
