@@ -21,6 +21,20 @@
   full disk, methods that only read go on without the lock, and the others throw
   `STORAGE_WRITE_FAILED` at once
   ([#146](https://github.com/johnhenry/isomorphic-jj/issues/146)).
+### Changed
+
+- **Sparse patterns delete files from disk now, as `jj` does.** `sparse.set()`, `sparse.remove()`, and
+  `undo()`, `redo()` and `operations.restore()` of a change of the patterns delete the files that get
+  outside the patterns. Up to 2.3.0 they stayed on disk. No content is lost: what you edited is
+  recorded in the change first, and a file is deleted only when the change has exactly its content.
+  Files that are ignored, or that nothing tracks, stay, and so does every `.gitignore`. Wider patterns,
+  `sparse.reset()` or `undo()` bring the files back. *What to do:* before you set patterns, make sure
+  that no other program needs the files outside them on disk. Read those with `read()`, or call
+  `sparse.reset()` first ([#78](https://github.com/johnhenry/isomorphic-jj/issues/78)).
+
+### Fixed
+
+- A checkout that stopped halfway could lose the executable bit of files that it had written.
 
 ## 2.3.0 — 2026-12-31 — Undo, sparse patterns and conflicts as in jj
 

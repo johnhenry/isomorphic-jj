@@ -139,6 +139,10 @@ function storedReference(entry) {
 /** @param {string} filePath @returns {string} The path without leading slashes */
 export const withoutLeadingSlash = (filePath) => filePath.replace(/^\/+/, '');
 
+/** @param {number} mode @param {boolean} executable @returns {number} As `chmod +x` or `-x` */
+export const withExecutable = (mode, executable) =>
+  executable ? mode | ((mode & 0o444) >> 2) : mode & ~0o111;
+
 /** Code of the error for a copy that could not be written, for example on a full disk. */
 export const STORE_WRITE_FAILED = 'STORAGE_WRITE_FAILED';
 
@@ -558,9 +562,10 @@ export class FileContents {
    * @param {string} fullPath
    * @param {string} entry
    * @param {number} [mode] - Permissions, when there is no file yet
+   * @param {boolean} [executable] - Whether it has to be, whatever it was
    * @returns {Promise<void>}
    */
-  async write(fullPath, entry, mode) {
+  async write(fullPath, entry, mode, executable) {
     const { promises } = this.fs;
     const target = linkTarget(entry);
     const data = isInlineText(entry) || target !== null ? entry : await this.bytes(entry);
@@ -572,6 +577,10 @@ export class FileContents {
       there = null;
     }
     const isLink = Boolean(there?.isSymbolicLink?.());
+    // Before the file gets its name, as this can stop right after that.
+    let wanted = there ? (isLink ? undefined : there.mode & 0o777) : mode;
+    if (executable) wanted = withExecutable(wanted ?? 0o666, true);
+    else if (executable === false && wanted) wanted = withExecutable(wanted, false);
     if (target !== null) {
       if (there) await promises.unlink(fullPath);
       await promises.symlink(target, fullPath).catch(async (/** @type {any} */ error) => {
@@ -586,10 +595,9 @@ export class FileContents {
     const temporary = `${this.storeDir}/checkout.tmp.${randomName()}`;
     try {
       await mkdirp(this.fs, this.storeDir);
-      await promises.writeFile(temporary, data, ...(mode && !there ? [{ mode }] : []));
-      if (there && !isLink && promises.chmod) {
-        await promises.chmod(temporary, there.mode & 0o777);
-      }
+      await promises.writeFile(temporary, data, ...(wanted ? [{ mode: wanted }] : []));
+      // The umask is only for a new file.
+      if (there && !isLink && wanted && promises.chmod) await promises.chmod(temporary, wanted);
       await promises.rename(temporary, fullPath);
     } catch (error) {
       await promises.unlink(temporary).catch(() => {});
