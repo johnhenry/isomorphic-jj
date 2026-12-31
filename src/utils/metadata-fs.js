@@ -16,6 +16,10 @@ import { withSlashes } from './validation.js';
 /** Work on a link itself: only the directories above it have to be real. */
 const ON_THE_LINK = new Set(['lstat', 'readlink', 'unlink', 'rm', 'rmdir', 'symlink']);
 const TWO_PATHS = new Set(['rename', 'link', 'copyFile', 'cp']);
+const WRITING = new Set([
+  ...['appendFile', 'chmod', 'copyFile', 'cp', 'link', 'mkdir', 'rename', 'rm', 'rmdir'],
+  ...['symlink', 'truncate', 'unlink', 'utimes', 'writeFile'],
+]);
 /** Many files. Each is checked when it is used, by the guard and by its hash. */
 const STORED_FILES = 'repo/store/files';
 
@@ -253,9 +257,10 @@ async function assertNotIn(fs, index, directory, dir) {
  *
  * @param {any} fs - Filesystem implementation
  * @param {string} dir - Repository directory
+ * @param {() => Error|null} [refusal] - Why nothing may be written now, in the whole directory
  * @returns {any}
  */
-export function guardMetadata(fs, dir) {
+export function guardMetadata(fs, dir, refusal) {
   if (typeof dir !== 'string') return fs;
   const root = join(withSlashes(dir), '.jj');
   const checkTracked = trackedCheck(fs, dir);
@@ -296,6 +301,8 @@ export function guardMetadata(fs, dir) {
       const method = fs.promises[name];
       if (typeof method !== 'function') return method;
       return async (/** @type {any[]} */ ...args) => {
+        const refused = WRITING.has(String(name)) && refusal?.();
+        if (refused) throw refused;
         const onTheLink = ON_THE_LINK.has(String(name));
         const paths = name === 'symlink' ? [1] : TWO_PATHS.has(String(name)) ? [0, 1] : [0];
         for (const i of paths) {

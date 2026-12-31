@@ -98,7 +98,8 @@ export async function createJJ(options) {
   }
 
   const dir = path.withoutPrefix(options.dir);
-  const fs = options.fs && guardMetadata(options.fs, dir);
+  // Who only reads goes on without the lock where that cannot be written, but writes nothing.
+  const fs = options.fs && guardMetadata(options.fs, dir, () => lock.refusal);
   const git = options.git;
   const http = options.http;
   const backend = options.backend;
@@ -7397,7 +7398,7 @@ export async function createJJ(options) {
         return {
           async log(_logArgs = {}) {
             // Get changes that existed at this operation
-            await graph.load();
+            await lock.run(() => graph.load(), true);
             const allChanges = await graph.getAllChanges();
 
             // Filter to changes that existed before or at this operation
@@ -9873,6 +9874,7 @@ export async function createJJ(options) {
           });
         }
 
+        await lock.run(async () => {}); // Not only after the fetch, when it cannot be written
         const result = await gitBackend.fetch({
           remote: args.remote,
           refs: args.refs,
@@ -9917,7 +9919,7 @@ export async function createJJ(options) {
           });
         }
 
-        await graph.load();
+        await lock.run(() => graph.load());
         const pushed = [];
         for (const ref of args.refs || []) {
           const oid = await gitBackend.readRef?.(ref);
@@ -14288,12 +14290,13 @@ export async function createJJ(options) {
     };
   }
 
-  // These go on without the lock when the disk is too full for its file.
+  // These go on without the lock when its file cannot be written.
   const reading = new Set([
     ...['cat', 'diff', 'listFiles', 'log', 'obslog', 'read', 'show', 'stats', 'status'],
-    ...['bisect.status', 'bookmark.list', 'config.get', 'config.list', 'conflicts.list'],
+    ...['bisect.status', 'bookmark.list', 'config.get', 'config.list', 'config.load'],
+    ...['conflicts.list'],
     ...['conflicts.markers', 'file.annotate', 'file.list', 'file.search', 'file.show', 'git.root'],
-    ...['operations.diff', 'operations.list', 'operations.show', 'sparse.list', 'tag.list'],
+    ...['operations.at', 'operations.diff', 'operations.list', 'operations.show', 'sparse.list', 'tag.list'],
     ...['workspace.get', 'workspace.list', 'workspace.root', 'git.remote.list'],
   ]);
   // Outside of all but the lock, as `@` is another change after it. undo(), redo() and

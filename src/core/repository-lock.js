@@ -11,6 +11,7 @@
 
 import { JJError } from '../utils/errors.js';
 import { randomHex } from '../utils/id-generation.js';
+import { isMetadataError } from '../utils/metadata-fs.js';
 
 const BEAT = 1000;
 /** Without a beat for so long, the process is gone: one that this computer does not run... */
@@ -22,7 +23,7 @@ const STEP = 100;
 const PATIENCE = 5 * BEAT;
 /** The disk is full. */
 const FULL = ['ENOSPC', 'EDQUOT'];
-/** Nothing can be written there. */
+/** The lock cannot be written. The graph may well be, for example when root made the lock. */
 const DENIED = ['EROFS', 'EACCES', 'EPERM'];
 
 /** @param {number} ms @returns {Promise<void>} */
@@ -59,9 +60,11 @@ export class RepositoryLock {
     this.timeout = timeout;
     /** How many methods run. They share the lock. */
     this.users = 0;
-    /** @type {Promise<string|JJError|null>|null} The file of the lock. An error when the disk is
-     *  too full for one, null when there is none for another reason */
+    /** @type {Promise<string|JJError|null>|null} The file of the lock. An error when it cannot
+     *  be written, null when there is no repository yet */
     this.held = null;
+    /** While methods read without the lock: why nothing may be written. @type {Error|null} */
+    this.refusal = null;
     /** @type {Promise<void>} */
     this.released = Promise.resolve();
     this.isBeating = false;
@@ -78,7 +81,8 @@ export class RepositoryLock {
    *
    * @template T
    * @param {() => Promise<T>} method
-   * @param {boolean} [isReading] - Go on without the lock when the disk is too full for it
+   * @param {boolean} [isReading] - Go on when the lock cannot be written. Nothing else is
+   *   written then either, see `refusal`
    * @returns {Promise<T>}
    */
   async run(method, isReading = false) {
@@ -86,12 +90,18 @@ export class RepositoryLock {
     try {
       this.held ??= this.released.then(() => this.take());
       const held = await this.held;
-      if (held instanceof JJError && !isReading) throw held;
+      if (held instanceof JJError) {
+        if (!isReading) throw held;
+        // What the filesystem says when all of `.jj` is like that: who reads goes on.
+        const code = held.context?.code;
+        this.refusal ??= code ? Object.assign(new Error(held.message), { code }) : held;
+      }
       return await method();
     } finally {
       if (--this.users === 0) {
         const held = this.held;
         this.held = null;
+        this.refusal = null;
         this.released = Promise.resolve(held).then(
           (file) => this.release(file),
           () => {}
@@ -112,8 +122,8 @@ export class RepositoryLock {
   }
 
   /**
-   * @returns {Promise<string|JJError|null>} null when this repository cannot have a lock: there
-   *   is none yet, or nothing can be written there. An error when the disk is full
+   * @returns {Promise<string|JJError|null>} null when there is no repository yet. An error when
+   *   the lock cannot be written
    */
   async take() {
     const file = `${this.dir}/${randomHex(16)}`;
@@ -149,10 +159,11 @@ export class RepositoryLock {
         } catch (error) {
           if (error.code === 'LOCKED') throw error;
           // Of guardMetadata(): it refuses to write anything in this .jj.
-          if (error instanceof JJError) return null;
+          if (isMetadataError(error)) return error;
           if (FULL.includes(error.code)) {
             return new JJError('STORAGE_WRITE_FAILED', `The disk is full: ${error.message}`, {
               path: this.dir,
+              code: error.code,
               originalError: error.message,
               suggestion: 'Nothing was changed. Make room, and try again',
             });
@@ -161,7 +172,18 @@ export class RepositoryLock {
           if (DENIED.includes(error.code)) {
             if (error.code === 'EROFS' || this.isDenied || ++denied > 2) {
               this.isDenied = true;
-              return null;
+              return new JJError(
+                'STORAGE_WRITE_FAILED',
+                `The lock in ${this.dir} cannot be written: ${error.message}`,
+                {
+                  path: this.dir,
+                  code: error.code,
+                  originalError: error.message,
+                  suggestion:
+                    `Nothing was changed. Look at the owner and the rights of ${this.dir}: ` +
+                    'they are of another user when a command ran with sudo, for example',
+                }
+              );
             }
           } else if ((failed += step) > Math.min(PATIENCE, this.timeout)) {
             throw new JJError(

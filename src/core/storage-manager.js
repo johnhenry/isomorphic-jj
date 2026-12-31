@@ -57,10 +57,10 @@ export class Storage {
    * callers change cached objects in place before they write them.
    *
    * @param {string} path - Relative path within .jj/
-   * @returns {Promise<void>}
+   * @returns {Promise<boolean>} Whether it is kept only now
    */
   async keepBeforeImage(path) {
-    if (!this.undoPaths.has(path) || this.beforeImages.has(path)) return;
+    if (!this.undoPaths.has(path) || this.beforeImages.has(path)) return false;
     let before = null;
     try {
       before = JSON.parse(await this.text(path));
@@ -69,6 +69,7 @@ export class Storage {
       // Missing or damaged: there is nothing to bring back.
     }
     this.beforeImages.set(path, before);
+    return true;
   }
 
   /**
@@ -235,8 +236,9 @@ export class Storage {
     const tmpPath = `${fullPath}.tmp.${Date.now()}.${tmpSuffix}`;
     const jsonData = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
 
+    let isKeptNow = false;
     try {
-      await this.keepBeforeImage(path);
+      isKeptNow = await this.keepBeforeImage(path);
       // Ensure parent directory exists
       const dirPath = fullPath.substring(0, fullPath.lastIndexOf('/'));
       await mkdirp(this.fs, dirPath);
@@ -254,6 +256,8 @@ export class Storage {
         this.versions.set(path, await this.versionOf(path));
       }
     } catch (error) {
+      // Nothing was written. Another process may change the file before the next write.
+      if (isKeptNow) this.beforeImages.delete(path);
       // Clean up temp file
       try {
         await this.fs.promises.unlink(tmpPath);

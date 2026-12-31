@@ -1165,8 +1165,11 @@ repositories you point it at.
   are not one step: another process can come in between. `jj` and Git do not
   know this lock, so do not run them on the repository at the same moment. A
   process that does nothing for 30 seconds in the middle of a method, because
-  it is suspended or busy, counts as gone. Where `.jj` cannot be written, there
-  is no lock, and on a full disk the methods that only read go on without it.
+  it is suspended or busy, counts as gone. Where the lock cannot be written, in
+  a read-only repository or on a full disk, methods that change something throw
+  `STORAGE_WRITE_FAILED`. The methods that only read go on, and write nothing:
+  they do not record what is new on disk. When a command ran with `sudo`,
+  `.jj/repo/lock` can belong to root: give it back to its owner with `chown`.
   With `createJJ({ followHead: true })` and a `HEAD` that Git has moved, they
   fail there too, as they have to record the new change first.
   `git.fetch()`, `git.push()` and `git.clone()` do not hold it while

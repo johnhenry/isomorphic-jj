@@ -133,7 +133,7 @@ it('goes on soon after a process that was killed', async () => {
   expect(locks()).toEqual([]);
 }, 30000);
 
-it('is given back when a method fails, and is none where nothing can be written', async () => {
+it('is given back when a method fails, and one can read where nothing can be written', async () => {
   await expect(jj.edit({ changeId: 'f'.repeat(32) })).rejects.toThrow();
   expect(locks()).toEqual([]);
   const refuse = async () => {
@@ -231,11 +231,80 @@ describe('when the filesystem fails', () => {
     expect(locks()).toEqual([]);
   });
 
-  it.each(['EROFS', 'EACCES', 'EPERM'])('%s: works without a lock', async (code) => {
-    jj = await open({ fs: failing((name) => name === 'writeFile' && code) });
-    expect(await jj.log()).not.toHaveLength(0);
-    // Not when it is for a moment only.
-    if (code === 'EROFS') return;
+  /** Path and content of every file of the repository. */
+  const everything = () =>
+    fs
+      .readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.join(entry.parentPath, entry.name))
+      .map((file) => [file, fs.readFileSync(file, 'latin1')]);
+
+  /** Without the lock, who reads goes on, and nobody writes. */
+  const expectOnlyReading = async (one) => {
+    fs.writeFileSync(path.join(dir, 'known.txt'), 'edited');
+    fs.writeFileSync(path.join(dir, 'new.txt'), 'new');
+    const before = everything();
+    const status = await one.status();
+    expect([...status.added, ...status.modified].sort()).toEqual(['known.txt', 'new.txt']);
+    expect(await one.log()).not.toHaveLength(0);
+    expect(await one.read({ path: 'new.txt' })).toBe('new');
+    expect(await one.listFiles()).toContain('known.txt');
+    await one.diff();
+    await one.show({ change: '@' });
+    await one.file.list();
+    await one.operations.list();
+    expect(await one.bookmark.list()).toEqual([]);
+    const context = { path: expect.stringMatching(/\.jj\/repo\/lock$/) };
+    const error = { code: 'STORAGE_WRITE_FAILED', context: expect.objectContaining(context) };
+    for (const change of [
+      () => one.new({ message: 'x' }),
+      () => one.describe({ message: 'x' }),
+      () => one.write({ path: 'a.txt', data: 'a' }),
+      () => one.bookmark.create({ name: 'b' }),
+      () => one.tag.create({ name: 't' }),
+      () => one.config.set({ name: 'user.name', value: 'x' }),
+      () => one.snapshot(),
+      () => one.undo(),
+    ]) {
+      await expect(change()).rejects.toMatchObject(error);
+    }
+    // Not together with one that reads either.
+    const [read, made] = await Promise.allSettled([one.status(), one.new({ message: 'x' })]);
+    expect([read.status, made.status]).toEqual(['fulfilled', 'rejected']);
+    expect(everything()).toEqual(before);
+  };
+
+  it.each(['EROFS', 'EACCES', 'EPERM'])(
+    '%s for the lock only: one can read, and nobody writes',
+    async (code) => {
+      await jj.write({ path: 'known.txt', data: 'known' });
+      await jj.describe({ message: 'known' });
+      for (const method of ['writeFile', 'mkdir']) {
+        await expectOnlyReading(await open({ fs: failing((name) => name === method && code) }));
+      }
+      // And later, when it can be written again
+      await jj.new({ message: 'later' });
+      expect((await jj.log({ revset: 'all()' })).map((one) => one.description)).toContain('later');
+    }
+  );
+
+  const isPlainUser = process.platform !== 'win32' && process.getuid() !== 0;
+  (isPlainUser ? it : it.skip)('a directory of the lock that another user has', async () => {
+    await jj.write({ path: 'known.txt', data: 'known' });
+    await jj.describe({ message: 'known' });
+    const place = path.join(dir, '.jj/repo/lock');
+    fs.chmodSync(place, 0o555);
+    try {
+      await expectOnlyReading(await open());
+      const many = [1, 2, 3].map(async (n) => (await open()).new({ message: `${n}` }));
+      for (const { status } of await Promise.allSettled(many)) expect(status).toBe('rejected');
+    } finally {
+      fs.chmodSync(place, 0o755);
+    }
+    await jj.new({ message: 'later' });
+  });
+
+  it.each(['EACCES', 'EPERM'])('%s for a moment only: takes the lock', async (code) => {
     let count = 0;
     const seen = [];
     jj = await open({ fs: failing((name) => name === 'writeFile' && count++ === 0 && code) });
