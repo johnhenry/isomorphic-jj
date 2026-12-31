@@ -151,6 +151,7 @@ export async function createJJ(options) {
   const lock = new RepositoryLock(fs, dir, options.lockTimeout);
   const turns = new Turns(options.lockTimeout);
   mergeDrivers.aside = (callback) => turns.aside(callback);
+  turns.isDue = () => (lock.isLong() ? () => lock.letOthersIn() : null);
   /**
    * For what is not in a turn of a method: streams, and what comes after the network.
    *
@@ -159,7 +160,11 @@ export async function createJJ(options) {
    * @param {boolean} [isReading]
    * @returns {Promise<T>}
    */
-  const alone = (method, isReading) => lock.run(() => turns.run(method, isReading), isReading);
+  const alone = (method, isReading) =>
+    // Outside, so that those that wait for their turn share the lock. Each taking it again
+    // would cost time, and another process would hold up one after the other. Inside, as it can
+    // have been given away meanwhile, see letOthersIn().
+    lock.run(() => turns.run(() => lock.run(method, isReading), isReading), isReading);
   const userConfig = new UserConfig(storage, options.author);
 
   storage.undoPaths = new Set([
@@ -7119,6 +7124,8 @@ export async function createJJ(options) {
         reversal.fileSnapshot &&
         head.eventType === 'redo' &&
         sinceUndo.every(isUndoOrRedo) &&
+        // The undo() before it can have gone further back than this one.
+        !oplog.relinked.has(targetOp.id) &&
         head.view?.fileSnapshot
       ) {
         // This goes back to where the redo started, so with what was edited there and no
@@ -14512,10 +14519,8 @@ export async function createJJ(options) {
         const isReading = reading.has(space + name);
         inner[name] = async (/** @type {any[]} */ ...args) =>
           await lock.run(() => method.apply(inner, args), isReading);
-        // Those that wait for their turn share the lock. Each taking it again would cost time,
-        // and another process that is at work would hold up one after the other.
         holder[name] = async (/** @type {any[]} */ ...args) =>
-          await lock.run(() => turns.run(() => method.apply(inner, args), isReading), isReading);
+          await alone(() => method.apply(inner, args), isReading);
       }
     }
     return inner;
