@@ -15,14 +15,15 @@ const STEP = 1000;
 
 /**
  * @typedef {{ isReading: boolean, start: () => void }} Turn
- * @typedef {{ waiting: Turn[], reading: number, isAlone: boolean, isOver: boolean,
- *   started: number }} Level
+ * @typedef {{ waiting: Turn[], reading: number, isAlone: boolean, isOver: boolean }} Level
  */
 
 export class Turns {
   /** @param {number} [timeout] - How long to wait when nothing goes on, in milliseconds */
   constructor(timeout = 60000) {
     this.timeout = timeout;
+    /** Goes up with everything that happens, see goesOn(). */
+    this.progress = 0;
     /** New calls go to the last one. @type {Level[]} */
     this.levels = [];
     this.open();
@@ -30,7 +31,7 @@ export class Turns {
 
   /** @returns {Level} */
   open() {
-    const level = { waiting: [], reading: 0, isAlone: false, isOver: false, started: 0 };
+    const level = { waiting: [], reading: 0, isAlone: false, isOver: false };
     this.levels.push(level);
     return level;
   }
@@ -93,12 +94,13 @@ export class Turns {
         },
       };
       let left = this.timeout;
-      let { started } = level;
+      let { progress } = this;
       const step = Math.min(STEP, this.timeout / 10);
       const look = () => {
-        // Others that wait too are not in the way as long as one after the other gets its turn.
-        if (level.started !== started) {
-          ({ started } = level);
+        // The others are not in the way as long as they get something done. When a method waits
+        // for one that waits here, nothing happens any more.
+        if (this.progress !== progress) {
+          ({ progress } = this);
           left = this.timeout;
         }
         // Like the lock of the repository, this counts its own steps and not the clock, which
@@ -111,7 +113,7 @@ export class Turns {
         level.waiting.splice(level.waiting.indexOf(turn), 1);
         this.next(level);
         reject(
-          new JJError('LOCKED', 'Another method of this instance has been at work for too long', {
+          new JJError('LOCKED', 'Another method of this instance does not go on', {
             suggestion:
               'Try again when it is done, or wait longer with createJJ({ lockTimeout }). ' +
               'A method cannot end when it waits for code that calls another one',
@@ -124,13 +126,18 @@ export class Turns {
     });
   }
 
+  /** A method got something done, so those that wait for it wait on. */
+  goesOn() {
+    this.progress++;
+  }
+
   /** @param {Level} level - Whose next turns start, if they can */
   next(level) {
     while (level.waiting.length > 0 && !level.isAlone) {
       const [{ isReading, start }] = level.waiting;
       if (!isReading && level.reading > 0) return;
       level.waiting.shift();
-      level.started++;
+      this.goesOn();
       if (isReading) level.reading++;
       else level.isAlone = true;
       start();

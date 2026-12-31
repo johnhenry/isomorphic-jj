@@ -356,7 +356,7 @@ class JJError extends Error {
 - `GIT_HEAD_MOVED` - A commit was made with Git, see `git.import()`
 - `STORAGE_READ_FAILED` - Failed to read from storage
 - `STORAGE_WRITE_FAILED` - Failed to write to storage
-- `LOCKED` - Another process, another instance, or another method of this one, was at work on the repository for longer than `lockTimeout`
+- `LOCKED` - Another process or instance was at work on the repository for longer than `lockTimeout`, or another method of this one got nothing done for that time
 - `UNSUPPORTED_OPERATION` - Operation not supported in current environment
 - `OPERATION_NOT_FOUND` - Operation not found in log
 - `CANNOT_ABANDON` - Cannot abandon (e.g., last operation)

@@ -85,7 +85,8 @@ const STRATEGIES = ['ours', 'theirs', 'union'];
  * @param {string|any} [options.backend] - Backend name ('isomorphic-git', 'memory') or backend instance
  * @param {boolean} [options.autoSnapshot] - Auto-snapshot the working dir before read/commit ops (default true)
  * @param {number} [options.lockTimeout] - How long a method waits for another process that works
- *   on the repository, in milliseconds (default 60000)
+ *   on the repository, or for a method of this instance that does nothing, in milliseconds
+ *   (default 60000)
  * @param {boolean} [options.followHead] - After a commit made with Git, put a new working-copy
  *   change on top of it, as `jj` does (default false)
  *
@@ -101,7 +102,15 @@ export async function createJJ(options) {
   const dir = path.withoutPrefix(options.dir);
   // Who only reads goes on without the lock where that cannot be written, but writes nothing.
   /** @type {any} */
-  const fs = options.fs && guardMetadata(options.fs, dir, () => lock.refusal);
+  const fs =
+    options.fs &&
+    guardMetadata(
+      options.fs,
+      dir,
+      () => lock.refusal,
+      // The lock has a life of its own.
+      (used) => String(used).startsWith(lock.dir) || turns.goesOn()
+    );
   const git = options.git;
   const http = options.http;
   const backend = options.backend;
@@ -148,7 +157,7 @@ export async function createJJ(options) {
    * @param {boolean} [isReading]
    * @returns {Promise<T>}
    */
-  const alone = (method, isReading) => turns.run(() => lock.run(method, isReading), isReading);
+  const alone = (method, isReading) => lock.run(() => turns.run(method, isReading), isReading);
   const userConfig = new UserConfig(storage, options.author);
 
   storage.undoPaths = new Set([
@@ -14407,11 +14416,12 @@ export async function createJJ(options) {
         inner[name] = withLock(method, `${space}${name}.`);
       } else if (typeof method === 'function') {
         const isReading = reading.has(space + name);
-        const locked = async (/** @type {any[]} */ ...args) =>
+        inner[name] = async (/** @type {any[]} */ ...args) =>
           await lock.run(() => method.apply(inner, args), isReading);
-        inner[name] = locked;
+        // Those that wait for their turn share the lock. Each taking it again would cost time,
+        // and another process that is at work would hold up one after the other.
         holder[name] = async (/** @type {any[]} */ ...args) =>
-          await turns.run(() => locked(...args), isReading);
+          await lock.run(() => turns.run(() => method.apply(inner, args), isReading), isReading);
       }
     }
     return inner;

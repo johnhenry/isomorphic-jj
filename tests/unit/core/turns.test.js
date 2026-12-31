@@ -94,6 +94,19 @@ it('many may wait for longer than the timeout, as long as it goes on', async () 
   expect(await Promise.all(all)).toHaveLength(12);
 });
 
+it('waits for one that takes longer than the timeout, as long as it gets something done', async () => {
+  const turns = new Turns(300);
+  const { method } = recorder();
+  const first = turns.run(async () => {
+    for (let i = 0; i < 8; i++) {
+      await sleep(100);
+      turns.goesOn();
+    }
+  });
+  expect(await turns.run(method('second'))).toBe('second');
+  await first;
+});
+
 it('does not count the time in which the whole process stood still', async () => {
   const turns = new Turns(300);
   const { method } = recorder();

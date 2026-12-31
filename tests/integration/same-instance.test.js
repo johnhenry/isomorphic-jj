@@ -181,6 +181,45 @@ it('the names of the methods stay, and branch is bookmark', async () => {
   expect(await jj.branch.list()).toHaveLength(1);
 });
 
+/** An fs that takes some time for each call, and what it was called with. */
+const slow = (ms) => {
+  const calls = [];
+  const promises = Object.create(fs.promises);
+  for (const name of ['readFile', 'writeFile', 'rename', 'stat', 'readdir']) {
+    promises[name] = async (...args) => {
+      calls.push([name, String(args[0]).replaceAll('\\', '/')]);
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      return await fs.promises[name](...args);
+    };
+  }
+  return { calls, fs: { ...fs, promises } };
+};
+
+it('one that works for longer than lockTimeout does not make the others fail', async () => {
+  const jj = await init(await open({ fs: slow(20).fs, lockTimeout: 400 }));
+  const start = Date.now();
+  await jj.new({ message: 'alone' });
+  // Otherwise this test shows nothing.
+  expect(Date.now() - start).toBeGreaterThan(500);
+  await Promise.all(['a', 'b', 'c'].map((message) => jj.new({ message })));
+  expect(await jj.log({ revset: 'all()' })).toHaveLength(5);
+}, 60000);
+
+it('those that wait for their turn share one lock', async () => {
+  const { calls, fs: fsOf } = slow(0);
+  const jj = await init(await open({ fs: fsOf }));
+  calls.length = 0;
+  const target = jj.workingCopy.getCurrentChangeId();
+  await Promise.all([
+    ...['a', 'b', 'c'].map((name) => jj.bookmark.create({ name, target })),
+    ...[jj.log(), jj.status(), jj.new({ message: 'n' })],
+  ]);
+  const locks = calls.filter(
+    ([name, file]) => name === 'writeFile' && file.includes('/repo/lock/')
+  );
+  expect(new Set(locks.map(([, file]) => file)).size).toBe(1);
+});
+
 /** What does not wait for its turn as a whole, and why. */
 const WITHOUT_TURN = {
   ...{ 'git.clone': 'network', 'git.fetch': 'network', 'git.push': 'network' },
@@ -206,11 +245,14 @@ it.each([
   'every method waits for its turn, or is named here (%s)',
   async (_, options) => {
     let open_;
+    let stop;
     let gate = Promise.resolve();
     const promises = Object.create(fs.promises);
     for (const name of Object.keys(fs.promises)) {
       if (typeof fs.promises[name] !== 'function') continue;
       promises[name] = async (...args) => {
+        // It has the lock when it reads the graph.
+        if (name === 'readFile' && /graph\.json$/.test(args[0])) stop?.();
         await gate;
         return await fs.promises[name](...args);
       };
@@ -233,8 +275,15 @@ it.each([
     expect(Object.keys(found)).toEqual(expect.arrayContaining(Object.keys(WITHOUT_TURN)));
 
     // One is at work, and cannot go on.
-    gate = new Promise((resolve) => (open_ = resolve));
+    const stopped = new Promise((resolve) => {
+      stop = () => {
+        stop = null;
+        gate = new Promise((done) => (open_ = done));
+        resolve();
+      };
+    });
     const working = jj.new({ message: 'slow' });
+    await stopped;
     const others = Object.entries(found).filter(([name]) => !(name in WITHOUT_TURN));
     const answers = await Promise.all(
       others.map(async ([name, method]) => {
