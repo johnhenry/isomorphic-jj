@@ -10709,6 +10709,7 @@ export async function createJJ(options) {
         });
       }
 
+      await graph.load();
       const currentChangeId = workingCopy.getCurrentChangeId();
       const sourceId = await resolveOneChange(args.source);
       // The merge goes into the working copy. Say so, rather than ignore a

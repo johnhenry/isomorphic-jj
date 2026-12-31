@@ -49,7 +49,11 @@ const calls = {
 };
 
 /** @returns {Promise<string>} What it threw as an instance that has read everything */
-const errorOf = (promise) => promise.then(() => 'none', (error) => error.code ?? error.message);
+const errorOf = (promise) =>
+  promise.then(
+    () => 'none',
+    (error) => error.code ?? error.message
+  );
 
 it.each(Object.entries(calls))('%s', async (_, call) => {
   const copy = `${dir}-copy`;
