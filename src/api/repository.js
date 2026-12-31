@@ -23,7 +23,7 @@ import {
   withoutLeadingSlash,
 } from '../core/file-contents.js';
 import { CommitFiles, SUBMODULE, isCommitId } from '../core/commit-files.js';
-import { filesAt, findBoth, isAt, withFilesAt } from '../core/file-or-directory.js';
+import { filesAt, findBoth, isAt, placeFinder, withFilesAt } from '../core/file-or-directory.js';
 import { MergeDriverRegistry } from '../core/merge-driver-registry.js';
 import { WorkspaceManager } from '../core/workspace-manager.js';
 import { BackgroundOps } from '../core/background-ops.js';
@@ -2989,8 +2989,11 @@ export async function createJJ(options) {
 
     // Not in the first snapshot, as nothing tracked them.
     if (fileSnapshot) {
+      // One in a directory where there was a file then, or the other way round, came later.
+      // What is on disk there now is recorded before it goes.
+      const places = placeFinder(Object.keys(fileSnapshot));
       const more = Object.entries(contentBefore).filter(
-        ([name]) => entryOf(fileSnapshot, name) === undefined
+        ([name]) => entryOf(fileSnapshot, name) === undefined && places.take(name)
       );
       if (more.length > 0) {
         fileSnapshot = { ...fileSnapshot, ...Object.fromEntries(more) };

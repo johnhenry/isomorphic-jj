@@ -47,3 +47,31 @@ export const withFilesAt = (files, name, there) => ({
   ...Object.fromEntries(Object.entries(files).filter(([filePath]) => !isAt(filePath, name))),
   ...there,
 });
+
+/**
+ * @param {Iterable<string>} filePaths - Files that can be on disk together
+ * @returns {{ take: (filePath: string) => boolean }} Adds a file, unless one of them has the
+ *   name of a directory that it is in, or is in a directory with its name
+ */
+export function placeFinder(filePaths) {
+  const files = new Set();
+  const directories = new Set();
+  const above = (/** @type {string} */ filePath) => {
+    const parts = filePath.split('/');
+    return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join('/'));
+  };
+  const add = (/** @type {string} */ filePath) => {
+    files.add(filePath);
+    for (const name of above(filePath)) directories.add(name);
+  };
+  for (const filePath of filePaths) add(filePath);
+  return {
+    take: (filePath) => {
+      if (directories.has(filePath) || above(filePath).some((name) => files.has(name))) {
+        return false;
+      }
+      add(filePath);
+      return true;
+    },
+  };
+}
