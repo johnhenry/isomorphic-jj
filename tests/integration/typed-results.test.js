@@ -29,6 +29,22 @@ const NOT_CALLED = [
   ...['background.unwatch', 'git.clone'], // needs a server
 ];
 
+it('a result that does not fit is noticed', async () => {
+  const jj = await createJJ({ fs, dir: base, git, http: {} });
+  const typed = typedResults();
+  const wrong = { listFiles: async () => [1], status: async () => ({ new: true }) };
+  const wrapped = typed.wrap(Object.assign(Object.create(jj), wrong));
+  await wrapped.listFiles();
+  await wrapped.status();
+  expect([...typed.differences]).toEqual(
+    expect.arrayContaining([
+      'listFiles()[]: Number, but typed string',
+      'status().new: not in the types',
+      'status().workingCopy: only in the types',
+    ])
+  );
+}, 60000);
+
 it('every method returns what the types say', async () => {
   const typed = typedResults();
   const user = { userName: 'T', userEmail: 't@example.com' };
@@ -250,6 +266,9 @@ it('every method returns what the types say', async () => {
   await jj.conflicts.resolveAll({ strategy: 'theirs' });
   await jj.conflicts.list({ includeResolved: true });
 
+  // First, as without methods there are no differences either.
+  expect(typed.methods.size).toBeGreaterThan(100);
+  expect(typed.called.size).toBe(typed.methods.size - NOT_CALLED.length);
   expect([...typed.differences].sort()).toEqual([]);
   expect([...typed.methods].filter((name) => !typed.called.has(name)).sort()).toEqual(
     [...NOT_CALLED].sort()

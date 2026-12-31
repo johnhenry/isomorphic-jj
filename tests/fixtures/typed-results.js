@@ -41,9 +41,9 @@ export function typedResults() {
     types: [],
   });
   const checker = program.getTypeChecker();
-  const exported = checker.getExportsOfModule(
-    checker.getSymbolAtLocation(program.getSourceFile(file))
-  );
+  // Not by name later: TypeScript has `/` in the names on Windows too.
+  const source = program.getSourceFile(file);
+  const exported = checker.getExportsOfModule(checker.getSymbolAtLocation(source));
   const jjType = checker.getDeclaredTypeOfSymbol(exported.find(({ name }) => name === 'JJ'));
   const typeOf = (symbol) => checker.getNonNullableType(checker.getTypeOfSymbol(symbol));
 
@@ -115,9 +115,7 @@ export function typedResults() {
     for (const symbol of checker.getPropertiesOfType(type)) {
       const { name } = symbol;
       const isUnstable = symbol.getJsDocTags().some((tag) => tag.name === 'internal');
-      const declaredHere = symbol.declarations?.some(
-        (one) => one.getSourceFile().fileName === file
-      );
+      const declaredHere = symbol.declarations?.some((one) => one.getSourceFile() === source);
       if (
         isUnstable ||
         !declaredHere ||
