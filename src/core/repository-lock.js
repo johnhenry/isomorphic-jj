@@ -282,6 +282,8 @@ export class RepositoryLock {
         return;
       } catch (error) {
         if (['ENOENT', 'ENOTDIR', 'EROFS'].includes(error.code)) return;
+        // Nobody can work here until somebody has repaired that.
+        if (isMetadataError(error)) return;
         isMomentary = isBusy(error);
         // Only these say that it is gone. It can be there when looking at it is denied too.
         const isGone = await promises.stat(file).then(
