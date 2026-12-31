@@ -529,7 +529,7 @@ Show details of a specific change.
 
 **Returns**: `Promise<Change & { children, bookmarks, operations }>`
 
-`children` are changes, `bookmarks` names, and `operations` those in which it was the working copy or
+`children` are change IDs, `bookmarks` names, and `operations` those in which it was the working copy or
 a head.
 
 **Example**:
@@ -1093,7 +1093,8 @@ Automatically merge working copy changes into their ancestor changes based on li
 }
 ```
 
-**Returns**: `Promise<{ absorbed?: boolean, affectedChanges: string[], wouldAbsorb?: boolean }>`
+**Returns**: `Promise<{ absorbed?: boolean, affectedChanges: string[], wouldAbsorb?: boolean, preview?: object }>`.
+With `dryRun`, `preview` has the files that each change would get.
 
 **Example**:
 ```javascript
@@ -1262,7 +1263,8 @@ Write file to working copy.
 }
 ```
 
-**Returns**: `Promise<{ path, size, mode, mtime, type }>`
+**Returns**: `Promise<{ path, size, mode, mtime, type }>`. `mtime` is a `Date`, and `type` is `'text'` or
+`'binary'`, as `data` was.
 
 A file that `.gitignore` names, and that the change does not track, is written to disk only. With
 `track: true` it is in the change, as with `jj file track --include-ignored`.
@@ -2040,7 +2042,7 @@ use `jj.new({ parents: [a, b] })`.
 }
 ```
 
-**Returns**: `Promise<{ merged: boolean, conflicts: Conflict[], base: string, left: string, right: string }>`
+**Returns**: `Promise<{ merged: boolean, conflicts: Conflict[], base: string, left: string, right: string, dryRun?: boolean }>`
 
 **Example**:
 ```javascript
@@ -2250,7 +2252,8 @@ List operation history.
   };
   description: string;
   parents: string[];
-  metadata: Record<string, any>;
+  view: { bookmarks: object; remoteBookmarks: object; heads: string[]; workingCopy: string };
+  metadata?: Record<string, any>;
 }
 ```
 

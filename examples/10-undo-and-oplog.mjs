@@ -59,7 +59,7 @@ try {
   const timeline = await jj.operations.list();
   const past = timeline[timeline.length - 2]; // shortly after init
   const historical = await jj.operations.at({ operation: past.id });
-  const oldLog = await historical.log({ revset: 'all()' });
+  const oldLog = await historical.log();
   console.log(`\noperations.at(${past.id.slice(0, 8)}) sees ${oldLog.length} change(s) — today there are ${(await jj.log({})).length}`);
 
   // obslog: how a single change evolved across operations.

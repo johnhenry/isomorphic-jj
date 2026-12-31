@@ -49,7 +49,8 @@ export interface User {
  * Author information with timestamp
  */
 export interface Author extends User {
-  timestamp: Date;
+  /** ISO 8601, as every timestamp here */
+  timestamp: string;
   /** Of an imported commit, in minutes, as `Date.getTimezoneOffset()` has it. Absent for UTC */
   timezoneOffset?: number;
 }
@@ -76,11 +77,25 @@ export interface Change {
   author: Author;
   committer: Author;
   description: string;
-  timestamp: Date;
+  timestamp: string;
   fileSnapshot?: Record<string, FileSnapshot>;
   /** The files of `fileSnapshot` that are executable. */
   executables?: string[];
   metadata?: Record<string, any>;
+  abandoned?: boolean;
+  /** After `sign()` */
+  signed?: boolean;
+  signature?: Signature;
+}
+
+/**
+ * What `sign()` records. It is no cryptographic signature.
+ */
+export interface Signature {
+  status: string;
+  backend: string;
+  key: string | null;
+  timestamp: string;
 }
 
 /**
@@ -111,22 +126,38 @@ export interface LogEntry {
  */
 export interface Operation {
   id: OperationID;
-  timestamp: Date;
+  timestamp: string;
   user: OperationUser;
   description: string;
   parents: OperationID[];
   view: View;
-  fileSnapshot?: Record<string, FileSnapshot>;
+  metadata?: Record<string, any>;
 }
 
 /**
  * Repository view at a specific operation
  */
 export interface View {
-  bookmarks: Map<string, ChangeID>;
-  remoteBookmarks: Map<string, Map<string, ChangeID>>;
-  heads: Set<ChangeID>;
+  /** Only those that the operation is about */
+  bookmarks: Record<string, ChangeID>;
+  remoteBookmarks: Record<string, any>;
+  /** Empty for an operation that does not change them */
+  heads: ChangeID[];
   workingCopy: ChangeID;
+}
+
+/**
+ * What `operations.at()` gives: the repository as it was then, to look at
+ */
+export interface PastRepository {
+  /** All changes of that time. There are no options. */
+  log(): Promise<Change[]>;
+  status(): Promise<{
+    workingCopy: ChangeID;
+    operation: OperationID;
+    timestamp: string;
+    description: string;
+  }>;
 }
 
 // ============================================================================
@@ -187,6 +218,9 @@ export interface Conflict {
   message: string;
   resolved: boolean;
   timestamp: string;
+  /** Once it is resolved */
+  resolution?: { type: string; [key: string]: any };
+  resolvedAt?: string;
   /**
    * The changes in which the file has the markers of this conflict: the one that got the
    * conflict, and those above it that do not edit the file.
@@ -222,8 +256,9 @@ export interface Workspace {
   id: string;
   path: string;
   name: string;
-  changeId: ChangeID;
-  active: boolean;
+  /** `null` when it was added without one */
+  changeId: ChangeID | null;
+  created: string;
 }
 
 // ============================================================================
@@ -237,8 +272,7 @@ export interface FileInfo {
   path: string;
   size: number;
   mode: number;
-  mtime: number;
-  type: 'file' | 'symlink' | 'directory';
+  mtime: Date;
 }
 
 /**
@@ -277,6 +311,8 @@ export interface RepositoryStats {
     /** In all changes */
     total: number;
     list: string[];
+    /** How many, by extension with the dot */
+    byExtension: Record<string, number>;
   };
   authors: {
     total: number;
@@ -1041,7 +1077,10 @@ export interface Kept {
 /**
  * Write operation result
  */
-export interface WriteResult extends FileInfo {}
+export interface WriteResult extends FileInfo {
+  /** `'text'` when `data` was a string */
+  type: 'text' | 'binary';
+}
 
 /**
  * Move operation result
@@ -1049,6 +1088,9 @@ export interface WriteResult extends FileInfo {}
 export interface MoveResult {
   from: string;
   to: string;
+  size: number;
+  mode: number;
+  mtime: Date;
 }
 
 /**
@@ -1062,7 +1104,8 @@ export interface RemoveResult extends FileInfo {}
 export interface UndoResult {
   undoneOperation: {
     description: string;
-    timestamp: Date;
+    timestamp: string;
+    user: OperationUser;
   };
   restoredState: {
     workingCopy: ChangeID;
@@ -1085,8 +1128,17 @@ export interface SplitResult {
  * Merge operation result
  */
 export interface MergeResult {
+  /** `false` with `dryRun` */
   merged: boolean;
   conflicts: Conflict[];
+  /** The common ancestor */
+  base: ChangeID;
+  /** The working-copy change */
+  left: ChangeID;
+  /** The change that was merged into it */
+  right: ChangeID;
+  /** Only with `dryRun` */
+  dryRun?: boolean;
 }
 
 /**
@@ -1113,6 +1165,21 @@ export interface AbsorbResult {
   affectedChanges: ChangeID[];
   /** With `dryRun`: whether something would be absorbed */
   wouldAbsorb?: boolean;
+  /** With `dryRun`: the files that each change would get, by path */
+  preview?: Record<ChangeID, Record<string, FileSnapshot>>;
+}
+
+/**
+ * What `edit()` returns: the change that is checked out now
+ */
+export interface EditResult {
+  changeId: ChangeID;
+  description: string;
+  parents: ChangeID[];
+  fileCount: number;
+  timestamp: string;
+  /** Files left as they are on disk, where another program changed them */
+  notRestored?: string[];
 }
 
 /**
@@ -1131,14 +1198,50 @@ export interface BisectStartArgs {
 export interface BisectState {
   /** Whether bisect is active */
   active: boolean;
-  /** Good change */
-  good?: ChangeID;
-  /** Bad change */
-  bad?: ChangeID;
-  /** Current change being tested */
-  current?: ChangeID;
-  /** Remaining changes to test */
+  // The other fields are there while it is active.
+  /** Changes marked as good */
+  good?: ChangeID[];
+  /** Changes marked as bad */
+  bad?: ChangeID[];
+  /** Changes that can still be the first bad one */
+  candidates?: ChangeID[];
+  /** The change to test now; `null` when there is none */
+  current?: ChangeID | null;
+  /** About how many tests are left */
   remaining?: number;
+  /** Whether the first bad change is known: `firstBad` */
+  found?: boolean;
+  firstBad?: ChangeID;
+}
+
+/**
+ * What `next()` and `prev()` return
+ */
+export interface NavigationResult {
+  from: ChangeID;
+  to: ChangeID;
+  /** The same as `to` */
+  changeId: ChangeID;
+  offset: number;
+}
+
+/**
+ * What a fetch returns. A backend of your own can return something else.
+ */
+export interface FetchResult {
+  fetchedRefs: Array<{ name: string; oid: string }>;
+  /** Their names */
+  updatedRefs: string[];
+}
+
+/**
+ * What a push returns. A branch that the remote refuses does not throw: it is in
+ * `rejectedRefs`. A backend of your own can return something else.
+ */
+export interface PushResult {
+  pushedRefs: Array<{ name: string; oid: string }>;
+  rejectedRefs: Array<{ name: string; code: string; reason: string; message: string }>;
+  mismatched?: CommitMismatch[];
 }
 
 /**
@@ -1265,7 +1368,7 @@ export interface JJ extends EventTarget {
       resolution?: 'ours' | 'theirs' | 'union' | (string & {}) | Uint8Array;
       driver?: string;
       strategy?: 'ours' | 'theirs' | 'union';
-    }): Promise<any>;
+    }): Promise<{ resolved: boolean }>;
     resolveAll(args: {
       strategy: 'ours' | 'theirs' | 'union';
       filter?: { path?: string };
@@ -1290,7 +1393,7 @@ export interface JJ extends EventTarget {
   read(args: ReadArgs): Promise<string | Uint8Array>;
   cat(args: ReadArgs): Promise<string | Uint8Array>;
   moveFile(args: MoveFileArgs): Promise<MoveResult>;
-  moveChange(args: MoveChangeArgs): Promise<Change & Kept>;
+  moveChange(args: MoveChangeArgs): Promise<Change & Kept & { conflicts: Conflict[] }>;
   /**
    * @deprecated Use moveFile() for files or moveChange() for history operations
    */
@@ -1319,7 +1422,7 @@ export interface JJ extends EventTarget {
   'new'(args?: NewArgs): Promise<Change & Kept & { conflicts?: Conflict[] }>;
   amend(args?: AmendArgs): Promise<Change & Kept>;
   commit(args?: CommitArgs): Promise<Change & Kept>;
-  edit(args: EditArgs): Promise<void>;
+  edit(args: EditArgs): Promise<EditResult & Kept>;
   status(): Promise<Status & Kept>;
   stats(): Promise<RepositoryStats>;
   /**
@@ -1333,9 +1436,17 @@ export interface JJ extends EventTarget {
   // History editing
   squash(args?: SquashArgs): Promise<Change & Kept & { conflicts: Conflict[] }>;
   split(args: SplitArgs): Promise<SplitResult & Kept>;
-  rebase(args: RebaseArgs): Promise<Change & Kept>;
-  abandon(args: AbandonArgs): Promise<void>;
-  unabandon(args: UnabandonArgs): Promise<void>;
+  rebase(args: RebaseArgs): Promise<Change & Kept & { conflicts: Conflict[] }>;
+  /** Returns the abandoned change. */
+  abandon(args?: AbandonArgs): Promise<
+    Change &
+      Kept & {
+        /** When the abandoned change was checked out */
+        newWorkingCopyChangeId?: ChangeID;
+        conflicts?: Conflict[];
+      }
+  >;
+  unabandon(args: UnabandonArgs): Promise<Change & Kept>;
   absorb(args?: AbsorbArgs): Promise<AbsorbResult & Kept>;
 
   /**
@@ -1397,7 +1508,7 @@ export interface JJ extends EventTarget {
   }): Promise<{
     changeId: ChangeID;
     signed: true;
-    signature: { status: string; backend: string; key: string | null; timestamp: string };
+    signature: Signature;
   }>;
 
   /** Remove signature metadata from a change (matches `jj unsign`, v1.5). */
@@ -1411,7 +1522,7 @@ export interface JJ extends EventTarget {
   log(opts: LogOptions & { count: true }): Promise<number>;
   show(args?: ShowArgs): Promise<
     Change & {
-      children: Change[];
+      children: ChangeID[];
       bookmarks: string[];
       operations: Array<{ id: OperationID; timestamp: string; description: string }>;
     }
@@ -1449,25 +1560,32 @@ export interface JJ extends EventTarget {
   operations: {
     /** The newest one first. `offset` skips some, before `limit` counts. */
     list(opts?: { limit?: number; offset?: number }): Promise<Operation[]>;
-    at(args: { operation: OperationID }): Promise<JJ>;
+    at(args: { operation: OperationID }): Promise<PastRepository>;
     show(args: OperationShowArgs): Promise<Operation & { changes: Change[] }>;
     diff(args: OperationDiffArgs): Promise<{
       from: OperationID;
       to: OperationID;
       addedHeads: ChangeID[];
       removedHeads: ChangeID[];
+      /** `addedHeads` and `removedHeads` together */
+      changes: ChangeID[];
       bookmarkChanges: Record<string, { from?: ChangeID; to?: ChangeID }>;
+      /** The names in `bookmarkChanges` */
+      bookmarks: string[];
       workingCopyChanged: boolean;
     }>;
     restore(args: OperationRestoreArgs): Promise<{
       restoredTo: OperationID;
-      timestamp: Date;
+      timestamp: string;
       description: string;
+      /** Files left as they are, because the operation could not read them. */
+      notRestored?: string[];
     }>;
     revert(args: OperationRevertArgs): Promise<{
       reverted: OperationID;
       inverseChanges: {
         bookmarks: Record<string, { action: string; from?: ChangeID; to?: ChangeID }>;
+        tags: Record<string, { action: string; from?: ChangeID; to?: ChangeID }>;
         heads: ChangeID[];
       };
       description: string;
@@ -1542,8 +1660,8 @@ export interface JJ extends EventTarget {
   git?: {
     /** Rejects as {@link JJ.init} does. */
     init(opts?: InitOptions): Promise<void>;
-    fetch(args?: RemoteFetchArgs): Promise<void>;
-    push(args?: RemotePushArgs): Promise<{ mismatched?: CommitMismatch[]; [key: string]: any }>;
+    fetch(args?: RemoteFetchArgs): Promise<FetchResult>;
+    push(args?: RemotePushArgs): Promise<PushResult>;
     /** Also needed to go on after `GIT_HEAD_MOVED`: a commit was made with Git. */
     import(): Promise<{ imported: string[] }>;
     export(args?: GitExportArgs): Promise<{
@@ -1565,9 +1683,9 @@ export interface JJ extends EventTarget {
 
   // Remote operations
   remote: {
-    add(args: RemoteAddArgs): Promise<void>;
-    fetch(args?: RemoteFetchArgs): Promise<void>;
-    push(args?: RemotePushArgs): Promise<void>;
+    add(args: RemoteAddArgs): Promise<{ name: string; url: string }>;
+    fetch(args?: RemoteFetchArgs): Promise<FetchResult>;
+    push(args?: RemotePushArgs): Promise<PushResult>;
   };
 
   // File operations (matches JJ CLI file commands)
@@ -1600,7 +1718,7 @@ export interface JJ extends EventTarget {
         lineNumber: number;
         changeId: ChangeID;
         author: Author;
-        timestamp: Date;
+        timestamp: string;
         content: string;
       }>
     >;
@@ -1633,9 +1751,10 @@ export interface JJ extends EventTarget {
   workspace: {
     add(args: WorkspaceAddArgs): Promise<Workspace>;
     list(): Promise<Workspace[]>;
-    remove(args: WorkspaceRemoveArgs): Promise<void>;
+    remove(args: WorkspaceRemoveArgs): Promise<{ removed: boolean }>;
     forget(args: WorkspaceForgetArgs): Promise<{ forgotten: boolean }>;
-    get(args: { id: string }): Promise<Workspace | null>;
+    /** Throws `WORKSPACE_NOT_FOUND` for an ID that is not there. */
+    get(id: string): Promise<Workspace>;
     rename(args: WorkspaceRenameArgs): Promise<Workspace>;
     root(args?: { workspace?: string }): Promise<string>;
     updateStale(args?: {
@@ -1651,13 +1770,21 @@ export interface JJ extends EventTarget {
     queue<T>(fn: () => Promise<T>): Promise<{ promise: Promise<T>; id: string }>;
     watch(path: string, callback: (event: string, filename: string) => void): Promise<string>;
     unwatch(id: string): Promise<void>;
-    listOperations(opts?: { status?: string }): any[];
+    listOperations(opts?: { status?: string }): Array<{
+      id: string;
+      description: string;
+      status: string;
+      created: string;
+      completed?: string;
+      error: string | null;
+    }>;
   };
 
   // Configuration management
   config: {
     get(args: ConfigGetArgs): Promise<any>;
-    set(args: ConfigSetArgs): Promise<{ name: string; value: any }>;
+    /** `key` is the same as `name`. */
+    set(args: ConfigSetArgs): Promise<{ key: string; name: string; value: any }>;
     list(): Promise<Record<string, any>>;
     /** Reload configuration, optionally merging programmatic overrides. */
     load(opts?: { workspace?: Record<string, any>; override?: Record<string, any> }): Promise<void>;
@@ -1685,8 +1812,8 @@ export interface JJ extends EventTarget {
   };
 
   // Navigation operations
-  next(args?: NextArgs): Promise<{ from: ChangeID; to: ChangeID; offset: number }>;
-  prev(args?: PrevArgs): Promise<{ from: ChangeID; to: ChangeID; offset: number }>;
+  next(args?: NextArgs): Promise<NavigationResult>;
+  prev(args?: PrevArgs): Promise<NavigationResult>;
 
   // Advanced change operations
   duplicate(args?: DuplicateArgs): Promise<{
@@ -1725,12 +1852,12 @@ export interface JJ extends EventTarget {
 
   // Bisect operations
   bisect: {
-    start(args: BisectStartArgs): Promise<void>;
-    good(): Promise<void>;
-    bad(): Promise<void>;
+    start(args: BisectStartArgs): Promise<BisectState>;
+    good(): Promise<BisectState>;
+    bad(): Promise<BisectState>;
     skip(): Promise<BisectState>;
     status(): Promise<BisectState>;
-    reset(): Promise<void>;
+    reset(): Promise<BisectState>;
   };
 
   // Sparse checkout
@@ -1765,7 +1892,9 @@ export interface JJ extends EventTarget {
       revision?: ChangeID;
       target?: ChangeID;
     }): Promise<{ name: string; changeId: ChangeID; updated: boolean }>;
-    list(args?: { pattern?: string }): Promise<Array<{ name: string; changeId: ChangeID }>>;
+    list(args?: { pattern?: string }): Promise<
+      Array<{ name: string; changeId: ChangeID; tracking?: { remote: string; ref: string } }>
+    >;
     delete(args: { name: string }): Promise<{ deleted: string }>;
     /** Track a remote tag (matches `jj tag track`). */
     track(args: {
