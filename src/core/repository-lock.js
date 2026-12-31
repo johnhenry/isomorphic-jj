@@ -192,7 +192,8 @@ export class RepositoryLock {
           }
         } catch (error) {
           if (error.code === 'LOCKED') throw error;
-          // Of guardMetadata(): it refuses to write anything in this .jj.
+          // The repository is somewhere else, and guardMetadata() lets nobody read or write here.
+          if (error.code === 'NOT_MAIN_WORKSPACE') return null;
           if (isMetadataError(error)) return error;
           if (FULL.includes(error.code)) {
             return new JJError('STORAGE_WRITE_FAILED', `The disk is full: ${error.message}`, {
