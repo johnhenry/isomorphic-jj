@@ -12,6 +12,7 @@
 import { JJError } from '../utils/errors.js';
 import { randomHex } from '../utils/id-generation.js';
 import { isMetadataError } from '../utils/metadata-fs.js';
+import { isBusy } from '../utils/settled.js';
 
 const BEAT = 1000;
 /** Without a beat for so long, the process is gone: one that this computer does not run... */
@@ -255,11 +256,13 @@ export class RepositoryLock {
   async drop(file) {
     const { promises } = this.fs;
     for (let waited = 0; waited < PATIENCE; waited += STEP / 2) {
+      let isMomentary = false;
       try {
         await promises.unlink(file);
         return;
       } catch (error) {
         if (['ENOENT', 'ENOTDIR', 'EROFS'].includes(error.code)) return;
+        isMomentary = isBusy(error);
         if (!(await promises.stat(file).catch(() => null))) return;
       }
       if (waited >= PATIENCE / 10) {
@@ -268,7 +271,7 @@ export class RepositoryLock {
           () => true,
           () => false
         );
-        if (await isWritten) return;
+        if ((await isWritten) || !isMomentary) return;
       }
       await sleep(STEP / 2);
     }
