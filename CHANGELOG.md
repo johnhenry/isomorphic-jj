@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **Sparse patterns delete files from disk now, as `jj` does.** `sparse.set()`, `sparse.remove()`, and
+  `undo()`, `redo()` and `operations.restore()` of a change of the patterns delete the files that get
+  outside the patterns. Up to 2.3.0 they stayed on disk. No content is lost: what you edited is
+  recorded in the change first, and a file is deleted only when the change has exactly its content.
+  Files that are ignored, or that nothing tracks, stay, and so does every `.gitignore`. Wider patterns,
+  `sparse.reset()` or `undo()` bring the files back. *What to do:* before you set patterns, make sure
+  that no other program needs the files outside them on disk. Read those with `read()`, or call
+  `sparse.reset()` first ([#78](https://github.com/johnhenry/isomorphic-jj/issues/78)).
 - **Resolving a conflict to the side that deleted the file deletes it.** With `strategy: 'ours'` or
   `'theirs'`, `conflicts.resolve()` and `conflicts.resolveAll()` left an empty file on disk and in the
   change. *What to do:* nothing, unless you look for the empty file. `undo()` brings the file back.
@@ -17,6 +25,21 @@
 - **`'union'` refuses a conflict where one side deleted the file**, with `INVALID_STRATEGY`. It took the
   other side. In `conflicts.resolveAll()`, such a conflict stays open, with a warning. *What to do:* use
   `'ours'` or `'theirs'` for these ([#209](https://github.com/johnhenry/isomorphic-jj/issues/209)).
+- `duplicate()` throws `INVALID_ARGUMENT` for a name that it does not know, before it makes anything.
+
+### Added
+
+- A lock for the repository. When two processes, or two instances in one, work on it at the same
+  moment, the second one waits, and throws `LOCKED` after a minute
+  (`createJJ({ lockTimeout })`). A lock that a killed process left is removed. When the filesystem
+  fails for more than five seconds, for example with too many open files, that is `LOCKED` too. On a
+  full disk, methods that only read go on without the lock, and the others throw
+  `STORAGE_WRITE_FAILED` at once
+  ([#146](https://github.com/johnhenry/isomorphic-jj/issues/146)).
+- `createJJ({ followHead: true })`: after a commit made with Git, a switch to another branch or a
+  `git reset`, the next command first imports what is new and puts a new change on top of `HEAD`, as
+  `jj` does. Off by default, where the methods that make commits throw `GIT_HEAD_MOVED` as before.
+  The next major version will turn it on ([#155](https://github.com/johnhenry/isomorphic-jj/issues/155)).
 
 ### Fixed
 
@@ -28,60 +51,22 @@
 - `operations.restore()`, `undo()` and `redo()` could stop with `ENOTDIR` after they had changed files,
   when there is a directory now where a file was then, or the other way round, and a file in its place
   had been made by hand ([#207](https://github.com/johnhenry/isomorphic-jj/issues/207)).
-### Added
-
-- A lock for the repository. When two processes, or two instances in one, work on it at the same
-  moment, the second one waits, and throws `LOCKED` after a minute
-  (`createJJ({ lockTimeout })`). A lock that a killed process left is removed. When the filesystem
-  fails for more than five seconds, for example with too many open files, that is `LOCKED` too. On a
-  full disk, methods that only read go on without the lock, and the others throw
-  `STORAGE_WRITE_FAILED` at once
-  ([#146](https://github.com/johnhenry/isomorphic-jj/issues/146)).
-### Changed
-
-- **Sparse patterns delete files from disk now, as `jj` does.** `sparse.set()`, `sparse.remove()`, and
-  `undo()`, `redo()` and `operations.restore()` of a change of the patterns delete the files that get
-  outside the patterns. Up to 2.3.0 they stayed on disk. No content is lost: what you edited is
-  recorded in the change first, and a file is deleted only when the change has exactly its content.
-  Files that are ignored, or that nothing tracks, stay, and so does every `.gitignore`. Wider patterns,
-  `sparse.reset()` or `undo()` bring the files back. *What to do:* before you set patterns, make sure
-  that no other program needs the files outside them on disk. Read those with `read()`, or call
-  `sparse.reset()` first ([#78](https://github.com/johnhenry/isomorphic-jj/issues/78)).
-
-### Fixed
-
 - A checkout that stopped halfway could lose the executable bit of files that it had written.
-### Changed
-
-- `duplicate()` throws `INVALID_ARGUMENT` for a name that it does not know, before it makes anything.
-
-### Fixed
-
 - `duplicate({ changes })` keeps the order of the changes: the copy of a change is on top of the copy
   of its parent, and not on the original. `destination`, which the types had, was ignored. The copies
   go there now, with their files merged as `rebase()` does ([#190](https://github.com/johnhenry/isomorphic-jj/issues/190)).
+- When a command stopped halfway, the Git commit of a change could stay without the files of the
+  change, and `git.export()` put a branch on it. The next command, or `git.export()`, makes the commit
+  now ([#214](https://github.com/johnhenry/isomorphic-jj/issues/214)).
+
 ### Documentation
 
 - The README says that a bare Git repository in the working copy, which was replaced by a file, can
   come back without its empty directories
   ([#132](https://github.com/johnhenry/isomorphic-jj/issues/132)).
-### Added
-
-- `createJJ({ followHead: true })`: after a commit made with Git, a switch to another branch or a
-  `git reset`, the next command first imports what is new and puts a new change on top of `HEAD`, as
-  `jj` does. Off by default, where the methods that make commits throw `GIT_HEAD_MOVED` as before.
-  The next major version will turn it on ([#155](https://github.com/johnhenry/isomorphic-jj/issues/155)).
-
-### Documentation
-
 - API.md had wrong options for `conflicts.markers()`, and two methods that do
   not exist, `conflicts.get()` and `conflicts.resolveMany()`. The error of `jj.resolve()` named them too
   ([#209](https://github.com/johnhenry/isomorphic-jj/issues/209)).
-### Fixed
-
-- When a command stopped halfway, the Git commit of a change could stay without the files of the
-  change, and `git.export()` put a branch on it. The next command, or `git.export()`, makes the commit
-  now ([#214](https://github.com/johnhenry/isomorphic-jj/issues/214)).
 
 ## 2.3.0 — 2026-12-31 — Undo, sparse patterns and conflicts as in jj
 

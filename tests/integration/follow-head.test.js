@@ -355,3 +355,14 @@ it('keeps the files outside the sparse patterns', async () => {
   expect(read('.gitignore')).toBe('.jj/\n');
   expect(read('in/a')).toBe('by git');
 });
+
+it('two instances at the same moment follow once', async () => {
+  const first = jj;
+  await open();
+  commit('three');
+  await Promise.all([first.log(), jj.log(), first.status(), jj.status()]);
+  await open();
+  expect(await follows()).toBe(1);
+  expect((await parent()).commitId).toBe(head());
+  expect(fs.readdirSync(path.join(dir, '.jj/repo/lock'))).toEqual([]);
+});
