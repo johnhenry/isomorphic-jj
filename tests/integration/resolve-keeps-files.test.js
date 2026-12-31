@@ -117,7 +117,7 @@ it('the operation is in the log before the file is replaced', async () => {
   byHand('f.txt', 'by hand\n');
   const full = Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' });
   const rename = jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-    if (to === at('f.txt')) throw full;
+    if (path.resolve(to) === at('f.txt')) throw full; // Windows: with slashes
     fs.renameSync(from, to);
   });
   try {
