@@ -5,6 +5,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
+import { jest } from '@jest/globals';
 import git from 'isomorphic-git';
 import { createJJ } from '../../src/index.js';
 
@@ -133,3 +134,66 @@ it('init() can run again after one that failed halfway', async () => {
   await jj.init(user);
   expect(await jj.log()).toHaveLength(1);
 });
+
+/** An fs that does nothing any more after so many writes, as when the process is killed. */
+const stopping = (writes) => {
+  let left = writes;
+  const promises = Object.create(fs.promises);
+  for (const name of Object.keys(fs.promises)) {
+    if (typeof fs.promises[name] !== 'function') continue;
+    const isWriting = /^(writeFile|appendFile|rename|mkdir|unlink|rm|rmdir)$/.test(name);
+    promises[name] = async (...args) => {
+      if (left <= 0) throw Object.assign(new Error('EROFS: stopped'), { code: 'EROFS' });
+      if (isWriting) left--;
+      return await fs.promises[name](...args);
+    };
+  }
+  return { fs: { ...fs, promises }, isStopped: () => left <= 0 };
+};
+
+it.each([
+  ['with Git', { git }],
+  ['without Git', {}],
+])(
+  'init() starts over wherever an earlier one was killed (%s)',
+  async (_, options) => {
+    // isomorphic-git says that it was stopped
+    const said = jest.spyOn(console, 'log').mockImplementation(() => {});
+    let started = 0;
+    /** @returns {Promise<boolean>} Whether init() was stopped after so many writes */
+    const stopAt = async (writes) => {
+      const place = path.join(dir, `${writes}`);
+      fs.mkdirSync(place);
+      const stopper = stopping(writes);
+      await createJJ({ fs: stopper.fs, dir: place, ...options })
+        .then((jj) => jj.init(user))
+        .catch(() => {});
+      const isStopped = stopper.isStopped();
+      // The process of this lock is this one, so it would count as alive for a while.
+      fs.rmSync(path.join(place, '.jj/repo/lock'), { recursive: true, force: true });
+
+      const jj = await createJJ({ fs, dir: place, ...options });
+      await jj.init(user).then(
+        () => started++,
+        (error) => expect(error).toMatchObject({ code: 'ALREADY_INITIALIZED' })
+      );
+      const operations = await jj.operations.list();
+      const names = operations.map(({ description }) => description);
+      expect([writes, names]).toEqual([writes, [expect.stringMatching(/^initialize/)]]);
+      // With Git, the commit that the earlier one made can be there too.
+      const before = await jj.log();
+      expect(before.length).toBeLessThanOrEqual(options.git ? 2 : 1);
+      await jj.new({ message: 'next' });
+      await jj.undo();
+      expect(await jj.log()).toHaveLength(before.length);
+      return isStopped;
+    };
+    for (let from = 0, isStopped = true; isStopped; from += 10) {
+      const all = Array.from({ length: 10 }, (_, i) => stopAt(from + i));
+      isStopped = (await Promise.all(all)).every(Boolean);
+    }
+    expect(started).toBeGreaterThan(10); // it did stop halfway
+    said.mockRestore();
+  },
+  120000
+);

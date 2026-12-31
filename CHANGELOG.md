@@ -26,6 +26,9 @@
   the slower one could write over what was committed after the first, without an error. Now one of them
   makes the repository, and the other one waits and throws `ALREADY_INITIALIZED`
   ([#226](https://github.com/johnhenry/isomorphic-jj/issues/226)).
+- `init()` starts over wherever an earlier one was stopped. Just before its end, it left a repository
+  without a first operation, and the next `init()` threw `ALREADY_INITIALIZED`. The first thing that you did
+  there could not be undone ([#233](https://github.com/johnhenry/isomorphic-jj/issues/233)).
 
 ## 2.4.0 — 2026-12-31 — Sparse patterns delete files, a lock, and followHead
 
