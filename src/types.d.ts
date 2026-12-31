@@ -359,8 +359,9 @@ export interface CreateJJOptions {
   autoSnapshot?: boolean;
 
   /**
-   * How long a method waits for another process, or another instance, that works on the
-   * repository, in milliseconds. After that it throws `LOCKED`. Defaults to 60000.
+   * How long a method waits for another process, another instance, or another method of this
+   * one, that works on the repository, in milliseconds. After that it throws `LOCKED`.
+   * Defaults to 60000.
    */
   lockTimeout?: number;
 
