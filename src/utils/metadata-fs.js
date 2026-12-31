@@ -10,6 +10,7 @@ import { utf8Encode } from './bytes.js';
 import { findMetadata } from './git-index.js';
 import { lstat } from './lstat.js';
 import { dirname, join, volumeOf } from './posix-path.js';
+import { isBusy, settled } from './settled.js';
 import { withSlashes } from './validation.js';
 
 /** Work on a link itself: only the directories above it have to be real. */
@@ -109,8 +110,12 @@ async function look(fs, fullPath) {
     return await lstat(fs, fullPath);
   } catch (error) {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
-    throw error;
+    if (!isBusy(error)) throw error;
   }
+  return settled(fs, fullPath, () => lstat(fs, fullPath)).catch((error) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
 }
 
 /**
