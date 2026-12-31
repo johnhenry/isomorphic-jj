@@ -48,7 +48,7 @@
   ([#226](https://github.com/johnhenry/isomorphic-jj/issues/226)).
 - A busy instance lets others at the repository. One that always had another call waiting never released
   the lock, and a second process threw `LOCKED` after its `lockTimeout`. After three seconds, it releases
-  the lock now for a moment between two methods
+  the lock now for about 0.2 seconds between two methods
   ([#239](https://github.com/johnhenry/isomorphic-jj/issues/239)).
 
 ## 2.4.0 — 2026-12-31 — Sparse patterns delete files, a lock, and followHead
