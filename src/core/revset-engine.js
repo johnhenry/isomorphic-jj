@@ -124,6 +124,8 @@ function tokenize(source) {
   const tokens = [];
   let i = 0;
   const n = source.length;
+  const isRange = (/** @type {number} */ at) =>
+    source.startsWith('..', at) || source.startsWith('::', at);
 
   while (i < n) {
     const ch = source[i];
@@ -173,12 +175,37 @@ function tokenize(source) {
       continue;
     }
 
-    // Bare symbol (identifier, hex change id, glob pattern, `base..tip`
-    // range, etc.) — consume until a structural character.
+    if (isRange(i)) {
+      tokens.push({ type: 'RANGE', value: source.slice(i, i + 2) });
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      // A name that has other characters than a bare one. As in jj, a backslash escapes the
+      // next character between double quotes.
+      let value = '';
+      let j = i + 1;
+      for (; j < n && source[j] !== ch; j++) {
+        if (ch === '"' && source[j] === '\\') j++;
+        value += source[j] ?? '';
+      }
+      if (j >= n) {
+        throw new JJError('INVALID_REVSET', `Unmatched ${ch} in revset expression: ${source}`, {
+          expression: source,
+        });
+      }
+      tokens.push({ type: 'SYMBOL', value });
+      i = j + 1;
+      continue;
+    }
+
+    // Bare symbol (identifier, hex change id, glob pattern, etc.) — consume until a
+    // structural character.
     // A `-` or `+` between two parts of a name belongs to it, as in jj: `a-b`, but not `a-`.
+    const isStop = (/** @type {number} */ at) =>
+      at >= n || SYMBOL_STOP_CHARS.has(source[at]) || isRange(at);
     const isInName = (/** @type {number} */ at) =>
-      !SYMBOL_STOP_CHARS.has(source[at]) ||
-      ('-+'.includes(source[at]) && at > i && at + 1 < n && !SYMBOL_STOP_CHARS.has(source[at + 1]));
+      !isStop(at) || ('-+'.includes(source[at]) && at > i && !isStop(at + 1));
     let j = i;
     while (j < n && isInName(j)) j++;
     if (j === i) {
@@ -213,12 +240,10 @@ function tokenize(source) {
 // Grammar (highest to lowest precedence):
 //   primary    := '@' suffix? | SYMBOL suffix? | CALL | '(' union ')'
 //   suffix     := ('-' | '+')+                      -- must be homogeneous
-//   intersect  := primary (('&' | '~') primary)*     -- left-assoc, same tier
+//   range      := primary? ('..' | '::') primary? | primary
+//   negation   := '~' negation | range
+//   intersect  := negation (('&' | '~') negation)*   -- left-assoc, same tier
 //   union      := intersect ('|' intersect)*         -- left-assoc, lowest
-//
-// A bare SYMBOL containing '..' (e.g. "abcd1234..ef567890") is recognized as
-// a range atom at the primary level, matching the previous implementation's
-// top-level `trimmed.includes('..')` special case.
 
 class RevsetParser {
   /**
@@ -268,13 +293,31 @@ class RevsetParser {
   /** @returns {any} */
   parseIntersect() {
     /** @type {any} */
-    let node = this.parsePrimary();
+    let node = this.parseNegation();
     while (this.peek().type === 'AMP' || this.peek().type === 'TILDE') {
       const op = this.next().type === 'AMP' ? 'intersect' : 'difference';
-      const right = this.parsePrimary();
+      const right = this.parseNegation();
       node = { type: op, left: node, right };
     }
     return node;
+  }
+
+  /** `~x` is all() without x. @returns {any} */
+  parseNegation() {
+    if (this.peek().type !== 'TILDE') return this.parseRange();
+    this.next();
+    return { type: 'difference', left: { type: 'all' }, right: this.parseNegation() };
+  }
+
+  /** @returns {any} */
+  parseRange() {
+    const left = this.peek().type === 'RANGE' ? null : this.parsePrimary();
+    if (this.peek().type !== 'RANGE') return left;
+    const operator = this.next().value;
+    const hasRight = ['LPAREN', 'AT', 'CALL', 'SYMBOL'].includes(this.peek().type);
+    const right = hasRight ? this.parsePrimary() : null;
+    if (this.peek().type === 'RANGE') this.fail(`Invalid revset expression: ${this.source}`);
+    return left || right ? { type: 'range', operator, left, right } : { type: 'all' };
   }
 
   /** Consume a homogeneous run of '-' or '+' tokens, returning its depth (0 if none). */
@@ -324,34 +367,6 @@ class RevsetParser {
     if (tok.type === 'SYMBOL') {
       this.next();
       const value = /** @type {string} */ (tok.value);
-
-      // `::` (bare, no operands) means "all visible changes", matching jj's
-      // `::` alias for all().
-      if (value === '::') {
-        return { type: 'rangeAll' };
-      }
-
-      // A bare "base..tip" range, e.g. `abcd1234..ef567890` — and the
-      // open-ended forms `..tip` (ancestors(tip)) and `base..` (everything
-      // not an ancestor of base, approximated here as descendants(base)).
-      if (value.includes('..')) {
-        const parts = value.split('..');
-        if (parts.length === 2) {
-          const base = parts[0].trim();
-          const tip = parts[1].trim();
-          if (base === '' && tip === '') {
-            return { type: 'rangeAll' };
-          }
-          if (base === '') {
-            return { type: 'rangeAncestors', tip };
-          }
-          if (tip === '') {
-            return { type: 'rangeDescendants', base };
-          }
-          return { type: 'range', base, tip };
-        }
-      }
-
       const { dir, depth } = this.parseSuffixDepth();
       return { type: 'symbol', value, dir, depth };
     }
@@ -427,7 +442,7 @@ export class RevsetEngine {
    * @returns {string}
    */
   _suggestion() {
-    return 'Use @, @-, @+, the name of a tag or a bookmark, bookmark(name), all(), builtin_log(), none(), root(), visible_heads(), ancestors(revset[, depth]), author(name), author_name(x), author_email(x), committer(x), committer_name(x), committer_email(x), subject(pattern), description(text), change_id(prefix), commit_id(prefix), empty(), mine(), merge(), merges(), forks(), signed(), divergent(), file(pattern), roots(revset), heads(revset), parents(revset), children(revset), first_parent(revset), first_ancestors(revset), fork_point(revset), merge_point(revset), exactly(revset, n), present(revset), coalesce(a, b, ...), latest(revset, [count]), tags([pattern]), remote_tags([pattern]), bookmarks([pattern]), last(N[dh]), since(date), between(start, end), descendants(rev[, depth]), common_ancestor(rev1, rev2), range(base..tip), diverge_point(rev1, rev2), connected(revset), operators (x-, x+), set operations (& | ~), or a direct change ID (git_refs()/git_head() still work but are deprecated — jj removed them in v0.43; use bookmarks()/tags()/@ instead)';
+    return 'Use @, @-, @+, the name of a tag or a bookmark, bookmark(name), all(), builtin_log(), none(), root(), visible_heads(), ancestors(revset[, depth]), author(name), author_name(x), author_email(x), committer(x), committer_name(x), committer_email(x), subject(pattern), description(text), change_id(prefix), commit_id(prefix), empty(), mine(), merge(), merges(), forks(), signed(), divergent(), file(pattern), roots(revset), heads(revset), parents(revset), children(revset), first_parent(revset), first_ancestors(revset), fork_point(revset), merge_point(revset), exactly(revset, n), present(revset), coalesce(a, b, ...), latest(revset, [count]), tags([pattern]), remote_tags([pattern]), bookmarks([pattern]), last(N[dh]), since(date), between(start, end), descendants(rev[, depth]), common_ancestor(rev1, rev2), range(base..tip), diverge_point(rev1, rev2), connected(revset), operators (x-, x+), ranges (x..y, x::y, each side may be left out), set operations (& | ~), "a quoted name", or a direct change ID (git_refs()/git_head() still work but are deprecated — jj removed them in v0.43; use bookmarks()/tags()/@ instead)';
   }
 
   /**
@@ -485,16 +500,9 @@ export class RevsetEngine {
         return change ? [node.value] : [];
       }
       case 'range':
-        return await this.evalRange(node.base, node.tip);
-      // Open-ended ranges (issue #18): `..tip` / `base..` / `::` delegate to
-      // the equivalent ancestors()/descendants()/all() functions rather than
-      // failing with a misleading "invalid IDs" error.
-      case 'rangeAll':
+        return await this.evalRange(node);
+      case 'all':
         return await this.evaluateFunctionCall('all', '');
-      case 'rangeAncestors':
-        return await this.evaluateFunctionCall('ancestors', node.tip);
-      case 'rangeDescendants':
-        return await this.evaluateFunctionCall('descendants', node.base);
       case 'call':
         return await this.evaluateFunctionCall(node.name, node.argsRaw);
       default:
@@ -563,27 +571,42 @@ export class RevsetEngine {
   }
 
   /**
-   * Evaluate a bare `base..tip` range (ancestors(tip) ~ ancestors(base)).
+   * As in jj: `x..y` is what is below `y` and not below `x`, and `x::y` what is above `x` and
+   * below `y`, with `x` and `y`. Without a side, it is not limited there.
    *
-   * @param {string} base
-   * @param {string} tip
+   * @param {{ operator: string, left: any, right: any }} node
    * @returns {Promise<string[]>}
    */
-  async evalRange(base, tip) {
-    base = (await this.findOne(base)) ?? base;
-    tip = (await this.findOne(tip)) ?? tip;
-    const baseChange = await this.graph.getChange(base);
-    const tipChange = await this.graph.getChange(tip);
+  async evalRange({ operator, left, right }) {
+    const side = async (/** @type {any} */ node) => {
+      if (!node) return null;
+      const ids = await this.evaluateAst(node);
+      if (ids.length === 0 && node.type === 'symbol' && node.depth === 0) {
+        throw new JJError('INVALID_REVSET', `Invalid range: there is no change ${node.value}`, {
+          suggestion: 'Both sides must be valid change IDs or names',
+        });
+      }
+      return ids;
+    };
+    const from = await side(left);
+    const to = await side(right);
+    /** @param {string[]} ids @param {(id: string) => Promise<string[]>} reach */
+    const reached = async (ids, reach) => {
+      /** @type {Set<string>} */
+      const found = new Set();
+      for (const id of ids) for (const other of [id, ...(await reach(id))]) found.add(other);
+      return found;
+    };
+    const below = (/** @type {string[]} */ ids) => reached(ids, (id) => this.getAncestors(id));
 
-    if (!baseChange || !tipChange) {
-      throw new JJError('INVALID_REVSET', `Invalid range: ${base}..${tip}`, {
-        suggestion: 'Both base and tip must be valid change IDs',
-      });
+    const inside = [...(to ? await below(to) : await this.evaluateFunctionCall('all', ''))];
+    if (!from) return inside;
+    if (operator === '..') {
+      const outside = await below(from);
+      return inside.filter((id) => !outside.has(id));
     }
-
-    const tipAncestors = new Set(await this.getAncestors(tip));
-    const baseAncestors = new Set(await this.getAncestors(base));
-    return [...tipAncestors].filter((id) => !baseAncestors.has(id));
+    const above = await reached(from, (id) => this.getDescendants(id));
+    return to ? inside.filter((id) => above.has(id)) : [...above];
   }
 
   /**

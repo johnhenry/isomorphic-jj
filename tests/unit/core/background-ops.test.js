@@ -284,16 +284,20 @@ describe('BackgroundOps', () => {
       expect(fs.calls[0].path).toBe('/repo');
     });
 
-    it('ignores .jj/ changes', async () => {
-      const { callback, watcherId } = await setup();
-      callback('change', '.jj/state');
-      expect(ops.timers.has(watcherId)).toBe(false);
-    });
+    // Windows gives the names with a backslash (issue #191).
+    it.each(['.jj/state', '.git/HEAD', '.jj\\repo\\store', '.git\\HEAD', '.jj', '.git'])(
+      'ignores a change of %s',
+      async (name) => {
+        const { callback, watcherId } = await setup();
+        callback('change', name);
+        expect(ops.timers.has(watcherId)).toBe(false);
+      }
+    );
 
-    it('ignores .git/ changes', async () => {
+    it.each(['.jjx', '.gitignore', 'a/.jj'])('does not ignore a change of %s', async (name) => {
       const { callback, watcherId } = await setup();
-      callback('change', '.git/HEAD');
-      expect(ops.timers.has(watcherId)).toBe(false);
+      callback('change', name);
+      expect(ops.timers.has(watcherId)).toBe(true);
     });
 
     it('debounces and triggers an auto-snapshot describe', async () => {

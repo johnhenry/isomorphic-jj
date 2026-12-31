@@ -104,6 +104,7 @@ describe('issue #71 — undo() reverts every operation or throws', () => {
     ['describe @', () => jj.describe({ message: 'changed' })],
     ['describe another', () => jj.describe({ changeId: ids.one, message: 'changed' })],
     ['new', () => jj.new({ message: 'four' })],
+    ['commit', () => jj.commit({ message: 'changed', nextMessage: 'four' })],
     ['edit', () => jj.edit({ changeId: ids.one })],
     ['amend', () => jj.amend({ message: 'amended' })],
     [

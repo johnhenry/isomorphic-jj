@@ -9,6 +9,10 @@ import { KeyedMutex } from '../utils/mutex.js';
 import { isMetadataError } from '../utils/metadata-fs.js';
 import { mkdirp } from '../utils/mkdirp.js';
 
+/** What a killed process leaves behind while it replaces a file. Nothing else has such a name. */
+const TEMPORARY = /\.tmp\.[0-9a-z.-]+$/i;
+const DAY = 24 * 60 * 60 * 1000;
+
 export class Storage {
   /**
    * @param {any} fs - Filesystem implementation (Node fs, LightningFS, etc.)
@@ -108,6 +112,39 @@ export class Storage {
           originalError: error,
         }
       );
+    }
+  }
+
+  /**
+   * Delete temporary files that are older than a day. Newer ones can be in use by another
+   * process. It never fails: the next one that opens the repository tries again.
+   *
+   * @returns {Promise<void>}
+   */
+  async removeLeftovers() {
+    const { promises } = this.fs;
+    const namesIn = (/** @type {string} */ dir) =>
+      promises.readdir(dir).catch(() => /** @type {string[]} */ ([]));
+    const store = `${this.repoDir}/store`;
+    const shards = (await namesIn(`${store}/files`)).filter((/** @type {string} */ name) =>
+      /^[0-9a-f]{2}$/.test(name)
+    );
+    const places = [
+      ...[this.jjDir, this.repoDir, store, `${this.repoDir}/op_log`, `${this.repoDir}/conflicts`],
+      ...[this.workingCopyDir, `${this.workingCopyDir}/default`, `${store}/files`],
+      ...shards.map((/** @type {string} */ name) => `${store}/files/${name}`),
+    ];
+    for (const place of places) {
+      for (const name of await namesIn(place)) {
+        if (!TEMPORARY.test(name)) continue;
+        try {
+          const stats = await (promises.lstat || promises.stat).call(promises, `${place}/${name}`);
+          const isOld = Date.now() - new Date(stats.mtime).getTime() > DAY;
+          if (isOld && stats.isFile()) await promises.unlink(`${place}/${name}`);
+        } catch {
+          // Gone meanwhile, or the repository is read-only.
+        }
+      }
     }
   }
 

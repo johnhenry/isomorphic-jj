@@ -194,12 +194,16 @@ test('write() of the file leaves it out, unless told to track it', async () => {
   await jj.write({ path: 'cfg', data: 'edited' });
   await jj.describe({ message: 'next' });
   expect(await inCommit('cfg')).toBe('edited');
-  while (fs.readFileSync(at('cfg'), 'utf8') !== 'mine too') await jj.undo();
-  await jj.describe({ message: 'next' });
-  expect(await inCommit('cfg')).toBe(null);
+  const goBack = async () => {
+    while (fs.readFileSync(at('cfg'), 'utf8') !== 'mine too') await jj.undo();
+  };
+  await goBack();
   await jj.redo();
   await jj.describe({ message: 'next' });
   expect(await inCommit('cfg')).toBe('ours');
+  await goBack();
+  await jj.describe({ message: 'next' });
+  expect(await inCommit('cfg')).toBe(null);
 });
 
 test.each([

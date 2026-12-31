@@ -449,11 +449,12 @@ await jj.new({
   insertBefore: 'def456'  // Or insert before specific change
 });
 
-// Split into two changes. Both have all the files for now (issue #160)
+// Split into two changes: the paths stay in the first, the rest goes into the second
 await jj.split({
   changeId: 'abc123',
   description1: 'Part 1: Docs',
-  description2: 'Part 2: Tests'
+  description2: 'Part 2: Tests',
+  paths: ['docs']
 });
 
 // ✨ NEW in v1.0: abandon() defaults to working copy
