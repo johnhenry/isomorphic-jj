@@ -57,6 +57,8 @@ Create a new JJ repository instance. This is the primary entry point for all iso
     email: string;
   };
   onProgress?: (event) => void;  // Optional: Progress callback for git clone/fetch/push
+  autoSnapshot?: boolean;   // Optional: Look for changed files on disk before each command (default: true)
+  followHead?: boolean;     // Optional: Go on from commits made with Git (default: false, see git.import())
 }
 ```
 
@@ -1968,7 +1970,16 @@ await jj.new({ parents: [change.changeId] });
 
 `git.import()` alone is not enough: the working copy has to be on top of the commit. Instead of `new()`, `rebase({ changeId, newParent })` puts your change on it. `edit()` on an imported commit changes that commit: the next command that records a change to its files makes it again, with the same message, author and dates, as `git commit --amend` does. `undo()` of `new()` or `rebase()` protects the commit again.
 
-What you changed since the last `describe()` is in the change that was checked out before, also when the Git commit has it too. A switch to an older branch, a new branch and `git reset` to an earlier commit need none of this.
+With `createJJ({ followHead: true })` none of that is needed. The next major version will turn it on. When Git has moved `HEAD`, the next command first does what `jj` does:
+
+- It calls `git.import()`, and puts a new change on top of the commit that `HEAD` is at. That is an operation of its own, `follow Git HEAD to ...`.
+- Nothing on disk changes. What differs from the commit there is in the new change.
+- The change that was checked out before stays as it was recorded last. It is abandoned when it has no description, no changed file, no bookmark or tag, and nothing on top.
+- The branch stays at the commit until a command records the new change.
+
+It does so after `git switch` and `git reset` to an earlier commit too. `undo()`, `redo()` and `operations.*` do not follow `HEAD`. After `undo()` of that operation, the next other command follows it again, as the commit would be taken off its branch otherwise: open the repository without the option to stay where you are.
+
+Without the option, what you changed since the last `describe()` is in the change that was checked out before, also when the Git commit has it too. A switch to an older branch, a new branch and `git reset` to an earlier commit need none of this.
 
 A Git commit has exactly the files that its change tracks. An ignored file is tracked only when Git tracked it before `git.init()` or in an imported commit, or when you asked for it with `track: true`, so any other one stays out, also when a parent has a file with that name. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`. They also print a warning for every change whose files have the markers of an unresolved conflict, because its commit has them too, and for every change with an open conflict of type `path`, because its commit has only one side. `git.push()` checks the changes that it pushes and those below them. `git.export()` checks those of all bookmarks and of the checked-out Git branch.
 

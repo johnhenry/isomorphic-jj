@@ -81,6 +81,8 @@ const JOINED = Symbol('joined');
  * @param {boolean} [options.autoSnapshot] - Auto-snapshot the working dir before read/commit ops (default true)
  * @param {number} [options.lockTimeout] - How long a method waits for another process that works
  *   on the repository, in milliseconds (default 60000)
+ * @param {boolean} [options.followHead] - After a commit made with Git, put a new working-copy
+ *   change on top of it, as `jj` does (default false)
  *
  * @returns {Promise<Record<string, any>>} Initialized JJ instance
  */
@@ -4167,6 +4169,162 @@ export async function createJJ(options) {
         'working copy is not on top of it. The next commit would take it off the branch, so ' +
         `nothing was changed. ${steps}`,
       { commitId, suggestion: steps }
+    );
+  };
+
+  /**
+   * For `followHead`: the commit that Git has moved HEAD to since the last operation, also
+   * when that is one that was made here, for example after `git switch` or `git reset`.
+   *
+   * @returns {Promise<string|null>}
+   */
+  const findMovedHead = async () => {
+    const foreign = await findForeignHead();
+    if (foreign) return foreign;
+    const head = await gitBackend.readRef('HEAD');
+    const mark = head && (await readHeadMark());
+    if (!mark || [mark.commit, mark.exported].includes(head)) return null;
+    const change = baseGraph.nodes.get(workingCopy.state?.changeId);
+    if (!change || change.commitId === head) return null;
+    // Before a new change has a commit of its own, HEAD is at the one below it.
+    const isBelow = !isCommitId(change.commitId) && commitParents(change)[0] === head;
+    return isBelow ? null : head;
+  };
+
+  /**
+   * As `jj` does before every command: when Git has moved HEAD, import what is new, and put a
+   * new change on top of that commit. Nothing on disk changes, as Git has put the files there.
+   * What differs from the commit is in the new change, and not in the one that was checked out.
+   *
+   * @returns {Promise<void>}
+   */
+  const followHead = async () => {
+    if (!gitBackend?.descendsFrom || !gitBackend.readCommitFiles) return;
+    try {
+      await graph.load();
+      await workingCopy.load();
+      await gitBackend.checkSparseCheckout?.();
+    } catch {
+      return; // The method itself says what is wrong.
+    }
+    if (!(await findMovedHead())) return;
+    await jj.git.import();
+    const commitId = await findMovedHead();
+    if (!commitId) return;
+    await userConfig.load();
+    await conflicts.load();
+
+    let parent = /** @type {any} */ (await graph.findChangeByCommitId(commitId));
+    if (!parent) {
+      parent = await readGitCommit(commitId);
+      await baseGraph.addChange(parent);
+    } else if (parent.abandoned) {
+      parent.abandoned = false;
+      await baseGraph.updateChange(parent);
+    }
+    const whole = await filesOf(parent);
+    // What can be on disk: not what is outside the sparse patterns.
+    const { files } = checkPaths(whole);
+
+    // undo() leaves all of these on disk.
+    await trackWorkingCopy();
+    const fileSnapshot = await snapshotFilesystem({ also: files });
+
+    // An ignored file that nothing tracked is the user's own, unless it is what the commit has.
+    const tracked = await workingCopy.listFiles();
+    const known = new Set(tracked);
+    /** @type {Record<string, string|null>} */
+    const own = {};
+    const isOther = async (/** @type {string} */ name) => {
+      const captured = await contents.capture(name, { like: entryOf(files, name) });
+      return captured !== null && captured?.entry !== entryOf(files, name);
+    };
+    const untracked = Object.keys(files).filter((name) => !known.has(name));
+    for (const name of [...Object.keys(workingCopy.own), ...(await ignoredOnDisk(untracked))]) {
+      if (await isOther(name)) own[name] = entryOf(files, name) ?? null;
+    }
+
+    const left = await graph.getChange(workingCopy.getCurrentChangeId());
+    const changeId = generateChangeId();
+    const { name, email } = /** @type {any} */ (userConfig.getUser());
+    const timestamp = new Date().toISOString();
+    const change = {
+      changeId,
+      commitId: '0000000000000000000000000000000000000000',
+      parents: [parent.changeId],
+      tree: '0000000000000000000000000000000000000000',
+      author: { name, email, timestamp },
+      committer: { name, email, timestamp },
+      description: '(no description)',
+      timestamp,
+      fileSnapshot: { ...whole },
+      executables: await commitFiles.executables(parent),
+      ...(parent.outsideSparse && { outsideSparse: { ...parent.outsideSparse } }),
+      autoCreated: true,
+    };
+    // Not through `graph`: that makes a commit and moves the branch to it. As after
+    // git.init(), the next command that records the change does.
+    await baseGraph.addChange(change);
+    const others = tracked.filter((name) => entryOf(files, name) === undefined);
+    await workingCopy.untrackFiles([...(await ignoredOnDisk(others)), ...Object.keys(own)]);
+    await workingCopy.setOwn(own);
+    await workingCopy.expectFiles(Object.keys(files).filter((name) => !workingCopy.isOwn(name)));
+    // Last: when this stops before it, the next command does all of it again.
+    await workingCopy.setCurrentChange(changeId);
+    await trackWorkingCopy();
+    await recordFiles(change, await snapshotFilesystem());
+    await baseGraph.updateChange(change);
+    if (left && (await isUnused(left))) {
+      left.abandoned = true;
+      await baseGraph.updateChange(left);
+    }
+
+    const hidden = (await oplog.list()).at(-1)?.view?.hiddenChanges || [];
+    await oplog.recordOperation({
+      timestamp,
+      user: await getUserOplogInfo(),
+      description: `follow Git HEAD to ${commitId.slice(0, 7)}`,
+      parents: [],
+      view: {
+        bookmarks: {},
+        remoteBookmarks: {},
+        heads: await computeCurrentHeads(),
+        workingCopy: changeId,
+        fileSnapshot,
+        hiddenChanges: hidden.filter((/** @type {string} */ id) => id !== parent.changeId),
+      },
+    });
+  };
+
+  /**
+   * @param {any} change
+   * @returns {Promise<boolean>} Whether nothing would be lost with it: no description, no
+   *   change of a file, nothing on top, and no name
+   */
+  const isUnused = async (change) => {
+    const { changeId, description, parents } = change;
+    if (!['', '(no description)'].includes(description || '')) return false;
+    if (parents?.length !== 1 || graph.getChildren(changeId).length > 0) return false;
+    if (
+      conflicts
+        .listConflicts({ resolved: false })
+        .some((/** @type {any} */ { changeId: id }) => id === changeId)
+    ) {
+      return false;
+    }
+    await bookmarks.load();
+    await tags.load();
+    const isNamed = [...(await bookmarks.list()), ...(await tags.list())].some(
+      (/** @type {any} */ named) => named.changeId === changeId
+    );
+    const parent = await graph.getChange(parents[0]);
+    if (isNamed || !parent) return false;
+    const [now, before] = [await filesOf(change), await filesOf(parent)];
+    const modes = [await commitFiles.executables(change), await commitFiles.executables(parent)];
+    return (
+      Object.keys({ ...now, ...before }).every(
+        (name) => entryOf(now, name) === entryOf(before, name)
+      ) && modes[0].slice().sort().join('\n') === modes[1].slice().sort().join('\n')
     );
   };
 
@@ -10019,6 +10177,7 @@ export async function createJJ(options) {
 
         const synced = (await storage.read(GIT_REFS_PATH)) || {};
         const checkedOutAt = await gitBackend.currentBranch?.();
+        const headBefore = await gitBackend.readRef?.('HEAD');
         const left = [];
         const unexpected = [];
         for (const bookmark of allBookmarks) {
@@ -10054,6 +10213,10 @@ export async function createJJ(options) {
           await storage.write(GIT_REFS_PATH, synced);
           exportedRefs.push(refName);
         }
+        // So that `followHead` does not take it for the work of Git.
+        const exported = await gitBackend.readRef?.('HEAD');
+        const mark = exported !== headBefore && (await readHeadMark());
+        if (mark) await storage.write(GIT_HEAD_PATH, { ...mark, exported });
         if (unexpected.length > 0) {
           console.warn(
             'git.export() left branches alone that have other commits than their bookmark, ' +
@@ -14016,9 +14179,6 @@ export async function createJJ(options) {
     };
   }
 
-  // One process at a time, also for the methods that only read: they record what is on disk
-  // first. Not while something goes over the network, those three lock what comes after it.
-  const network = ['clone', 'fetch', 'push'];
   // These go on without the lock when the disk is too full for its file.
   const reading = new Set([
     ...['cat', 'diff', 'listFiles', 'log', 'obslog', 'read', 'show', 'stats', 'status'],
@@ -14027,6 +14187,54 @@ export async function createJJ(options) {
     ...['operations.diff', 'operations.list', 'operations.show', 'sparse.list', 'tag.list'],
     ...['workspace.get', 'workspace.list', 'workspace.root', 'git.remote.list'],
   ]);
+  // Outside of all but the lock, as `@` is another change after it. undo(), redo() and
+  // operations.restore() are not here: they are the way back from it.
+  if (options.followHead) {
+    const names = [
+      ...['absorb', 'abandon', 'amend', 'backout', 'cat', 'commit', 'converge', 'describe'],
+      ...['diff', 'duplicate', 'edit', 'listFiles', 'log', 'merge', 'metaedit', 'move'],
+      ...['moveChange', 'moveFile', 'new', 'next', 'parallelize', 'prev', 'read', 'readStream'],
+      ...['rebase', 'remove', 'restore', 'revert', 'show', 'sign', 'simplifyParents', 'snapshot'],
+      ...['split', 'squash', 'status', 'unabandon', 'unsign', 'write', 'writeStream'],
+      ...['git.export', 'bisect.start', 'sparse.set', 'sparse.add', 'sparse.remove'],
+      ...['sparse.reset', 'sparse.clear', 'workspace.add'],
+      ...['bookmark', 'conflicts', 'file', 'tag'].flatMap((space) =>
+        Object.keys(jj[space])
+          .filter((key) => typeof jj[space][key] === 'function')
+          .map((key) => `${space}.${key}`)
+      ),
+    ];
+    let running = 0;
+    /** @type {Promise<void>|null} */
+    let following = null;
+    for (const name of names) {
+      const [key, space] = name.split('.').reverse();
+      const holder = space ? jj[space] : jj;
+      const method = holder[key];
+      if (typeof method !== 'function') continue;
+      holder[key] = async function (/** @type {any[]} */ ...args) {
+        // Not in the middle of another method, which may call this one.
+        if (running === 0) {
+          // In the lock of the method, but a stream has none of its own yet.
+          const isReading = reading.has(name) || name === 'readStream';
+          following ??= lock.run(followHead, isReading).finally(() => {
+            following = null;
+          });
+        }
+        await following;
+        running++;
+        try {
+          return await method.apply(this, args);
+        } finally {
+          running--;
+        }
+      };
+    }
+  }
+
+  // One process at a time, also for the methods that only read: they record what is on disk
+  // first. Not while something goes over the network, those three lock what comes after it.
+  const network = ['clone', 'fetch', 'push'];
   const withLock = (
     /** @type {any} */ holder,
     /** @type {string[]} */ except,

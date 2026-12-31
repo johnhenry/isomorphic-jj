@@ -49,6 +49,12 @@
 - The README says that a bare Git repository in the working copy, which was replaced by a file, can
   come back without its empty directories
   ([#132](https://github.com/johnhenry/isomorphic-jj/issues/132)).
+### Added
+
+- `createJJ({ followHead: true })`: after a commit made with Git, a switch to another branch or a
+  `git reset`, the next command first imports what is new and puts a new change on top of `HEAD`, as
+  `jj` does. Off by default, where the methods that make commits throw `GIT_HEAD_MOVED` as before.
+  The next major version will turn it on ([#155](https://github.com/johnhenry/isomorphic-jj/issues/155)).
 
 ## 2.3.0 — 2026-12-31 — Undo, sparse patterns and conflicts as in jj
 

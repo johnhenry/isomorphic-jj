@@ -593,7 +593,8 @@ await jj.git.import();
 ```
 
 After a commit made with Git, the methods that make commits throw `GIT_HEAD_MOVED` until
-you [go on from that commit](API.md#jjgitimport-jjgitexport).
+you [go on from that commit](API.md#jjgitimport-jjgitexport). With `createJJ({ followHead: true })`
+the next command does that by itself, as in `jj`.
 
 **Git shows what JJ made:**
 ```bash
