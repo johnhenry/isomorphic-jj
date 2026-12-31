@@ -14,6 +14,7 @@ import * as path from '../utils/posix-path.js';
 import { lstat } from '../utils/lstat.js';
 import { mkdirp } from '../utils/mkdirp.js';
 import { withSlashes, withoutTrailingSlash } from '../utils/validation.js';
+import { isBusy } from '../utils/settled.js';
 
 /** @param {string} place */
 const isAbsolute = (place) => /^(\/|[a-z]:\/)/i.test(withSlashes(place));
@@ -60,6 +61,7 @@ export class WorkspaceManager {
         this.workspaces = new Map(Object.entries(data.workspaces || {}));
       }
     } catch (error) {
+      if (isBusy(error)) throw error; // It is there, and must not be replaced
       // No workspaces file yet, initialize with default
       await this.init();
     }

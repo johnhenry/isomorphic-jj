@@ -45,6 +45,7 @@ import { lstat, readLink } from '../utils/lstat.js';
 import { assertOwnMetadata, guardMetadata } from '../utils/metadata-fs.js';
 import { diffLines, keepSharedLines, mergeLines, unchangedLines } from '../utils/line-diff.js';
 import { mkdirp } from '../utils/mkdirp.js';
+import { isBusy, settled } from '../utils/settled.js';
 
 // Files under .jj/ whose previous content every operation records, so undo()
 // can bring it back whatever the operation was.
@@ -97,7 +98,9 @@ export async function createJJ(options) {
   }
 
   const dir = path.withoutPrefix(options.dir);
-  const fs = options.fs && guardMetadata(options.fs, dir);
+  // Who only reads goes on without the lock where that cannot be written, but writes nothing.
+  /** @type {any} */
+  const fs = options.fs && guardMetadata(options.fs, dir, () => lock.refusal);
   const git = options.git;
   const http = options.http;
   const backend = options.backend;
@@ -4020,9 +4023,21 @@ export async function createJJ(options) {
   const assertNotInitialized = async () => {
     // Not `storage`, which remembers what it has read.
     const read = (/** @type {string} */ name) =>
-      fs.promises.readFile(path.join(dir, '.jj', name), 'utf8').then(String, () => null);
-    const has = async (/** @type {string} */ name) =>
-      Boolean(await contents.lstat(path.join(dir, '.jj', name)));
+      storage.text(name).then(String, (/** @type {any} */ error) => {
+        if (isBusy(error)) throw storage.readFailed(name, error);
+        return null;
+      });
+    const has = (/** @type {string} */ name) => {
+      const file = path.join(dir, '.jj', name);
+      const look = async () => {
+        if (await contents.lstat(file)) return true;
+        throw Object.assign(new Error(`ENOENT: ${name}`), { code: 'ENOENT' });
+      };
+      return settled(fs, file, look).catch((error) => {
+        if (error.code === 'ENOENT') return false;
+        throw storage.readFailed(name, error);
+      });
+    };
 
     const metadata = await contents.lstat(path.join(dir, '.jj'));
     if (!metadata) return;
@@ -4103,10 +4118,13 @@ export async function createJJ(options) {
    * @returns {Promise<{ commit: string|null, gitCommit?: string }|null>}
    */
   const readHeadMark = () =>
-    fs.promises
-      .readFile(`${dir}/.jj/${GIT_HEAD_PATH}`, 'utf8')
+    storage
+      .text(GIT_HEAD_PATH)
       .then((/** @type {any} */ text) => JSON.parse(String(text)))
-      .catch(() => null);
+      .catch((/** @type {any} */ error) => {
+        if (isBusy(error)) throw storage.readFailed(GIT_HEAD_PATH, error);
+        return null;
+      });
 
   /** @param {any} change @returns {boolean} Whether it still has the commit it was imported with */
   const isImported = (change) => change?.commitId && change.importedCommit === change.commitId;
@@ -7381,7 +7399,7 @@ export async function createJJ(options) {
         return {
           async log(_logArgs = {}) {
             // Get changes that existed at this operation
-            await graph.load();
+            await lock.run(() => graph.load(), true);
             const allChanges = await graph.getAllChanges();
 
             // Filter to changes that existed before or at this operation
@@ -9857,6 +9875,7 @@ export async function createJJ(options) {
           });
         }
 
+        await lock.run(async () => {}); // Not only after the fetch, when it cannot be written
         const result = await gitBackend.fetch({
           remote: args.remote,
           refs: args.refs,
@@ -9901,7 +9920,7 @@ export async function createJJ(options) {
           });
         }
 
-        await graph.load();
+        await lock.run(() => graph.load());
         const pushed = [];
         for (const ref of args.refs || []) {
           const oid = await gitBackend.readRef?.(ref);
@@ -14272,12 +14291,14 @@ export async function createJJ(options) {
     };
   }
 
-  // These go on without the lock when the disk is too full for its file.
+  // These go on without the lock when its file cannot be written.
   const reading = new Set([
     ...['cat', 'diff', 'listFiles', 'log', 'obslog', 'read', 'show', 'stats', 'status'],
-    ...['bisect.status', 'bookmark.list', 'config.get', 'config.list', 'conflicts.list'],
-    ...['conflicts.markers', 'file.annotate', 'file.list', 'file.search', 'file.show', 'git.root'],
-    ...['operations.diff', 'operations.list', 'operations.show', 'sparse.list', 'tag.list'],
+    ...['bisect.status', 'bookmark.list', 'config.get', 'config.list', 'config.load'],
+    ...['conflicts.list', 'conflicts.markers'],
+    ...['file.annotate', 'file.list', 'file.search', 'file.show', 'git.root'],
+    ...['operations.at', 'operations.diff', 'operations.list', 'operations.show'],
+    ...['sparse.list', 'tag.list'],
     ...['workspace.get', 'workspace.list', 'workspace.root', 'git.remote.list'],
   ]);
   // Outside of all but the lock, as `@` is another change after it. undo(), redo() and

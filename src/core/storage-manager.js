@@ -8,6 +8,7 @@ import { JJError } from '../utils/errors.js';
 import { KeyedMutex } from '../utils/mutex.js';
 import { isMetadataError } from '../utils/metadata-fs.js';
 import { mkdirp } from '../utils/mkdirp.js';
+import { isBusy, settled } from '../utils/settled.js';
 
 /** What a killed process leaves behind while it replaces a file. Nothing else has such a name. */
 const TEMPORARY = /\.tmp\.[0-9a-z.-]+$/i;
@@ -56,17 +57,19 @@ export class Storage {
    * callers change cached objects in place before they write them.
    *
    * @param {string} path - Relative path within .jj/
-   * @returns {Promise<void>}
+   * @returns {Promise<boolean>} Whether it is kept only now
    */
   async keepBeforeImage(path) {
-    if (!this.undoPaths.has(path) || this.beforeImages.has(path)) return;
+    if (!this.undoPaths.has(path) || this.beforeImages.has(path)) return false;
     let before = null;
     try {
-      before = JSON.parse(await this.fs.promises.readFile(`${this.jjDir}/${path}`, 'utf8'));
-    } catch {
-      // Missing or unreadable: there is nothing to bring back.
+      before = JSON.parse(await this.text(path));
+    } catch (error) {
+      if (isBusy(error)) throw error;
+      // Missing or damaged: there is nothing to bring back.
     }
     this.beforeImages.set(path, before);
+    return true;
   }
 
   /**
@@ -148,6 +151,12 @@ export class Storage {
     }
   }
 
+  /** @param {string} path - Relative path from .jj directory @returns {Promise<string>} */
+  text(path) {
+    const file = `${this.jjDir}/${path}`;
+    return settled(this.fs, file, () => this.fs.promises.readFile(file, 'utf8'));
+  }
+
   /**
    * Read and parse JSON file
    *
@@ -155,8 +164,6 @@ export class Storage {
    * @returns {Promise<Object|null>} Parsed JSON or null if file doesn't exist
    */
   async read(path) {
-    const fullPath = `${this.jjDir}/${path}`;
-
     const version = await this.versionOf(path);
     // Another process, or another instance, may have written it.
     if (this.cache.has(path) && [null, version].includes(this.versions.get(path) ?? null)) {
@@ -164,8 +171,7 @@ export class Storage {
     }
 
     try {
-      const content = await this.fs.promises.readFile(fullPath, 'utf8');
-      const data = JSON.parse(content);
+      const data = JSON.parse(await this.text(path));
       this.cache.set(path, data);
       this.versions.set(path, version);
       return data;
@@ -173,23 +179,39 @@ export class Storage {
       if (error.code === 'ENOENT') {
         return null;
       }
-      if (isMetadataError(error)) throw error;
-      throw new JJError('STORAGE_READ_FAILED', `Failed to read ${path}: ${error.message}`, {
-        path: fullPath,
-        originalError: error,
-      });
+      throw this.readFailed(path, error);
     }
   }
 
   /**
    * @param {string} path - Relative path from .jj directory
-   * @returns {Promise<string|null>} Different after every write, null when that is not known
+   * @param {any} error
+   * @returns {Error}
+   */
+  readFailed(path, error) {
+    if (error instanceof JJError) return error;
+    return new JJError('STORAGE_READ_FAILED', `Failed to read ${path}: ${error.message}`, {
+      path: `${this.jjDir}/${path}`,
+      originalError: error,
+    });
+  }
+
+  /**
+   * @param {string} path - Relative path from .jj directory
+   * @returns {Promise<string|null>} Different after every write, empty when there is no file,
+   *   null when the filesystem does not know
    */
   async versionOf(path) {
+    const file = `${this.jjDir}/${path}`;
     try {
-      const { ino, size, mtimeMs } = await this.fs.promises.stat(`${this.jjDir}/${path}`);
+      const { ino, size, mtimeMs } = await settled(this.fs, file, () =>
+        this.fs.promises.stat(file)
+      );
       return mtimeMs === undefined ? null : `${ino} ${size} ${mtimeMs}`;
-    } catch {
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes(error.code)) return '';
+      // Not null: what is in the cache would count as the newest then.
+      if (error.code) throw this.readFailed(path, error);
       return null;
     }
   }
@@ -213,7 +235,6 @@ export class Storage {
    * @param {Object|string} data - Data to write (object will be stringified)
    */
   async _writeLocked(path, data) {
-    await this.keepBeforeImage(path);
     const fullPath = `${this.jjDir}/${path}`;
     // Random suffix (not just a millisecond timestamp) so two concurrent
     // writes to the same path never collide on the temp filename — a
@@ -226,7 +247,9 @@ export class Storage {
     const tmpPath = `${fullPath}.tmp.${Date.now()}.${tmpSuffix}`;
     const jsonData = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
 
+    let isKeptNow = false;
     try {
+      isKeptNow = await this.keepBeforeImage(path);
       // Ensure parent directory exists
       const dirPath = fullPath.substring(0, fullPath.lastIndexOf('/'));
       await mkdirp(this.fs, dirPath);
@@ -235,15 +258,18 @@ export class Storage {
       // Write to temp file
       await this.fs.promises.writeFile(tmpPath, jsonData, 'utf8');
 
-      // Atomic rename
-      await this.fs.promises.rename(tmpPath, fullPath);
+      // Atomic rename. Windows refuses it while another process has the file open.
+      await settled(this.fs, fullPath, () => this.fs.promises.rename(tmpPath, fullPath));
 
       // Update cache
       if (typeof data !== 'string') {
+        const version = await this.versionOf(path).catch(() => '');
         this.cache.set(path, data);
-        this.versions.set(path, await this.versionOf(path));
+        this.versions.set(path, version); // An empty one is another one at the next look
       }
     } catch (error) {
+      // Nothing was written. Another process may change the file before the next write.
+      if (isKeptNow) this.beforeImages.delete(path);
       // Clean up temp file
       try {
         await this.fs.promises.unlink(tmpPath);
@@ -284,10 +310,8 @@ export class Storage {
    * @returns {Promise<Array<any>>} Array of parsed JSON objects
    */
   async readLines(path) {
-    const fullPath = `${this.jjDir}/${path}`;
-
     try {
-      const content = await this.fs.promises.readFile(fullPath, 'utf8');
+      const content = await this.text(path);
       return content
         .trim()
         .split('\n')
@@ -297,11 +321,7 @@ export class Storage {
       if (error.code === 'ENOENT') {
         return [];
       }
-      if (isMetadataError(error)) throw error;
-      throw new JJError('STORAGE_READ_FAILED', `Failed to read ${path}: ${error.message}`, {
-        path: fullPath,
-        originalError: error,
-      });
+      throw this.readFailed(path, error);
     }
   }
 
@@ -324,7 +344,7 @@ export class Storage {
         // Read existing content
         let existing = '';
         try {
-          existing = await this.fs.promises.readFile(fullPath, 'utf8');
+          existing = await this.text(path);
         } catch (error) {
           if (error.code !== 'ENOENT') throw error;
         }
@@ -353,7 +373,7 @@ export class Storage {
     const fullPath = `${this.jjDir}/${path}`;
 
     try {
-      await this.fs.promises.stat(fullPath);
+      await settled(this.fs, fullPath, () => this.fs.promises.stat(fullPath));
       return true;
     } catch {
       return false;

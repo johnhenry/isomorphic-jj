@@ -9,6 +9,8 @@
  * For now, we store it in the repository.
  */
 
+import { isBusy } from '../utils/settled.js';
+
 export class UserConfig {
   /**
    * @param {Storage} storage - Storage manager instance
@@ -57,6 +59,7 @@ export class UserConfig {
         this.config = data;
       }
     } catch (error) {
+      if (isBusy(error)) throw error; // It is there, and must not be replaced
       // No config file yet, use defaults
       await this.init();
     }
@@ -74,6 +77,7 @@ export class UserConfig {
         this.config = this._deepMerge(this.config, workspaceData);
       }
     } catch (error) {
+      if (isBusy(error)) throw error;
       // No workspace config, that's fine
     }
 
