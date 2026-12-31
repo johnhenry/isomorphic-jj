@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `operations.restore()`, `undo()` and `redo()` could stop with `ENOTDIR` after they had changed files,
+  when there is a directory now where a file was then, or the other way round, and a file in its place
+  had been made by hand ([#207](https://github.com/johnhenry/isomorphic-jj/issues/207)).
+
 ## 2.3.0 — 2026-12-31 — Undo, sparse patterns and conflicts as in jj
 
 ### Changed
