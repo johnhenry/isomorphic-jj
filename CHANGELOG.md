@@ -9,6 +9,9 @@
   bring it back. Now it is recorded first, and `undo()` brings it back. A file that is ignored, or
   that nothing tracks with `autoSnapshot: false`, stays, and so does the conflict: `resolve()` throws
   `FILE_RESTORE_FAILED` ([#206](https://github.com/johnhenry/isomorphic-jj/issues/206)).
+- `operations.restore()`, `undo()` and `redo()` could stop with `ENOTDIR` after they had changed files,
+  when there is a directory now where a file was then, or the other way round, and a file in its place
+  had been made by hand ([#207](https://github.com/johnhenry/isomorphic-jj/issues/207)).
 
 ## 2.3.0 — 2026-12-31 — Undo, sparse patterns and conflicts as in jj
 
