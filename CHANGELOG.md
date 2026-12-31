@@ -10,8 +10,8 @@
   recorded in the change first, and a file is deleted only when the change has exactly its content.
   Files that are ignored, or that nothing tracks, stay, and so does every `.gitignore`. Wider patterns,
   `sparse.reset()` or `undo()` bring the files back. *What to do:* before you set patterns, make sure
-  that no other program needs the files outside them on disk. Read those with `read()`, or call
-  `sparse.reset()` first ([#78](https://github.com/johnhenry/isomorphic-jj/issues/78)).
+  that no other program needs the files outside them on disk. Read those with
+  `read({ path, changeId })`, or call `sparse.reset()` first ([#78](https://github.com/johnhenry/isomorphic-jj/issues/78)).
 
 ### Fixed
 
