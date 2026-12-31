@@ -13016,9 +13016,11 @@ export async function createJJ(options) {
     },
 
     /**
-     * Create copies of changes (matches `jj duplicate`)
+     * Create copies of changes (matches `jj duplicate`). A copy goes on top of the copy of its
+     * parent when there is one, and otherwise where the original is.
      *
-     * @param {Record<string, any>} [args={}] - Duplicate arguments
+     * @param {{ changeId?: string, changes?: string[], destination?: string|string[] }} [args={}] -
+     *   `destination`: the copies go on top of that, as if they were rebased there
      * @returns {Promise<Object>} Duplication result with new change IDs
      */
     async duplicate(args = {}) {
@@ -13028,38 +13030,93 @@ export async function createJJ(options) {
 
       const filesBefore = await recordWorkingCopy();
       // Support both changeId (singular) and changes (plural)
-      const changesToDup =
-        args.changes || (args.changeId ? [args.changeId] : [workingCopy.getCurrentChangeId()]);
-      const duplicatedChanges = [];
-
-      for (const changeId of changesToDup) {
-        const originalChange = await graph.getChange(changeId);
-        if (!originalChange) {
-          throw new JJError('CHANGE_NOT_FOUND', `Change ${changeId} not found`);
-        }
-
-        // Create new change as a copy
-        const newChangeId = generateChangeId();
-        const _user = /** @type {any} */ (userConfig.getUser());
-        const newChange = {
-          ...originalChange,
-          changeId: newChangeId,
-          commitId: null, // New change doesn't have a commit yet
-          description: originalChange.description + ' (duplicate)',
-          timestamp: new Date().toISOString(),
-        };
-        if (!originalChange.fileSnapshot && isCommitId(originalChange.commitId)) {
-          // Its files are in its commit only, which the copy does not have.
-          newChange.fileSnapshot = await filesOf(originalChange);
-          newChange.executables = await commitFiles.executables(originalChange);
-        }
-
-        await graph.addChange(newChange);
-        duplicatedChanges.push({
-          original: changeId,
-          duplicate: newChangeId,
+      const given = args.changes ?? args.changeId ?? workingCopy.getCurrentChangeId();
+      const changesToDup = [...new Set([given].flat())];
+      const destination =
+        args.destination === undefined ? null : [...new Set([args.destination].flat())];
+      if (destination?.length === 0) {
+        throw new JJError('INVALID_ARGUMENT', 'destination has no change', {
+          suggestion: 'Leave it out, to put the copies where the originals are',
         });
       }
+      // Before anything is made
+      for (const id of [...changesToDup, ...(destination || [])]) {
+        if (await graph.getChange(id)) continue;
+        throw new JJError('CHANGE_NOT_FOUND', `Change ${id} not found`, { changeId: id });
+      }
+
+      /** @type {Map<string, string>} Of each original, its copy */
+      const copies = new Map();
+      /** The nearest changes below that are copied too, also when others are in between. */
+      const copiedBelow = async (/** @type {string} */ id) => {
+        /** @type {Set<string>} */
+        const found = new Set();
+        const seen = new Set([id]);
+        for (const next of seen) {
+          for (const parentId of (await graph.getChange(next))?.parents || []) {
+            if (copies.has(parentId)) found.add(parentId);
+            else seen.add(parentId);
+          }
+        }
+        // Not one that is below another one
+        return [...found].filter(
+          (one) => ![...found].some((other) => other !== one && isBelow(one, other))
+        );
+      };
+      const isBelow = (/** @type {string} */ one, /** @type {string} */ other) =>
+        graph.getAncestors(other).includes(one);
+
+      const detectedConflicts = [];
+      for (const changeId of await jj._topologicalSort(changesToDup)) {
+        const original = await graph.getChange(changeId);
+        const newChangeId = generateChangeId();
+        const newChange = {
+          ...structuredClone(original),
+          changeId: newChangeId,
+          commitId: null, // New change doesn't have a commit yet
+          description: original.description + ' (duplicate)',
+          timestamp: new Date().toISOString(),
+        };
+        if (!original.fileSnapshot && isCommitId(original.commitId)) {
+          // Its files are in its commit only, which the copy does not have.
+          newChange.fileSnapshot = await filesOf(original);
+          newChange.executables = await commitFiles.executables(original);
+        }
+
+        const parents = original.parents || [];
+        const copyOf = (/** @type {string} */ id) => copies.get(id) || id;
+        const inside = destination ? await copiedBelow(changeId) : [];
+        const onto = destination
+          ? inside.length > 0
+            ? inside.map(copyOf)
+            : destination
+          : parents.map(copyOf);
+        const isMoved = destination && onto.join() !== parents.join();
+        if (isMoved) {
+          // Three-way merge, as in moveChange().
+          const own = await modesOf(original);
+          const base = await mergeParents(madeFrom(original), { id: changeId });
+          const target = await mergeParents(onto, { id: newChangeId, complete: true });
+          const executables = replayExecutables(own, base, target);
+          const merged = await mergeFiles(
+            { id: parents[0], files: base.fileSnapshot },
+            { id: newChangeId, files: own.fileSnapshot, executables: own.executables },
+            { id: onto[0], files: target.fileSnapshot, executables: target.executables }
+          );
+          newChange.fileSnapshot = merged.files;
+          newChange.executables = merged.conflicts.reduce(keptExecutables, executables);
+          delete newChange.isMerged;
+          if (onto.length > 1) newChange.isMerged = true;
+          detectedConflicts.push(...(await storeConflicts(target.conflicts)), ...merged.conflicts);
+        }
+        newChange.parents = onto;
+        await graph.addChange(newChange);
+        copies.set(changeId, newChangeId);
+      }
+      const duplicatedChanges = changesToDup.map((original) => ({
+        original,
+        duplicate: /** @type {string} */ (copies.get(original)),
+      }));
 
       // Record operation
       await oplog.recordOperation({
@@ -13080,6 +13137,9 @@ export async function createJJ(options) {
       return {
         duplicated: duplicatedChanges,
         changeIds: duplicatedChanges.map((d) => d.duplicate),
+        ...(detectedConflicts.length > 0 && {
+          conflicts: await withChanges(detectedConflicts),
+        }),
       };
     },
 
@@ -13784,7 +13844,7 @@ export async function createJJ(options) {
     converge: alias,
     describe: alias,
     diff: ['from', 'to'],
-    duplicate: ['changeId', 'changes'],
+    duplicate: ['changeId', 'changes', 'destination'],
     edit: alias,
     'file.annotate': alias,
     'file.search': alias,
@@ -13860,6 +13920,7 @@ export async function createJJ(options) {
       ['message', 'author', 'metadata', 'nextMessage', 'newMessage', 'preserveSnapshot'],
     ],
     describe: [alias, ['message', 'author', 'metadata', 'preserveSnapshot']],
+    duplicate: [[], ['changeId', 'changes', 'destination']],
     metaedit: [alias, ['author', 'committer', 'description', 'message', 'resetChangeId']],
     new: [
       ['parents', 'from', 'insertAfter', 'insertBefore'],
