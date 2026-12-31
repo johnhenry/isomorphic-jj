@@ -51,7 +51,7 @@ it.each([
 ])('goes back to %s', async (_, then, now) => {
   await jj.write({ path: 'a.txt', data: 'a\n' });
   await jj.write({ path: then, data: 'then\n' });
-  const target = (await jj.operations.list()).at(-1);
+  const [target] = await jj.operations.list(); // the newest first
   await jj.write({ path: 'a.txt', data: 'changed\n' });
   byHand(now, 'by hand\n');
   await jj.write({ path: now, data: 'now\n' });
