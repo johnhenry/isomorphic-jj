@@ -4021,7 +4021,7 @@ export async function createJJ(options) {
   const assertNotInitialized = async () => {
     // Not `storage`, which remembers what it has read.
     const read = (/** @type {string} */ name) =>
-      storage.text(name).then(String, (error) => {
+      storage.text(name).then(String, (/** @type {any} */ error) => {
         if (isBusy(error)) throw error;
         return null;
       });
@@ -4119,7 +4119,7 @@ export async function createJJ(options) {
     storage
       .text(GIT_HEAD_PATH)
       .then((/** @type {any} */ text) => JSON.parse(String(text)))
-      .catch((error) => {
+      .catch((/** @type {any} */ error) => {
         if (isBusy(error)) throw error;
         return null;
       });

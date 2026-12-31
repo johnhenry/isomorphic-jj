@@ -208,9 +208,8 @@ export class RepositoryLock {
   /** @returns {Promise<boolean>} Whether there is one, so that it can have a lock */
   async hasRepository() {
     // On Windows, graph.json can be gone or denied for a moment while another process replaces
-    // it (issue #224). Nobody replaces the directories: init() makes the first one before
-    // graph.json, and who has the lock made the other one. jj has neither.
-    for (const place of ['store/graph.json', 'op_log', 'lock']) {
+    // it (issue #224). That one has the lock, so the directory of it is there, and it stays.
+    for (const place of ['store/graph.json', 'lock']) {
       try {
         await this.fs.promises.stat(`${this.repoDir}/${place}`);
         return true;

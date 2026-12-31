@@ -79,7 +79,11 @@ it.each(files.flatMap((name) => ['ENOENT', 'EPERM', 'EBUSY'].map((code) => [name
     expect(after.changes).toEqual(before.changes);
     expect(after.operations).toEqual(expect.arrayContaining(before.operations));
     expect(after.operations.length).toBe(before.operations.length + 3);
-    expect({ ...after, changes: 0, operations: 0 }).toEqual({ ...before, changes: 0, operations: 0 });
+    expect({ ...after, changes: 0, operations: 0 }).toEqual({
+      ...before,
+      changes: 0,
+      operations: 0,
+    });
   }
 );
 

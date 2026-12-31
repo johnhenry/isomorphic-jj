@@ -195,7 +195,9 @@ export class Storage {
   async versionOf(path) {
     const file = `${this.jjDir}/${path}`;
     try {
-      const { ino, size, mtimeMs } = await settled(this.fs, file, () => this.fs.promises.stat(file));
+      const { ino, size, mtimeMs } = await settled(this.fs, file, () =>
+        this.fs.promises.stat(file)
+      );
       return mtimeMs === undefined ? null : `${ino} ${size} ${mtimeMs}`;
     } catch {
       return null;
