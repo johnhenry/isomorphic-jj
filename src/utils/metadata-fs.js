@@ -335,6 +335,14 @@ export async function assertOwnMetadata(fs, dir) {
       await check(`${fullPath}/${entry}`, name ? `${name}/${entry}` : entry);
     }
   };
-  await trackedCheck(fs, dir)();
-  await check(`${dir}/.jj`, '');
+  try {
+    await trackedCheck(fs, dir)();
+    await check(`${dir}/.jj`, '');
+  } catch (error) {
+    if (error instanceof JJError || !isBusy(error)) throw error;
+    throw new JJError('STORAGE_READ_FAILED', `Failed to read .jj in ${dir}: ${error.message}`, {
+      path: `${dir}/.jj`,
+      originalError: error,
+    });
+  }
 }

@@ -1167,9 +1167,10 @@ repositories you point it at.
   process that does nothing for 30 seconds in the middle of a method, because
   it is suspended or busy, counts as gone. Where the lock cannot be written, in
   a read-only repository or on a full disk, methods that change something throw
-  `STORAGE_WRITE_FAILED`. The methods that only read go on, and write nothing:
+  `STORAGE_WRITE_FAILED`, after they tried for up to five seconds. The methods that only read go on, and write nothing:
   they do not record what is new on disk. When a command ran with `sudo`,
   `.jj/repo/lock` can belong to root: give it back to its owner with `chown`.
+  Do not run `init()` twice at the same moment: it does not take the lock.
   With `createJJ({ followHead: true })` and a `HEAD` that Git has moved, they
   fail there too, as they have to record the new change first.
   `git.fetch()`, `git.push()` and `git.clone()` do not hold it while

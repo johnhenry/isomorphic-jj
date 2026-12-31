@@ -60,6 +60,8 @@ export class RepositoryLock {
     this.timeout = timeout;
     /** How many methods run. They share the lock. */
     this.users = 0;
+    /** How many of them change something. */
+    this.changing = 0;
     /** @type {Promise<string|JJError|null>|null} The file of the lock. An error when it cannot
      *  be written, null when there is no repository yet */
     this.held = null;
@@ -72,6 +74,7 @@ export class RepositoryLock {
     this.timer = undefined;
     /** @type {Promise<void>} */
     this.beating = Promise.resolve();
+    /** Who only reads does not wait again for a lock that was denied. */
     this.isDenied = false;
   }
 
@@ -86,28 +89,59 @@ export class RepositoryLock {
    * @returns {Promise<T>}
    */
   async run(method, isReading = false) {
+    const start = Date.now();
+    for (;;) {
+      const held = await this.share(isReading);
+      try {
+        if (!(held instanceof JJError)) return await method();
+        const { code, isShort } = held.context;
+        if (isReading) {
+          // What the filesystem says when all of `.jj` is like that: who reads goes on.
+          this.refusal ??= code ? Object.assign(new Error(held.message), { code }) : held;
+          return await method();
+        }
+        // Somebody who reads did not try for long. Try again when that one is done.
+        if (!isShort || Date.now() - start > this.patience()) throw held;
+      } finally {
+        await this.leave(isReading);
+      }
+      await sleep(STEP / 2);
+    }
+  }
+
+  /** @returns {number} How long to try again when the filesystem fails */
+  patience() {
+    return Math.min(PATIENCE, this.timeout);
+  }
+
+  /**
+   * @param {boolean} isReading
+   * @returns {Promise<string|JJError|null>} See take(). leave() has to follow
+   */
+  async share(isReading) {
     this.users++;
+    if (!isReading) this.changing++;
     try {
       this.held ??= this.released.then(() => this.take());
-      const held = await this.held;
-      if (held instanceof JJError) {
-        if (!isReading) throw held;
-        // What the filesystem says when all of `.jj` is like that: who reads goes on.
-        const code = held.context?.code;
-        this.refusal ??= code ? Object.assign(new Error(held.message), { code }) : held;
-      }
-      return await method();
-    } finally {
-      if (--this.users === 0) {
-        const held = this.held;
-        this.held = null;
-        this.refusal = null;
-        this.released = Promise.resolve(held).then(
-          (file) => this.release(file),
-          () => {}
-        );
-        await this.released;
-      }
+      return await this.held;
+    } catch (error) {
+      await this.leave(isReading);
+      throw error;
+    }
+  }
+
+  /** @param {boolean} isReading */
+  async leave(isReading) {
+    if (!isReading) this.changing--;
+    if (--this.users === 0) {
+      const held = this.held;
+      this.held = null;
+      this.refusal = null;
+      this.released = Promise.resolve(held).then(
+        (file) => this.release(file),
+        () => {}
+      );
+      await this.released;
     }
   }
 
@@ -168,9 +202,13 @@ export class RepositoryLock {
               suggestion: 'Nothing was changed. Make room, and try again',
             });
           }
-          // Windows says so for a moment too, while another program looks at a file.
+          // Windows says so for a moment too, while another program looks at a file. Who changes
+          // something waits for that.
           if (DENIED.includes(error.code)) {
-            if (error.code === 'EROFS' || this.isDenied || ++denied > 2) {
+            denied += step;
+            const isShort = this.changing === 0;
+            const isOver = isShort ? this.isDenied || denied > 2 * STEP : denied > this.patience();
+            if (error.code === 'EROFS' || isOver) {
               this.isDenied = true;
               return new JJError(
                 'STORAGE_WRITE_FAILED',
@@ -178,6 +216,7 @@ export class RepositoryLock {
                 {
                   path: this.dir,
                   code: error.code,
+                  isShort: isShort && error.code !== 'EROFS',
                   originalError: error.message,
                   suggestion:
                     `Nothing was changed. Look at the owner and the rights of ${this.dir}: ` +
@@ -185,7 +224,7 @@ export class RepositoryLock {
                 }
               );
             }
-          } else if ((failed += step) > Math.min(PATIENCE, this.timeout)) {
+          } else if ((failed += step) > this.patience()) {
             throw new JJError(
               'LOCKED',
               `The lock of this repository cannot be taken: ${error.message}`,

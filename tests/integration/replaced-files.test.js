@@ -123,3 +123,24 @@ it('a file that stays denied is an error, and is not replaced', async () => {
   await expect(run()).rejects.toMatchObject({ code: 'STORAGE_READ_FAILED' });
   expect(fs.readFileSync(file, 'utf8')).toBe(before);
 });
+
+it('a file that stays denied is not taken for an unchanged one', async () => {
+  await (await createJJ({ fs, dir })).init({ userName: 'S', userEmail: 's@example.com' });
+  let denied = '';
+  const promises = Object.create(fs.promises);
+  for (const method of ['stat', 'lstat', 'readFile']) {
+    promises[method] = async (file, ...rest) => {
+      if (!denied || !String(file).endsWith(denied)) return fs.promises[method](file, ...rest);
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    };
+  }
+  const jj = await createJJ({ fs: { ...fs, promises }, dir });
+  expect(await jj.log({ revset: 'all()' })).toHaveLength(1);
+  await (await createJJ({ fs, dir })).new({ message: 'by another process' });
+  denied = 'graph.json';
+  const error = { name: 'JJError', code: 'STORAGE_READ_FAILED' };
+  await expect(jj.log({ revset: 'all()' })).rejects.toMatchObject(error);
+  await expect(createJJ({ fs: { ...fs, promises }, dir })).rejects.toMatchObject(error);
+  denied = '';
+  expect(await jj.log({ revset: 'all()' })).toHaveLength(2);
+});

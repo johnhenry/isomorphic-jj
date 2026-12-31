@@ -4023,7 +4023,7 @@ export async function createJJ(options) {
     // Not `storage`, which remembers what it has read.
     const read = (/** @type {string} */ name) =>
       storage.text(name).then(String, (/** @type {any} */ error) => {
-        if (isBusy(error)) throw error;
+        if (isBusy(error)) throw storage.readFailed(name, error);
         return null;
       });
     const has = (/** @type {string} */ name) => {
@@ -4034,7 +4034,7 @@ export async function createJJ(options) {
       };
       return settled(fs, file, look).catch((error) => {
         if (error.code === 'ENOENT') return false;
-        throw error;
+        throw storage.readFailed(name, error);
       });
     };
 
@@ -4121,7 +4121,7 @@ export async function createJJ(options) {
       .text(GIT_HEAD_PATH)
       .then((/** @type {any} */ text) => JSON.parse(String(text)))
       .catch((/** @type {any} */ error) => {
-        if (isBusy(error)) throw error;
+        if (isBusy(error)) throw storage.readFailed(GIT_HEAD_PATH, error);
         return null;
       });
 

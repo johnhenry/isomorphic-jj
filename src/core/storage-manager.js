@@ -164,8 +164,6 @@ export class Storage {
    * @returns {Promise<Object|null>} Parsed JSON or null if file doesn't exist
    */
   async read(path) {
-    const fullPath = `${this.jjDir}/${path}`;
-
     const version = await this.versionOf(path);
     // Another process, or another instance, may have written it.
     if (this.cache.has(path) && [null, version].includes(this.versions.get(path) ?? null)) {
@@ -181,17 +179,27 @@ export class Storage {
       if (error.code === 'ENOENT') {
         return null;
       }
-      if (isMetadataError(error)) throw error;
-      throw new JJError('STORAGE_READ_FAILED', `Failed to read ${path}: ${error.message}`, {
-        path: fullPath,
-        originalError: error,
-      });
+      throw this.readFailed(path, error);
     }
   }
 
   /**
    * @param {string} path - Relative path from .jj directory
-   * @returns {Promise<string|null>} Different after every write, null when that is not known
+   * @param {any} error
+   * @returns {Error}
+   */
+  readFailed(path, error) {
+    if (error instanceof JJError) return error;
+    return new JJError('STORAGE_READ_FAILED', `Failed to read ${path}: ${error.message}`, {
+      path: `${this.jjDir}/${path}`,
+      originalError: error,
+    });
+  }
+
+  /**
+   * @param {string} path - Relative path from .jj directory
+   * @returns {Promise<string|null>} Different after every write, empty when there is no file,
+   *   null when the filesystem does not know
    */
   async versionOf(path) {
     const file = `${this.jjDir}/${path}`;
@@ -200,7 +208,10 @@ export class Storage {
         this.fs.promises.stat(file)
       );
       return mtimeMs === undefined ? null : `${ino} ${size} ${mtimeMs}`;
-    } catch {
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes(error.code)) return '';
+      // Not null: what is in the cache would count as the newest then.
+      if (error.code) throw this.readFailed(path, error);
       return null;
     }
   }
@@ -252,8 +263,9 @@ export class Storage {
 
       // Update cache
       if (typeof data !== 'string') {
+        const version = await this.versionOf(path).catch(() => '');
         this.cache.set(path, data);
-        this.versions.set(path, await this.versionOf(path));
+        this.versions.set(path, version); // An empty one is another one at the next look
       }
     } catch (error) {
       // Nothing was written. Another process may change the file before the next write.
@@ -298,8 +310,6 @@ export class Storage {
    * @returns {Promise<Array<any>>} Array of parsed JSON objects
    */
   async readLines(path) {
-    const fullPath = `${this.jjDir}/${path}`;
-
     try {
       const content = await this.text(path);
       return content
@@ -311,11 +321,7 @@ export class Storage {
       if (error.code === 'ENOENT') {
         return [];
       }
-      if (isMetadataError(error)) throw error;
-      throw new JJError('STORAGE_READ_FAILED', `Failed to read ${path}: ${error.message}`, {
-        path: fullPath,
-        originalError: error,
-      });
+      throw this.readFailed(path, error);
     }
   }
 
