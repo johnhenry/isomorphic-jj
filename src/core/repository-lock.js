@@ -20,6 +20,8 @@ const DEAD = 3 * BEAT;
 /** ...and any other. Long, because a process that does one big thing has no beat meanwhile. */
 const SILENT = 30 * BEAT;
 const STEP = 100;
+/** After so long, methods that wait here let another process at the repository first. */
+const LONG = 3 * BEAT;
 /** How long to try again when the filesystem fails, for example with too many open files. */
 const PATIENCE = 5 * BEAT;
 /** The disk is full. */
@@ -71,6 +73,8 @@ export class RepositoryLock {
     /** @type {Promise<void>} */
     this.released = Promise.resolve();
     this.isBeating = false;
+    /** When it got the lock. */
+    this.since = 0;
     /** @type {any} */
     this.timer = undefined;
     /** @type {Promise<void>} */
@@ -149,6 +153,28 @@ export class RepositoryLock {
     } finally {
       this.isNew = false;
     }
+  }
+
+  /** @returns {boolean} Whether it is time to let others at the repository */
+  isLong() {
+    return this.isBeating && Date.now() - this.since > LONG;
+  }
+
+  /**
+   * Give the lock back for a moment, and take it again. Only while no method is at work. Those
+   * that share the lock wait in run() until it is there again, or get the error.
+   *
+   * @returns {Promise<void>}
+   */
+  async letOthersIn() {
+    const { held } = this;
+    this.held = (async () => {
+      await this.release(await held);
+      // Longer than the others wait between two looks.
+      await sleep(2 * STEP);
+      return await this.take();
+    })();
+    await this.held.catch(() => {});
   }
 
   /** @param {boolean} isReading */
@@ -389,6 +415,7 @@ export class RepositoryLock {
       if (this.isBeating) next();
     };
     this.isBeating = true;
+    this.since = Date.now();
     next();
     return file;
   }
