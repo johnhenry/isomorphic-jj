@@ -10,6 +10,7 @@ import { BookmarkStore } from '../core/bookmark-store.js';
 import { TagStore } from '../core/tag-store.js';
 import { RepositoryLock } from '../core/repository-lock.js';
 import { Turns } from '../core/turns.js';
+import { patientHttp } from '../utils/patient-http.js';
 import { RevsetEngine } from '../core/revset-engine.js';
 import { ConflictModel } from '../core/conflict-model.js';
 import {
@@ -112,7 +113,7 @@ export async function createJJ(options) {
       (used) => String(used).startsWith(lock.dir) || turns.goesOn()
     );
   const git = options.git;
-  const http = options.http;
+  const http = patientHttp(options.http);
   const backend = options.backend;
   // v1.6: automatically snapshot the working directory (disk-walk) before
   // read/commit operations, so files created out-of-band (editor, shell, git

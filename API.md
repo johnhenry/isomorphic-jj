@@ -180,6 +180,12 @@ const jj = await createJJ({
 - The `fs` parameter must implement Node.js fs.promises API
 - For browsers, use `@isomorphic-git/lightning-fs` or OPFS
 - The `git` and `http` parameters are required for Git operations (clone, fetch, push)
+- A clone, fetch or push in Node.js fails when there is no connection after 30 seconds, or when the server
+  sends nothing for five minutes. For another limit of silence, in milliseconds, or none with 0, pass
+  `http` as `{ request: (args) => http.request({ ...args, fetchOptions: { timeout: 60000 } }) }`. One
+  below 30 seconds holds for the connection too. A larger one, or 0, does not lift the 30 seconds, and
+  they do not cover what a proxy does before it hands out the connection (`CONNECT`). To stop a call, give `http.request()` a `signal` of an
+  `AbortController` in the same way
 - The `dir` path should be absolute
 - Multiple `createJJ` instances can work with different directories
 - The returned JJ instance is stateful and maintains repository state
