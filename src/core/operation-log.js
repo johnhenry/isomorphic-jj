@@ -9,9 +9,16 @@ import { generateOperationId } from '../utils/id-generation.js';
 
 const LOG_PATH = 'repo/op_log/oplog.jsonl';
 
-/** How the operations are described that leave the working copy where it is. */
-const STAYS =
-  /^(bookmark|tag|git (remote|fetch|push)|abandon operation|\w+ (\d+ stale )?workspace) ?/;
+/**
+ * How the operations are described that leave the working copy where it is, and that recorded it
+ * from memory up to 2.5.0. Every other process could have moved it by then (issue #245).
+ */
+export const STAYS =
+  /^(bookmark|tag|git (remote|fetch|push)|abandon operation|mark conflict|\w+ (\d+ stale )?workspace) ?/;
+
+/** Those that can move it, and always knew where it was. undo() and redo() too. */
+export const MOVES =
+  /^(new change|commit change|edit change|abandon change|squash|restore to operation|follow Git HEAD|initialize|git clone)/;
 
 export class OperationLog {
   /**
@@ -53,23 +60,37 @@ export class OperationLog {
       operation.parents = parents;
     });
 
-    // Up to 2.5.0, these could record an older working copy, when another process had moved it
-    // (issue #245). Not for those that come before an abandoned one, as that may have moved it.
-    const abandoned = lines.findLastIndex(
-      (/** @type {any} */ op) => op.metadata?.abandonedOperation
-    );
-    const earlier = new Set();
-    for (const [i, { view, description, eventType }] of lines.entries()) {
-      const before = lines[i - 1]?.view?.workingCopy;
-      const isOld = view && view.workingCopy !== before && earlier.has(view.workingCopy);
-      if (i > abandoned && before && isOld && !eventType && STAYS.test(description)) {
-        view.workingCopy = before;
-      }
-      earlier.add(view?.workingCopy);
-    }
+    this.correct(lines);
     this.operations = lines;
     this.headOperationId = lines.length > 0 ? lines[lines.length - 1].id : null;
     this.version = version;
+  }
+
+  /**
+   * Up to 2.5.0, some operations recorded an older working copy, when another process had moved
+   * it (issue #245). It is the one of the operation before then.
+   *
+   * @param {any[]} lines
+   */
+  correct(lines) {
+    // Not before an abandoned one, which may have moved it.
+    const abandoned = lines.findLastIndex((op) => op.metadata?.abandonedOperation);
+    const earlier = new Set();
+    /** Where it is, if that is sure. @type {string|undefined} */
+    let known;
+    lines.forEach(({ view, description, eventType }, i) => {
+      if (!view) return;
+      const isSure = i <= abandoned || eventType || MOVES.test(description);
+      if (!isSure && view.workingCopy !== known) {
+        const isOld = known && STAYS.test(description) && earlier.has(view.workingCopy);
+        if (isOld) view.workingCopy = known;
+        // A merge() by an instance that knew an older one moved it back there, but only when it
+        // added files. So nobody can tell until the next one that is sure.
+        else known = undefined;
+      }
+      if (isSure) known = view.workingCopy;
+      earlier.add(view.workingCopy);
+    });
   }
 
   /**

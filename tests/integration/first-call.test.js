@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import git from 'isomorphic-git';
+import { MOVES, STAYS } from '../../src/core/operation-log.js';
 import { createJJ } from '../../src/index.js';
 
 let dir;
@@ -178,6 +179,58 @@ describe('an operation that recorded an old working copy', () => {
     expect(await names(jj)).toEqual(all);
     expect(await at(jj)).toBe(three);
     expect(fs.existsSync(path.join(dir, 'f3'))).toBe(true);
+  });
+
+  it.each([
+    'merge side',
+    'mark conflict conflict-1 as resolved',
+    'git fetch from origin',
+    'git push to origin',
+    'add workspace at /w',
+    'remove a.txt',
+  ])('does not make right ones wrong that come after it: %s', async (description) => {
+    jj = await open();
+    const { changeId: c } = await jj.new({ message: 'c' });
+    await jj.tag.set({ name: 'stale', changeId: ids.a }); // becomes the one with the old @
+    await jj.bookmark.create({ name: 'right', changeId: ids.a });
+    await jj.tag.set({ name: 'right', changeId: ids.a });
+    await jj.new({ message: 'd' });
+    const lines = linesOf();
+    const old = lines.find((line) => line.description === 'tag set stale');
+    old.description = description;
+    old.view.workingCopy = ids.b;
+    fs.writeFileSync(logFile(), lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
+
+    jj = await open();
+    await jj.undo();
+    expect(await at(jj)).toBe(c);
+    await jj.undo();
+    expect(await at(jj)).toBe(c);
+    const { changeId } = await jj.new({ message: 'e' });
+    expect((await jj.show({ changeId })).parents).toEqual([c]);
+  });
+
+  it('knows every operation that the library records', () => {
+    // These read the working copy before they record it, and leave it where it is.
+    const reads = [
+      ...['write ', 'remove ', 'move file ', 'move change ', 'auto-snapshot', 'snapshot '],
+      ...['describe change ', 'metaedit change ', 'sign ', 'unsign ', 'absorb ', 'backout '],
+      ...['simplify parents ', 'unabandon change ', 'converge ', 'split change ', 'duplicate '],
+      ...['parallelize ', 'git import ', 'git export ', 'resolve ', 'restore ${', 'sparse '],
+      ...['merge ', 'revert operation '],
+    ];
+    const source = fs.readFileSync(path.resolve('src/api/repository.js'), 'utf8');
+    const found = source.matchAll(/recordOperation\([^;]*?description:\s*[`']([^`']+)/g);
+    const names = [...new Set(Array.from(found, ([, name]) => name.replace(/^undo |^redo /, '')))];
+    expect(names.length).toBeGreaterThan(50);
+    for (const name of names.filter((one) => one !== 'operation')) {
+      const kinds = [
+        MOVES.test(name),
+        STAYS.test(name.replace('${toUpdate.length}', '1')),
+        reads.some((start) => name.startsWith(start)) && !/ workspace/.test(name),
+      ];
+      expect([name, kinds.filter(Boolean).length]).toEqual([name, 1]);
+    }
   });
 
   it('is not changed when the operation that moved @ was abandoned', async () => {
