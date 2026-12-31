@@ -22,6 +22,8 @@ let dir;
 let copy;
 let server;
 let url;
+/** How long the server waits before it answers, in milliseconds. */
+let delay = 0;
 
 const open = (options) => createJJ({ fs, dir, git, http, ...options });
 const openCopy = () => open({ dir: copy });
@@ -44,7 +46,9 @@ beforeEach(async () => {
     run(source(), 'add', '.');
     run(source(), 'commit', '-qm', `c${n}`);
   }
-  server = nodeHttp.createServer((request, response) => {
+  delay = 0;
+  server = nodeHttp.createServer(async (request, response) => {
+    await new Promise((resolve) => setTimeout(resolve, delay));
     const [pathInfo, query = ''] = request.url.split('?');
     const cgi = spawn('git', ['http-backend'], {
       env: {
@@ -114,6 +118,20 @@ it.each([
   expect(fs.readdirSync(path.join(copy, '.jj/repo/op_heads/heads'))).toHaveLength(1);
   expect((await jj.operations.list())[0].description).toBe(`git clone from ${url}`);
 });
+
+it('waits for a server that is silent for longer than Node does', async () => {
+  publish('main');
+  const jj = await open({ author: { name: 'Mine', email: 'mine@example.com' } });
+  delay = 6000;
+  await jj.git.clone({ url, dir: 'copy' });
+  expect(subjects()).toEqual(['c3', 'c2', 'c1']);
+  await (await openCopy()).git.fetch({ remote: 'origin' });
+
+  // A limit of the caller comes first.
+  const request = (args) => http.request({ ...args, fetchOptions: { timeout: 1000 } });
+  const other = await open({ http: { request } });
+  await expect(other.git.clone({ url, dir: 'other' })).rejects.toThrow('timed out');
+}, 60000);
 
 it('works from a directory that is not a repository', async () => {
   publish('main');

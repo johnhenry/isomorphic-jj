@@ -180,6 +180,9 @@ const jj = await createJJ({
 - The `fs` parameter must implement Node.js fs.promises API
 - For browsers, use `@isomorphic-git/lightning-fs` or OPFS
 - The `git` and `http` parameters are required for Git operations (clone, fetch, push)
+- A clone, fetch or push in Node.js fails when the server sends nothing for five minutes. For another
+  limit, in milliseconds, or none with 0, pass `http` as
+  `{ request: (args) => http.request({ ...args, fetchOptions: { timeout: 60000 } }) }`
 - The `dir` path should be absolute
 - Multiple `createJJ` instances can work with different directories
 - The returned JJ instance is stateful and maintains repository state
