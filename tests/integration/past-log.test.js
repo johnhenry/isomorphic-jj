@@ -92,6 +92,23 @@ it('has the commits that came with git.init(), and keeps its answer when work go
   expect(await past.log()).toEqual(before);
 });
 
+it('does not show what an abandoned operation made before it was there', async () => {
+  jj = await start();
+  const made = {};
+  for (const name of ['one', 'two', 'three', 'four']) {
+    await jj.new({ message: name });
+    made[name] = await lastOperation(jj);
+  }
+  await jj.operations.abandon({ operation: made.three });
+  const at = async (operation) => {
+    const past = await jj.operations.at({ operation });
+    return (await past.log()).map((change) => change.description).filter((text) => text in made);
+  };
+  expect(await at(made.one)).toEqual(['one']);
+  expect(await at(made.two)).toEqual(['two', 'one']);
+  expect(await at(made.four)).toEqual(['four', 'three', 'two', 'one']);
+}, 30000);
+
 it('gives records of its own, and refuses a wrong revset', async () => {
   jj = await start();
   await jj.describe({ message: 'one' });

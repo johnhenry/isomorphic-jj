@@ -2314,8 +2314,10 @@ Look at the repository as it was right after an operation. Nothing changes.
   and tags in `revset` are those of that time too.
 - `status()` gives `{ workingCopy, operation, timestamp, description }`. `workingCopy` is a change ID.
 
-An operation that `operations.abandon()` removed can no longer be taken back, so what it did shows up in
-earlier ones too. The same goes for bookmarks and tags that 1.15.0 or earlier changed.
+An operation that `operations.abandon()` removed can no longer be taken back. The changes that it made are
+not there in earlier operations, but what it did to other changes, to bookmarks and to tags shows up in
+them. The same goes for bookmarks and tags that 1.15.0 or earlier changed. Operations that 1.7.0 recorded
+can show descriptions that came later.
 
 **Example**:
 ```javascript

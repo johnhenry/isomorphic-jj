@@ -4788,9 +4788,11 @@ export async function createJJ(options) {
     past.load = async () => {};
     past.nodes = new Map([...baseGraph.nodes, ...Object.entries(changeSnapshotToApply)]);
     for (const key of createdChanges) past.nodes.delete(key);
-    // Operations of 1.15.0 and earlier do not say which changes they made.
+    // Operations of 1.15.0 and earlier do not say which changes they made, and nobody knows
+    // that any more of one that was abandoned.
     const index = ops.findIndex((op) => op.id === targetOp.id);
-    if (ops.slice(index + 1).some((op) => !op.stateBefore)) {
+    const later = ops.slice(index + 1);
+    if (later.some((op) => !op.stateBefore || op.metadata?.abandonedOperation)) {
       const known = knownAt(ops, targetOp);
       for (const [key, change] of past.nodes) {
         if (!known.has(change.changeId)) past.nodes.delete(key);
