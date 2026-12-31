@@ -47,9 +47,10 @@ const answer = (_, response) => {
 it('ends when TLS does not come to an end, and names the host and the limit', async () => {
   const host = await start(net.createServer((socket) => sockets.add(socket)));
   const began = Date.now();
-  await expect(read({ url: `https://${host}/r.git` })).rejects.toThrow(
-    `No connection to ${host} within 0.5 seconds`
-  );
+  await expect(read({ url: `https://${host}/r.git` })).rejects.toMatchObject({
+    message: `No connection to ${host} within 0.5 seconds`,
+    code: 'ETIMEDOUT', // git.clone() makes NETWORK_ERROR of it
+  });
   expect(Date.now() - began).toBeLessThan(10 * LIMIT);
 });
 

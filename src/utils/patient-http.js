@@ -20,7 +20,9 @@ function watch(request, limit) {
     if (!socket.connecting && !(isTLS && socket.secureConnecting)) return;
     const timer = setTimeout(() => {
       const host = request.getHeader('host') ?? request.host;
-      request.destroy(new Error(`No connection to ${host} within ${limit / 1000} seconds`));
+      const message = `No connection to ${host} within ${limit / 1000} seconds`;
+      // The code that the system uses when it gives up first.
+      request.destroy(Object.assign(new Error(message), { code: 'ETIMEDOUT' }));
     }, limit);
     socket.once(isTLS ? 'secureConnect' : 'connect', () => clearTimeout(timer));
     socket.once('close', () => clearTimeout(timer));
