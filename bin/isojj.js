@@ -22,6 +22,7 @@ const BOOLEAN_FLAGS = new Set([
   'interactive',
   'includeResolved',
   'noTags',
+  'removeExtra',
   'allowNew',
   'preserveSnapshot',
   'nameOnly',
@@ -173,6 +174,9 @@ Change management:
 
 History editing:
   squash / split / rebase / duplicate / parallelize
+  restore [--from <id>] [--to <id>] [--paths <file>] [--removeExtra]
+                                Take files from another change. With --removeExtra, also
+                                remove those that it does not have, as jj restore does
   absorb [--dryRun]             Absorb working-copy changes into ancestors
   revert --revision <id>        Create a change that undoes another (was: backout)
   undo / redo                   Undo or redo the last operation
@@ -374,6 +378,7 @@ export async function run(argv, io = {}) {
     if (opts.m || opts.message) apiOpts.message = opts.m || opts.message;
     if (opts.r || opts.revision) apiOpts.revision = opts.r || opts.revision;
     if (opts.dryRun) apiOpts.dryRun = true;
+    if (typeof opts.paths === 'string') apiOpts.paths = [opts.paths];
     if (typeof opts.parents === 'string') {
       apiOpts.parents = opts.parents.includes(',') ? opts.parents.split(',') : [opts.parents];
     }
