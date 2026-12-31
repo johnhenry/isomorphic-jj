@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.5.1 — 2027-01-01 — One undo() takes back one operation, also with several processes
+## 2.5.1 — 2026-12-31 — One undo() takes back one operation, also with several processes
 
 ### Fixed
 
