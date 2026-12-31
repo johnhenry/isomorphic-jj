@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- One `undo()` takes back one operation, also when another process or instance worked on the repository
+  in between. It could take back several, as a new operation named an old one as its parent. A log that
+  already has such parents is read as if they were right
+  ([#238](https://github.com/johnhenry/isomorphic-jj/issues/238)).
 - A busy instance lets others at the repository. One that always had another call waiting never released
   the lock, and a second process threw `LOCKED` after its `lockTimeout`. After three seconds, it releases
   the lock now for about 0.2 seconds between two methods
