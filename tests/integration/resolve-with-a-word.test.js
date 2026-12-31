@@ -126,9 +126,9 @@ it('a file made by hand comes back, and an ignored one stays', async () => {
   expect(read('f').toString()).toBe('by hand\n');
 
   byHand('.gitignore', 'f\n');
-  await expect(
-    jj.conflicts.resolve({ conflictId, resolution: 'theirs' })
-  ).rejects.toMatchObject({ code: 'FILE_RESTORE_FAILED' });
+  await expect(jj.conflicts.resolve({ conflictId, resolution: 'theirs' })).rejects.toMatchObject({
+    code: 'FILE_RESTORE_FAILED',
+  });
   expect(read('f').toString()).toBe('by hand\n');
   await jj.conflicts.resolve({ conflictId, resolution: 'ours' });
   expect(read('f').toString()).toBe('by hand\n');

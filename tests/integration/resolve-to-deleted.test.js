@@ -62,8 +62,10 @@ describe.each(['ours', 'theirs'])('%s deleted the file', (deleted) => {
 
   it.each([
     ['resolve()', (conflictId, strategy) => jj.conflicts.resolve({ conflictId, strategy })],
-    ['resolve() with the word', (id, word) =>
-      jj.conflicts.resolve({ conflictId: id, resolution: word })],
+    [
+      'resolve() with the word',
+      (id, word) => jj.conflicts.resolve({ conflictId: id, resolution: word }),
+    ],
     ['resolveAll()', (_, strategy) => jj.conflicts.resolveAll({ strategy })],
   ])('conflicts.%s', async (_, run) => {
     const id = await setUp(deleted);
