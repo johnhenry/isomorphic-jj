@@ -328,7 +328,9 @@ describe('when the filesystem fails', () => {
 
   it('who changes something waits for a denied lock, also after one that was refused', async () => {
     let until = Infinity;
-    jj = await open({ fs: failing((name) => name === 'writeFile' && Date.now() < until && 'EPERM') });
+    jj = await open({
+      fs: failing((name) => name === 'writeFile' && Date.now() < until && 'EPERM'),
+    });
     const start = Date.now();
     await expect(jj.new({ message: 'no' })).rejects.toMatchObject({ code: 'STORAGE_WRITE_FAILED' });
     expect(Date.now() - start).toBeGreaterThan(3000);
