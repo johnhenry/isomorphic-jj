@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.3.0 — 2026-12-30 — Undo, sparse patterns and conflicts as in jj
+## 2.3.0 — 2026-12-31 — Undo, sparse patterns and conflicts as in jj
 
 ### Changed
 
