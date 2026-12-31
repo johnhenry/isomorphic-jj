@@ -107,11 +107,12 @@ describe('repository.js coverage — conflicts & merge', () => {
     expect(markers).toContain('<<<<<<< ours\n=======');
   });
 
-  it('resolveAll (union) on a delete-modify conflict uses empty left side', async () => {
+  it('resolveAll (union) leaves a delete-modify conflict open', async () => {
     const b = await setupDeleteModify();
     await jj.merge({ source: b });
     const res = await jj.conflicts.resolveAll({ strategy: 'union' });
-    expect(res.resolved).toBe(1);
+    expect(res).toEqual({ resolved: 0, total: 1 });
+    expect(await jj.conflicts.list()).toHaveLength(1);
   });
 
   it('merge dry-run reports conflicts without applying', async () => {

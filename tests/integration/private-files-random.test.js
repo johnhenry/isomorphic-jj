@@ -247,7 +247,11 @@ const play = async (seed, dir) => {
     }
     const story = `seed ${seed}: ${log.join(', ')}`;
     if (failure && !failure.code) throw new Error(story, { cause: failure });
-    if (isStopped) jj = await open();
+    if (isStopped) {
+      // Of a dead process. This one lives, so it would be waited for.
+      fs.rmSync(at('.jj/repo/lock'), { recursive: true, force: true });
+      jj = await open();
+    }
 
     const leak = await committed();
     if (leak) return `${leak}, ${story}`;

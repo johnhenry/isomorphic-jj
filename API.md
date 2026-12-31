@@ -57,6 +57,8 @@ Create a new JJ repository instance. This is the primary entry point for all iso
     email: string;
   };
   onProgress?: (event) => void;  // Optional: Progress callback for git clone/fetch/push
+  autoSnapshot?: boolean;   // Optional: Look for changed files on disk before each command (default: true)
+  followHead?: boolean;     // Optional: Go on from commits made with Git (default: false, see git.import())
 }
 ```
 
@@ -349,6 +351,7 @@ class JJError extends Error {
 - `STORAGE_ERROR` - Filesystem or storage error
 - `STORAGE_READ_FAILED` - Failed to read from storage
 - `STORAGE_WRITE_FAILED` - Failed to write to storage
+- `LOCKED` - Another process, or another instance, was at work on the repository for longer than `lockTimeout`
 - `UNSUPPORTED_OPERATION` - Operation not supported in current environment
 - `VALIDATION_ERROR` - Validation failed
 - `OPERATION_NOT_FOUND` - Operation not found in log
@@ -966,6 +969,32 @@ if (result.resolved) {
 
 ---
 
+### `jj.duplicate(options?)`
+Make copies of changes. The working copy stays where it is.
+
+**CLI equivalent**: `jj duplicate`
+
+**Parameters**:
+```typescript
+{
+  changeId?: string;               // One change (default: the working-copy change)
+  changes?: string[];              // Or several
+  destination?: string | string[]; // Put the copies on top of this (default: where the originals are)
+}
+```
+
+Copies of changes that are on top of each other are on top of each other too. With `destination`, a copy whose original has none of the other changes below it goes there, and gets what the original did, merged with the files there as with `rebase()`. The description gets ` (duplicate)` at the end, unlike in `jj`.
+
+**Returns**: `Promise<{ duplicated: Array<{ original: string, duplicate: string }>, changeIds: string[] }>`, and `conflicts` when there are any
+
+**Example**:
+```javascript
+// Take two changes over to main
+await jj.duplicate({ changes: ['feature-', 'feature'], destination: 'main' });
+```
+
+---
+
 ### `jj.restore(options)`
 Restore paths from another revision.
 
@@ -1000,29 +1029,6 @@ await jj.restore({
 
 // Make the working copy the same as main, also where main has no file
 await jj.restore({ from: 'main', removeExtra: true });
-```
-
----
-
-### `jj.duplicate(options)`
-Create a copy of changes.
-
-**CLI equivalent**: `jj duplicate`
-
-**Parameters**:
-```typescript
-{
-  changeId?: string | string[];  // Changes to duplicate (default: "@")
-}
-```
-
-**Returns**: `Promise<{ changeIds: string[] }>`
-
-**Example**:
-```javascript
-// Duplicate current change
-const result = await jj.duplicate();
-console.log(`Created duplicate: ${result.changeIds[0]}`);
 ```
 
 ---
@@ -1812,7 +1818,15 @@ await jj.workspace.forget({ name: 'external-workspace' });
 
 Limit the working copy to the files that match, for example `jj.sparse.set({ patterns: ['src/**'] })`. A pattern is a path, a directory with a trailing slash, or has `*` and `**`.
 
-A change keeps its files outside the patterns. They stay on disk, unlike with `jj`, and nothing looks at them there: `edit()`, `new()` and `undo()` neither write nor delete them. `write()`, `remove()`, `moveFile()`, `restore()`, `merge()` and conflict resolution throw `FILE_NOT_IN_SPARSE` if they would change one.
+**This deletes files from disk**, as `jj` does: those that get outside the patterns. Before that, the working copy is recorded, with your edits and with new files that are not ignored. A file is deleted only when the change has exactly its content. `sparse.reset()`, wider patterns and `undo()` write the files again. These stay on disk:
+
+- files that nothing tracks: ignored ones, and with `autoSnapshot: false` every file that you did not track,
+- a file that another program changed while the method ran. `notRestored` has it,
+- every `.gitignore`, unlike in `jj`. Without it, Git and other tools would take the private files that it names for ordinary ones.
+
+Do not call `git add -A` or `git commit -a` with patterns set: Git knows nothing about them, and records the files outside as deleted.
+
+A change keeps its files outside the patterns. Nothing looks at what you put on disk there: `edit()`, `new()` and `undo()` neither write nor delete it. `write()`, `remove()`, `moveFile()`, `restore()`, `merge()` and conflict resolution throw `FILE_NOT_IN_SPARSE` if they would change one.
 
 The methods that change the patterns record the working copy first, and then write the files that are inside again as the change has them. They return `{ patterns, notRestored? }`: `notRestored` has the files that another program changed meanwhile, which stay as they are. `status()` has them in `notRecorded`, and the change keeps its version until `write({ path, data, track: true })` or `restore()` of the file.
 
@@ -1933,7 +1947,16 @@ await jj.new({ parents: [change.changeId] });
 
 `git.import()` alone is not enough: the working copy has to be on top of the commit. Instead of `new()`, `rebase({ changeId, newParent })` puts your change on it. `edit()` on an imported commit changes that commit: the next command that records a change to its files makes it again, with the same message, author and dates, as `git commit --amend` does. `undo()` of `new()` or `rebase()` protects the commit again.
 
-What you changed since the last `describe()` is in the change that was checked out before, also when the Git commit has it too. A switch to an older branch, a new branch and `git reset` to an earlier commit need none of this.
+With `createJJ({ followHead: true })` none of that is needed. The next major version will turn it on. When Git has moved `HEAD`, the next command first does what `jj` does:
+
+- It calls `git.import()`, and puts a new change on top of the commit that `HEAD` is at. That is an operation of its own, `follow Git HEAD to ...`.
+- Nothing on disk changes. What differs from the commit there is in the new change.
+- The change that was checked out before stays as it was recorded last. It is abandoned when it has no description, no changed file, no bookmark or tag, and nothing on top.
+- The branch stays at the commit until a command records the new change.
+
+It does so after `git switch` and `git reset` to an earlier commit too. `undo()`, `redo()` and `operations.*` do not follow `HEAD`. After `undo()` of that operation, the next other command follows it again, as the commit would be taken off its branch otherwise: open the repository without the option to stay where you are.
+
+Without the option, what you changed since the last `describe()` is in the change that was checked out before, also when the Git commit has it too. A switch to an older branch, a new branch and `git reset` to an earlier commit need none of this.
 
 A Git commit has exactly the files that its change tracks. An ignored file is tracked only when Git tracked it before `git.init()` or in an imported commit, or when you asked for it with `track: true`, so any other one stays out, also when a parent has a file with that name. The files on disk and the Git index have no part in it; what you staged yourself stays staged. When a commit made by 1.15.0 or earlier does not have the content of its change, `git.export()` and `git.push()` print a warning and return `mismatched: [{ changeId, commitId, files }]`. They also print a warning for every change whose files have the markers of an unresolved conflict, because its commit has them too, and for every change with an open conflict of type `path`, because its commit has only one side. `git.push()` checks the changes that it pushes and those below them. `git.export()` checks those of all bookmarks and of the checked-out Git branch.
 
@@ -2044,11 +2067,11 @@ When a command gives a change other files, the changes above it follow. If one o
   conflictId: string;
   path: string;
   type: 'content' | 'path' | 'add-add' | 'delete-modify' | 'modify-delete';
-  sides: Array<{
-    name: string;        // 'ours' | 'theirs' | 'base'
-    content: string;
-    changeId: string;
-  }>;
+  sides: {               // A side that does not have the file is left out
+    base?: string;
+    left?: string;       // 'ours'
+    right?: string;      // 'theirs'
+  };
   changes?: string[];    // The changes in which the file has the conflict markers
   files?: {              // Type 'path' only: what each side has there, by file path
     left: Record<string, string>;   // Kept
@@ -2067,29 +2090,6 @@ A conflict of type `path` leaves no markers in a file. It goes off the list when
 
 ---
 
-### `jj.conflicts.get(options)`
-Get details of a specific conflict.
-
-**CLI equivalent**: N/A (programmatic API)
-
-**Parameters**:
-```typescript
-{
-  conflictId: string;
-}
-```
-
-**Returns**: `Promise<Conflict>`
-
-**Example**:
-```javascript
-const conflict = await jj.conflicts.get({
-  conflictId: 'conflict-123'
-});
-```
-
----
-
 ### `jj.conflicts.markers(options)`
 Get conflict markers for a conflict.
 
@@ -2099,7 +2099,6 @@ Get conflict markers for a conflict.
 ```typescript
 {
   conflictId: string;
-  style?: 'diff3' | 'merge';  // Marker style (default: 'diff3')
 }
 ```
 
@@ -2108,14 +2107,11 @@ Get conflict markers for a conflict.
 **Example**:
 ```javascript
 const markers = await jj.conflicts.markers({
-  conflictId: 'conflict-123',
-  style: 'diff3'
+  conflictId: 'conflict-123'
 });
 console.log(markers);
 // <<<<<<< ours
 // our content
-// ||||||| base
-// base content
 // =======
 // their content
 // >>>>>>> theirs
@@ -2132,21 +2128,47 @@ A conflict of type `path`, between a file and a directory, has no markers, and
 change as it is, and `strategy: 'theirs'` puts the other side in the place; the changes above
 follow. With `resolution`, there is a file with that content.
 
+When one side deleted the file and the other one changed it, `'ours'` or `'theirs'` for the side
+that deleted it deletes the file, on disk and in the change. `undo()` brings it back.
+
+A file that you put at the path yourself, for example where the merge had deleted it, is recorded
+and replaced, with a warning, and `undo()` brings it back. One that is ignored, or with
+`autoSnapshot: false` one that nothing tracks, stays: `resolve()` throws `FILE_RESTORE_FAILED`,
+and `resolveAll()` prints a warning and resolves the others.
+
 **CLI equivalent**: N/A (programmatic API)
 
 **Parameters**:
 ```typescript
 {
   conflictId: string;
-  resolution: 'ours' | 'theirs' | 'union' | string;  // Strategy or content
+  // One of:
+  strategy?: 'ours' | 'theirs' | 'union';
+  resolution?: 'ours' | 'theirs' | 'union' | string | Uint8Array;  // Strategy or content
+  driver?: string;                   // Name of a registered merge driver
 }
 ```
 
-**Returns**: `Promise<{ conflictId: string; resolved: boolean }>`
+`resolution` is the content of the file, except for the words `'ours'`, `'theirs'` and `'union'`:
+these pick the side, exactly as `strategy` does. For a file whose whole content is one of these
+words, pass it as bytes: `resolution: new TextEncoder().encode('ours')`. Or write the file with
+`jj.write()`, and call `conflicts.markResolved()`.
+
+`'union'` puts the text of `theirs` after that of `ours`. It throws `INVALID_STRATEGY`, and changes
+nothing, when that cannot work: for a file that is not text, when one side deleted the file, and for
+a conflict of type `path`. A conflict from `converge()` has no sides, so all three throw that there.
+
+**Returns**: `Promise<{ resolved: boolean }>`
 
 **Example**:
 ```javascript
 // Use strategy
+await jj.conflicts.resolve({
+  conflictId: 'conflict-123',
+  strategy: 'ours'
+});
+
+// The same
 await jj.conflicts.resolve({
   conflictId: 'conflict-123',
   resolution: 'ours'
@@ -2161,8 +2183,8 @@ await jj.conflicts.resolve({
 
 ---
 
-### `jj.conflicts.resolveMany(options)`
-Resolve multiple conflicts with bulk strategies.
+### `jj.conflicts.resolveAll(options)`
+Resolve all conflicts, or some of them, with one strategy.
 
 **CLI equivalent**: N/A (programmatic API)
 
@@ -2170,21 +2192,22 @@ Resolve multiple conflicts with bulk strategies.
 ```typescript
 {
   strategy: 'ours' | 'theirs' | 'union';
-  paths?: string[];      // Filter by paths
+  filter?: { path?: string };  // One path, or a pattern: `*` is any text, also with `/`
 }
 ```
 
-**Returns**: `Promise<{ resolved: number }>`
+**Returns**: `Promise<{ resolved: number; total: number }>`. A conflict that cannot be resolved
+stays open, with a warning.
 
 **Example**:
 ```javascript
 // Resolve all conflicts with "ours"
-await jj.conflicts.resolveMany({ strategy: 'ours' });
+await jj.conflicts.resolveAll({ strategy: 'ours' });
 
-// Resolve specific paths with "theirs"
-await jj.conflicts.resolveMany({
+// Resolve some of them with "theirs"
+await jj.conflicts.resolveAll({
   strategy: 'theirs',
-  paths: ['package.json', 'package-lock.json']
+  filter: { path: 'src/config/*' }
 });
 ```
 

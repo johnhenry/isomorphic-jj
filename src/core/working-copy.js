@@ -639,11 +639,10 @@ export class WorkingCopy {
    * Check if a file path matches sparse patterns
    *
    * @param {string} filePath - File path to check
+   * @param {string[]} [patterns] - Instead of the current ones
    * @returns {boolean} True if file should be materialized
    */
-  matchesSparsePatterns(filePath) {
-    const patterns = this.getSparsePatterns();
-
+  matchesSparsePatterns(filePath, patterns = this.getSparsePatterns()) {
     // Empty patterns = full checkout (all files match)
     if (patterns.length === 0) {
       return true;

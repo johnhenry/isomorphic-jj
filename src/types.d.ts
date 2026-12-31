@@ -357,6 +357,20 @@ export interface CreateJJOptions {
    * Defaults to `true`; set `false` to only track files written via jj.write().
    */
   autoSnapshot?: boolean;
+
+  /**
+   * How long a method waits for another process, or another instance, that works on the
+   * repository, in milliseconds. After that it throws `LOCKED`. Defaults to 60000.
+   */
+  lockTimeout?: number;
+
+  /**
+   * After a commit made with Git, or a switch to another branch, put a new working-copy
+   * change on top of that commit before the next command, as `jj` does. Defaults to `false`,
+   * where the methods that make commits throw `GIT_HEAD_MOVED`. The next major version will
+   * default to `true`.
+   */
+  followHead?: boolean;
 }
 
 /**
@@ -841,8 +855,11 @@ export interface PrevArgs {
  * Duplicate arguments (matches `jj duplicate`)
  */
 export interface DuplicateArgs {
-  changes?: ChangeID[];
-  destination?: Revset;
+  /** One change. Without it and `changes`, the working-copy change. */
+  changeId?: Revset;
+  changes?: Revset[];
+  /** What the copies go on top of. Without it, they go where the originals are. */
+  destination?: Revset | Revset[];
 }
 
 /**
@@ -1226,7 +1243,11 @@ export interface JJ extends EventTarget {
     list(opts?: { includeResolved?: boolean }): Promise<Conflict[]>;
     resolve(args: {
       conflictId: string;
-      resolution?: string | Uint8Array;
+      /**
+       * The content of the file. The words `'ours'`, `'theirs'` and `'union'` are not
+       * content: they do what `strategy` does. As bytes, they are content too.
+       */
+      resolution?: 'ours' | 'theirs' | 'union' | (string & {}) | Uint8Array;
       driver?: string;
       strategy?: 'ours' | 'theirs' | 'union';
     }): Promise<any>;
@@ -1640,6 +1661,9 @@ export interface JJ extends EventTarget {
   // Advanced change operations
   duplicate(args?: DuplicateArgs): Promise<{
     duplicated: Array<{ original: ChangeID; duplicate: ChangeID }>;
+    changeIds: ChangeID[];
+    /** When the copies do not go together with `destination`. */
+    conflicts?: Conflict[];
   }>;
   restore(args?: RestoreArgs): Promise<{
     from: ChangeID;
@@ -1682,6 +1706,11 @@ export interface JJ extends EventTarget {
   // Sparse checkout
   sparse: {
     list(): Promise<string[]>;
+    /**
+     * Deletes the files outside the patterns from disk, as `jj` does, once the change has
+     * exactly their content. Ignored and untracked files and every `.gitignore` stay.
+     * `reset()` and `undo()` bring the others back.
+     */
     set(args: SparseSetArgs): Promise<SparseResult>;
     add(args: SparseAddArgs): Promise<SparseResult>;
     remove(args: SparseRemoveArgs): Promise<SparseResult>;
