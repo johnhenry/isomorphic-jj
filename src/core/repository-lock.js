@@ -132,6 +132,7 @@ export class RepositoryLock {
             return this.keep(file);
           }
           failed = 0;
+          denied = 0;
           if (waited > this.timeout) {
             const { pid } = [...seen.values()][0]?.owner ?? {};
             throw new JJError(
@@ -206,13 +207,16 @@ export class RepositoryLock {
 
   /** @returns {Promise<boolean>} Whether there is one, so that it can have a lock */
   async hasRepository() {
-    // On Windows, a file can be gone for a moment while another process replaces it. That one
-    // has the lock then, so the directory is there, and nobody takes it away (issue #224).
-    for (const place of [`${this.repoDir}/store/graph.json`, this.dir]) {
+    // On Windows, graph.json can be gone or denied for a moment while another process replaces
+    // it (issue #224). Nobody replaces the directories: init() makes the first one before
+    // graph.json, and who has the lock made the other one. jj has neither.
+    for (const place of ['store/graph.json', 'op_log', 'lock']) {
       try {
-        await this.fs.promises.stat(place);
+        await this.fs.promises.stat(`${this.repoDir}/${place}`);
         return true;
       } catch (error) {
+        // Whether something can be written there turns out with the file of the lock.
+        if (DENIED.includes(error.code)) return true;
         if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
       }
     }

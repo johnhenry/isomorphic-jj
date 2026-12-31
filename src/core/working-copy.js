@@ -6,6 +6,7 @@
 
 import { JJError } from '../utils/errors.js';
 import { lstat } from '../utils/lstat.js';
+import { isBusy } from '../utils/settled.js';
 import { isWorkingCopyPath, validateChangeId, validatePath } from '../utils/validation.js';
 
 /** Size of a tracked file that no snapshot has seen: snapshot() reports it as added. */
@@ -157,7 +158,10 @@ export class WorkingCopy {
   async untrackedElsewhere() {
     const now = await this.storage
       .read(`working_copy/${this.workspaceId}/state.json`)
-      .catch(() => null);
+      .catch((/** @type {any} */ error) => {
+        if (isBusy(error)) throw error;
+        return null;
+      });
     if (!now?.fileStates || now === this.state) return [];
     return [...this.trackedAtLoad].filter(
       (name) => name in this.state.fileStates && !(name in now.fileStates)

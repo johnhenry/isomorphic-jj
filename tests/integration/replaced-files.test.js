@@ -1,0 +1,99 @@
+/** A file that cannot be seen while another process replaces it is not an empty one (#224). */
+
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { createJJ } from '../../src/index.js';
+
+let dir;
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jj-replaced-'));
+});
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+/** An fs where two of three looks at a file below .jj fail, when its name matches. */
+const flickering = (name, code) => {
+  const promises = Object.create(fs.promises);
+  const counts = new Map();
+  const seen = { failed: 0 };
+  for (const method of ['stat', 'lstat', 'readFile']) {
+    promises[method] = async (file, ...rest) => {
+      const text = String(file).replaceAll('\\', '/');
+      if (text.includes('/.jj/') && text.endsWith(`/${name}`) && fs.existsSync(text)) {
+        const count = counts.get(text) ?? 0;
+        counts.set(text, count + 1);
+        if (count % 3 < 2) {
+          seen.failed++;
+          throw Object.assign(new Error(`${code}: ${name}`), { code });
+        }
+      }
+      return fs.promises[method](file, ...rest);
+    };
+  }
+  return { fs: { ...fs, promises }, seen };
+};
+
+const files = [
+  ...['graph.json', 'oplog.jsonl', 'bookmarks.json', 'state.json', 'conflicts.json'],
+  ...['workspaces.json', 'config.json'],
+];
+it.each(files.flatMap((name) => ['ENOENT', 'EPERM', 'EBUSY'].map((code) => [name, code])))(
+  'nothing is lost when %s cannot be seen for a moment (%s)',
+  async (name, code) => {
+    const first = await createJJ({ fs, dir });
+    await first.init({ userName: 'Somebody', userEmail: 's@example.com' });
+    await first.write({ path: 'a.txt', data: 'a' });
+    await first.commit({ message: 'one' });
+    await first.bookmark.create({ name: 'mark' });
+    // A conflict that stays open
+    const base = (await first.status()).workingCopy.changeId;
+    const sides = [];
+    for (const data of ['left', 'right']) {
+      const side = await first.new({ message: data, parents: [base] });
+      await first.write({ path: 'a.txt', data });
+      sides.push(side.changeId);
+    }
+    await first.new({ message: 'both', parents: sides });
+    const look = async (jj) => ({
+      changes: (await jj.log({ revset: 'all()' })).map((change) => change.changeId).sort(),
+      operations: (await jj.operations.list()).map((operation) => operation.id),
+      bookmarks: (await jj.bookmark.list()).map((bookmark) => bookmark.name),
+      conflicts: (await jj.conflicts.list()).map((conflict) => conflict.path),
+      user: await jj.config.get({ name: 'user.name' }),
+    });
+    const before = await look(await createJJ({ fs, dir }));
+    expect(before.bookmarks).toEqual(['mark']);
+
+    const view = flickering(name, code);
+    const second = await createJJ({ fs: view.fs, dir });
+    expect(await look(second)).toEqual(before);
+    await second.bookmark.create({ name: 'other' });
+    await second.undo();
+    await second.describe({ message: 'changed' });
+    expect(view.seen.failed).toBeGreaterThan(0);
+    await expect((await createJJ({ fs: view.fs, dir })).init()).rejects.toMatchObject({
+      code: 'ALREADY_INITIALIZED',
+    });
+
+    const after = await look(await createJJ({ fs, dir }));
+    expect(after.changes).toEqual(before.changes);
+    expect(after.operations).toEqual(expect.arrayContaining(before.operations));
+    expect(after.operations.length).toBe(before.operations.length + 3);
+    expect({ ...after, changes: 0, operations: 0 }).toEqual({ ...before, changes: 0, operations: 0 });
+  }
+);
+
+it('a file that stays denied is an error, and is not replaced', async () => {
+  const first = await createJJ({ fs, dir });
+  await first.init({ userName: 'Somebody', userEmail: 's@example.com' });
+  const file = path.join(dir, '.jj/config.json');
+  const before = fs.readFileSync(file, 'utf8');
+  const promises = Object.create(fs.promises);
+  promises.readFile = async (place, ...rest) => {
+    if (!String(place).endsWith('.jj/config.json')) return fs.promises.readFile(place, ...rest);
+    throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+  };
+  const run = async () => (await createJJ({ fs: { ...fs, promises }, dir })).new({ message: 'x' });
+  await expect(run()).rejects.toMatchObject({ code: 'STORAGE_READ_FAILED' });
+  expect(fs.readFileSync(file, 'utf8')).toBe(before);
+});

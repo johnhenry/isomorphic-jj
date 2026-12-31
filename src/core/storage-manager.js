@@ -8,6 +8,7 @@ import { JJError } from '../utils/errors.js';
 import { KeyedMutex } from '../utils/mutex.js';
 import { isMetadataError } from '../utils/metadata-fs.js';
 import { mkdirp } from '../utils/mkdirp.js';
+import { isBusy, settled } from '../utils/settled.js';
 
 /** What a killed process leaves behind while it replaces a file. Nothing else has such a name. */
 const TEMPORARY = /\.tmp\.[0-9a-z.-]+$/i;
@@ -62,9 +63,10 @@ export class Storage {
     if (!this.undoPaths.has(path) || this.beforeImages.has(path)) return;
     let before = null;
     try {
-      before = JSON.parse(await this.fs.promises.readFile(`${this.jjDir}/${path}`, 'utf8'));
-    } catch {
-      // Missing or unreadable: there is nothing to bring back.
+      before = JSON.parse(await this.text(path));
+    } catch (error) {
+      if (isBusy(error)) throw error;
+      // Missing or damaged: there is nothing to bring back.
     }
     this.beforeImages.set(path, before);
   }
@@ -148,6 +150,12 @@ export class Storage {
     }
   }
 
+  /** @param {string} path - Relative path from .jj directory @returns {Promise<string>} */
+  text(path) {
+    const file = `${this.jjDir}/${path}`;
+    return settled(this.fs, file, () => this.fs.promises.readFile(file, 'utf8'));
+  }
+
   /**
    * Read and parse JSON file
    *
@@ -164,8 +172,7 @@ export class Storage {
     }
 
     try {
-      const content = await this.fs.promises.readFile(fullPath, 'utf8');
-      const data = JSON.parse(content);
+      const data = JSON.parse(await this.text(path));
       this.cache.set(path, data);
       this.versions.set(path, version);
       return data;
@@ -186,8 +193,9 @@ export class Storage {
    * @returns {Promise<string|null>} Different after every write, null when that is not known
    */
   async versionOf(path) {
+    const file = `${this.jjDir}/${path}`;
     try {
-      const { ino, size, mtimeMs } = await this.fs.promises.stat(`${this.jjDir}/${path}`);
+      const { ino, size, mtimeMs } = await settled(this.fs, file, () => this.fs.promises.stat(file));
       return mtimeMs === undefined ? null : `${ino} ${size} ${mtimeMs}`;
     } catch {
       return null;
@@ -213,7 +221,6 @@ export class Storage {
    * @param {Object|string} data - Data to write (object will be stringified)
    */
   async _writeLocked(path, data) {
-    await this.keepBeforeImage(path);
     const fullPath = `${this.jjDir}/${path}`;
     // Random suffix (not just a millisecond timestamp) so two concurrent
     // writes to the same path never collide on the temp filename — a
@@ -227,6 +234,7 @@ export class Storage {
     const jsonData = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
 
     try {
+      await this.keepBeforeImage(path);
       // Ensure parent directory exists
       const dirPath = fullPath.substring(0, fullPath.lastIndexOf('/'));
       await mkdirp(this.fs, dirPath);
@@ -287,7 +295,7 @@ export class Storage {
     const fullPath = `${this.jjDir}/${path}`;
 
     try {
-      const content = await this.fs.promises.readFile(fullPath, 'utf8');
+      const content = await this.text(path);
       return content
         .trim()
         .split('\n')
@@ -324,7 +332,7 @@ export class Storage {
         // Read existing content
         let existing = '';
         try {
-          existing = await this.fs.promises.readFile(fullPath, 'utf8');
+          existing = await this.text(path);
         } catch (error) {
           if (error.code !== 'ENOENT') throw error;
         }
@@ -353,7 +361,7 @@ export class Storage {
     const fullPath = `${this.jjDir}/${path}`;
 
     try {
-      await this.fs.promises.stat(fullPath);
+      await settled(this.fs, fullPath, () => this.fs.promises.stat(fullPath));
       return true;
     } catch {
       return false;

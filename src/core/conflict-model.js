@@ -18,6 +18,7 @@ import { isWorkingCopyPath } from '../utils/validation.js';
 import { entryOf, isInlineText, linkTarget } from './file-contents.js';
 import { filesAt, isAt } from './file-or-directory.js';
 import { mkdirp } from '../utils/mkdirp.js';
+import { isBusy } from '../utils/settled.js';
 
 /**
  * Conflict types supported by JJ
@@ -63,6 +64,7 @@ export class ConflictModel {
         this.fileConflicts = new Map(Object.entries(data.fileConflicts || {}));
       }
     } catch (error) {
+      if (isBusy(error)) throw error; // It is there, and must not be replaced
       // No conflicts file yet, that's fine
       this.conflicts = new Map();
       this.fileConflicts = new Map();

@@ -45,6 +45,7 @@ import { lstat, readLink } from '../utils/lstat.js';
 import { assertOwnMetadata, guardMetadata } from '../utils/metadata-fs.js';
 import { diffLines, keepSharedLines, mergeLines, unchangedLines } from '../utils/line-diff.js';
 import { mkdirp } from '../utils/mkdirp.js';
+import { isBusy, settled } from '../utils/settled.js';
 
 // Files under .jj/ whose previous content every operation records, so undo()
 // can bring it back whatever the operation was.
@@ -4020,9 +4021,21 @@ export async function createJJ(options) {
   const assertNotInitialized = async () => {
     // Not `storage`, which remembers what it has read.
     const read = (/** @type {string} */ name) =>
-      fs.promises.readFile(path.join(dir, '.jj', name), 'utf8').then(String, () => null);
-    const has = async (/** @type {string} */ name) =>
-      Boolean(await contents.lstat(path.join(dir, '.jj', name)));
+      storage.text(name).then(String, (error) => {
+        if (isBusy(error)) throw error;
+        return null;
+      });
+    const has = (/** @type {string} */ name) => {
+      const file = path.join(dir, '.jj', name);
+      const look = async () => {
+        if (await contents.lstat(file)) return true;
+        throw Object.assign(new Error(`ENOENT: ${name}`), { code: 'ENOENT' });
+      };
+      return settled(fs, file, look).catch((error) => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      });
+    };
 
     const metadata = await contents.lstat(path.join(dir, '.jj'));
     if (!metadata) return;
@@ -4103,10 +4116,13 @@ export async function createJJ(options) {
    * @returns {Promise<{ commit: string|null, gitCommit?: string }|null>}
    */
   const readHeadMark = () =>
-    fs.promises
-      .readFile(`${dir}/.jj/${GIT_HEAD_PATH}`, 'utf8')
+    storage
+      .text(GIT_HEAD_PATH)
       .then((/** @type {any} */ text) => JSON.parse(String(text)))
-      .catch(() => null);
+      .catch((error) => {
+        if (isBusy(error)) throw error;
+        return null;
+      });
 
   /** @param {any} change @returns {boolean} Whether it still has the commit it was imported with */
   const isImported = (change) => change?.commitId && change.importedCommit === change.commitId;

@@ -1,13 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Fixed
-
-- On Windows, a method could go on without the lock while another process was writing. It could then stop
-  with `STORAGE_CORRUPT` although nothing was wrong, or one process could lose what the other one did
-  ([#224](https://github.com/johnhenry/isomorphic-jj/issues/224)).
-
 ## 2.4.0 — 2026-12-31 — Sparse patterns delete files, a lock, and followHead
 
 ### Changed
