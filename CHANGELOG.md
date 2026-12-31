@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.5.0 — 2026-12-31 — Calls at the same moment keep every change, and the past as it was
 
 ### Changed
 
