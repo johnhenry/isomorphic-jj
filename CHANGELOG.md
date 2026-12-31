@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `git.clone()`, `git.fetch()` and `git.push()` wait for up to five minutes while the server sends nothing.
+  In Node.js, they failed with "Request timed out" after five seconds, which is the default of Node
+  ([#244](https://github.com/johnhenry/isomorphic-jj/issues/244)).
+
 ## 2.5.0 — 2026-12-31 — Calls at the same moment keep every change, and the past as it was
 
 ### Changed
