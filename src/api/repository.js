@@ -266,7 +266,7 @@ export async function createJJ(options) {
 
   /** Conflicts from separateFiles() that are not stored yet. @type {any[]} */
   let separated = [];
-  /** Changes from separateFiles() that need another Git commit. */
+  /** Changes that need another Git commit, as theirs has not the files of the change. */
   const repaired = new Set();
 
   /**
@@ -3873,6 +3873,7 @@ export async function createJJ(options) {
     change.commitId = commitId;
     change.gitParents = parents;
     delete change.gitTree;
+    delete change.commitIsOld;
     if (uncertain.length === 0 && tree) change.gitTree = tree;
     recommitted.add(change.changeId);
     if (uncertain.length > 0) {
@@ -4528,6 +4529,10 @@ export async function createJJ(options) {
         await baseGraph.load();
         await upgradeOnce();
         await repairOnce();
+        // A command stopped before it made their commits: the next operation does.
+        for (const change of baseGraph.nodes.values()) {
+          if (change.commitIsOld && gitBackend?.writeTree) repaired.add(change.changeId);
+        }
       },
       getChange: (/** @type {any} */ changeId) => baseGraph.getChange(changeId),
       getAllChanges: () => baseGraph.getAll(), // Alias for compatibility
@@ -4561,6 +4566,7 @@ export async function createJJ(options) {
         // It says that the commit has the files of the change. That is known again when
         // the commit is made, which a kill can prevent, and which needs the Git backend.
         delete change.gitTree;
+        if (gitBackend?.writeTree) change.commitIsOld = true;
         separateFiles(change);
         await baseGraph.updateChange(change);
         if (hooks.onUpdateChange) {
@@ -10205,7 +10211,10 @@ export async function createJJ(options) {
                 : 'a commit was made with Git that it is not on') +
               '. The branches get what was recorded before'
           );
-        } else await recordWorkingCopy();
+        } else {
+          await recordWorkingCopy();
+          if (repaired.size > 0) await finishGitSync();
+        }
 
         const allBookmarks = await bookmarks.list();
         const exportedRefs = [];
