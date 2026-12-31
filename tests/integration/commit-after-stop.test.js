@@ -10,8 +10,8 @@ import { jest } from '@jest/globals';
 import git from 'isomorphic-git';
 import { createJJ } from '../../src/index.js';
 
-// Files are slow on Windows, and each step starts over.
-const STEP = process.platform === 'win32' ? 7 : 1;
+// Files are slow on Windows and macOS, and each step starts over.
+const STEP = { win32: 7, darwin: 5 }[process.platform] || 1;
 const saved = () => `${dir}-saved`;
 let dir;
 let jj;

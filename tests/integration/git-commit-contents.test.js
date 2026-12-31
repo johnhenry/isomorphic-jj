@@ -545,7 +545,7 @@ describe('issue #82 — commits from Git and from older versions', () => {
   };
 
   it.each(['stops before it makes the commit', 'runs without Git'])(
-    'names the files when a describe() %s',
+    'makes the commit, or names the files, when a describe() %s',
     async (how) => {
       await put('a.txt', 'a');
       await jj.describe({ message: 'one' });
@@ -576,10 +576,15 @@ describe('issue #82 — commits from Git and from older versions', () => {
       await jj.status();
       expect(Object.keys((await change(one)).fileSnapshot)).toContain('new.txt');
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      expect((await jj.git.export()).mismatched).toMatchObject([
-        { changeId: one, files: ['new.txt'] },
-      ]);
-      await jj.describe({ message: 'two' });
+      if (how === 'runs without Git') {
+        expect((await jj.git.export()).mismatched).toMatchObject([
+          { changeId: one, files: ['new.txt'] },
+        ]);
+        await jj.describe({ message: 'two' });
+      } else {
+        // The export makes the commit itself (issue #214).
+        expect(await jj.git.export()).not.toHaveProperty('mismatched');
+      }
       expect(await names(one)).toEqual(['a.txt', 'new.txt']);
       expect(await jj.git.export()).not.toHaveProperty('mismatched');
       warn.mockRestore();
