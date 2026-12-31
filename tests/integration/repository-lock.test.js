@@ -127,10 +127,12 @@ it('is given back when a method fails, and is none where nothing can be written'
 
 it.each(['ENOSPC', 'EDQUOT'])('on a full disk (%s), one can read', async (code) => {
   let isFull = true;
-  const refuse = (name) => async (...args) => {
-    if (isFull) throw Object.assign(new Error(code), { code });
-    return fs.promises[name](...args);
-  };
+  const refuse =
+    (name) =>
+    async (...args) => {
+      if (isFull) throw Object.assign(new Error(code), { code });
+      return fs.promises[name](...args);
+    };
   const promises = { ...fs.promises, writeFile: refuse('writeFile'), mkdir: refuse('mkdir') };
   jj = await open({ fs: { ...fs, promises } });
   const start = Date.now();
