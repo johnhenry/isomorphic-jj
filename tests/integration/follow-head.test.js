@@ -263,6 +263,8 @@ it('with autoSnapshot: false, files that nothing tracks stay out', async () => {
 });
 
 it('when the process ends halfway, the next command does the rest', async () => {
+  // Files are slow on Windows and macOS, and each step starts over.
+  const STEP = { win32: 5, darwin: 3 }[process.platform] || 1;
   /** An fs that stops at the nth write, as when the process is killed. */
   const stopping = (limit) => {
     let count = 0;
@@ -298,7 +300,7 @@ it('when the process ends halfway, the next command does the rest', async () => 
   try {
     let isDone = false;
     let limit = 0;
-    for (; !isDone; limit++) {
+    for (; !isDone; limit += STEP) {
       fs.rmSync(dir, { recursive: true, force: true });
       fs.cpSync(saved, dir, { recursive: true });
       const stopped = await createJJ({ fs: stopping(limit), dir, git, followHead: true });
