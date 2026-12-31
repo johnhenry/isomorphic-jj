@@ -8,6 +8,7 @@ import { NOT_RECORDED, WorkingCopy } from '../core/working-copy.js';
 import { OperationLog } from '../core/operation-log.js';
 import { BookmarkStore } from '../core/bookmark-store.js';
 import { TagStore } from '../core/tag-store.js';
+import { RepositoryLock } from '../core/repository-lock.js';
 import { RevsetEngine } from '../core/revset-engine.js';
 import { ConflictModel } from '../core/conflict-model.js';
 import {
@@ -77,6 +78,8 @@ const JOINED = Symbol('joined');
  *   git.clone/fetch/push
  * @param {string|any} [options.backend] - Backend name ('isomorphic-git', 'memory') or backend instance
  * @param {boolean} [options.autoSnapshot] - Auto-snapshot the working dir before read/commit ops (default true)
+ * @param {number} [options.lockTimeout] - How long a method waits for another process that works
+ *   on the repository, in milliseconds (default 60000)
  *
  * @returns {Promise<Record<string, any>>} Initialized JJ instance
  */
@@ -124,6 +127,7 @@ export async function createJJ(options) {
   baseGraph.hasReferences = () => contents.madeReference;
   const conflicts = new ConflictModel(storage, fs, mergeDrivers, contents); // v0.5: pass registry
   const workspaces = new WorkspaceManager(storage, fs, dir);
+  const lock = new RepositoryLock(fs, dir, options.lockTimeout);
   const userConfig = new UserConfig(storage, options.author);
 
   storage.undoPaths = new Set([
@@ -4978,9 +4982,11 @@ export async function createJJ(options) {
       }
 
       const fullPath = path.join(dir, args.path);
-      await workingCopy.load();
-      assertInSparse([args.path]);
-      const track = await recordBeforeWriting(/** @type {any} */ (args));
+      const track = await lock.run(async () => {
+        await workingCopy.load();
+        assertInSparse([args.path]);
+        return await recordBeforeWriting(/** @type {any} */ (args));
+      });
 
       // Create writable stream
       const stream = fs.createWriteStream(
@@ -4991,8 +4997,10 @@ export async function createJJ(options) {
       // Track file when stream finishes
       stream.on('finish', async () => {
         try {
-          await workingCopy.load();
-          await track();
+          await lock.run(async () => {
+            await workingCopy.load();
+            await track();
+          });
         } catch (error) {
           // Silently ignore - stream already finished, file tracking is best-effort
           // (Common in tests where temp directories are cleaned up quickly)
@@ -9518,19 +9526,21 @@ export async function createJJ(options) {
         });
 
         // Record operation
-        await oplog.recordOperation({
-          timestamp: new Date().toISOString(),
-          user: await getUserOplogInfo(),
-          description: `git fetch from ${args.remote}`,
-          irreversible: 'fetched objects and remote refs stay in the Git repository',
-          parents: [],
-          view: {
-            bookmarks: {},
-            remoteBookmarks: {},
-            heads: [],
-            workingCopy: workingCopy.getCurrentChangeId(),
-          },
-        });
+        await lock.run(async () =>
+          oplog.recordOperation({
+            timestamp: new Date().toISOString(),
+            user: await getUserOplogInfo(),
+            description: `git fetch from ${args.remote}`,
+            irreversible: 'fetched objects and remote refs stay in the Git repository',
+            parents: [],
+            view: {
+              bookmarks: {},
+              remoteBookmarks: {},
+              heads: [],
+              workingCopy: workingCopy.getCurrentChangeId(),
+            },
+          })
+        );
 
         return result;
       },
@@ -9566,19 +9576,21 @@ export async function createJJ(options) {
         });
 
         // Record operation
-        await oplog.recordOperation({
-          timestamp: new Date().toISOString(),
-          user: await getUserOplogInfo(),
-          description: `git push to ${args.remote}`,
-          irreversible: 'the remote already has the pushed commits',
-          parents: [],
-          view: {
-            bookmarks: {},
-            remoteBookmarks: {},
-            heads: [],
-            workingCopy: workingCopy.getCurrentChangeId(),
-          },
-        });
+        await lock.run(async () =>
+          oplog.recordOperation({
+            timestamp: new Date().toISOString(),
+            user: await getUserOplogInfo(),
+            description: `git push to ${args.remote}`,
+            irreversible: 'the remote already has the pushed commits',
+            parents: [],
+            view: {
+              bookmarks: {},
+              remoteBookmarks: {},
+              heads: [],
+              workingCopy: workingCopy.getCurrentChangeId(),
+            },
+          })
+        );
 
         return { ...result, ...report };
       },
@@ -9723,13 +9735,15 @@ export async function createJJ(options) {
               workingCopy: workingCopy.getCurrentChangeId(),
             },
           };
-          await oplog.recordOperation(operation).catch((/** @type {any} */ error) => {
-            throw new JJError(
-              error.code ?? 'STORAGE_WRITE_FAILED',
-              `Cloned into ${fullCloneDir}, but not recorded in ${dir}: ${error.message}`,
-              { left: fullCloneDir, originalError: error }
-            );
-          });
+          await lock
+            .run(() => oplog.recordOperation(operation))
+            .catch((/** @type {any} */ error) => {
+              throw new JJError(
+                error.code ?? 'STORAGE_WRITE_FAILED',
+                `Cloned into ${fullCloneDir}, but not recorded in ${dir}: ${error.message}`,
+                { left: fullCloneDir, originalError: error }
+              );
+            });
         }
 
         return {
@@ -13828,6 +13842,46 @@ export async function createJJ(options) {
       return method.apply(this, args);
     };
   }
+
+  // One process at a time, also for the methods that only read: they record what is on disk
+  // first. Not while something goes over the network, those three lock what comes after it.
+  const network = ['clone', 'fetch', 'push'];
+  // These go on without the lock when the disk is too full for its file.
+  const reading = new Set([
+    ...['cat', 'diff', 'listFiles', 'log', 'obslog', 'read', 'show', 'stats', 'status'],
+    ...['bisect.status', 'bookmark.list', 'config.get', 'config.list', 'conflicts.list'],
+    ...['conflicts.markers', 'file.annotate', 'file.list', 'file.search', 'file.show', 'git.root'],
+    ...['operations.diff', 'operations.list', 'operations.show', 'sparse.list', 'tag.list'],
+    ...['workspace.get', 'workspace.list', 'workspace.root', 'git.remote.list'],
+  ]);
+  const withLock = (
+    /** @type {any} */ holder,
+    /** @type {string[]} */ except,
+    /** @type {string} */ space = ''
+  ) => {
+    for (const [name, method] of Object.entries(holder)) {
+      if (except.includes(name)) continue;
+      if (Object.getPrototypeOf(Object(method)) === Object.prototype) {
+        withLock(method, [], `${space}${name}.`);
+      } else if (typeof method === 'function' && method.constructor.name === 'AsyncFunction') {
+        holder[name] = async function (/** @type {any[]} */ ...args) {
+          return await lock.run(() => method.apply(this, args), reading.has(space + name));
+        };
+      }
+    }
+  };
+  for (const name of [
+    ...['bisect', 'bookmark', 'config', 'conflicts', 'file', 'git', 'operations', 'remote'],
+    ...['sparse', 'tag', 'workspace'],
+  ]) {
+    withLock(jj[name], network, `${name}.`);
+  }
+  // `branch` can be the same object as `bookmark`, and the parts of the library are not here.
+  const own = Object.entries(jj).filter(([, value]) => typeof value !== 'object');
+  const methods = Object.fromEntries(own.filter(([name]) => !name.startsWith('_')));
+  // A stream has to be with the caller before it can have an error.
+  withLock(methods, ['readStream', 'writeStream']);
+  Object.assign(jj, methods);
 
   return jj;
 }

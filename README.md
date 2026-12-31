@@ -1133,8 +1133,8 @@ repositories you point it at.
   to the same path are serialized through a path-keyed async mutex — a
   crash or a racing autosnapshot mid-write cannot leave a truncated or
   undecodable store file. Fixed in [PR #19](https://github.com/johnhenry/isomorphic-jj/pull/19) (0.2.0); scoped to
-  same-process concurrency — cross-process locking is not yet implemented
-  (see "still yours" below).
+  same-process concurrency. Between processes, a lock for the whole
+  repository does it (see "still yours" below for its limits).
 
 **What is still yours:**
 
@@ -1151,11 +1151,16 @@ repositories you point it at.
   process during every merge that touches a matching path. isomorphic-jj
   does not sandbox driver execution; treat a third-party merge driver the
   same as any other third-party code you'd `require()`.
-- **Cross-process locking is not implemented.** The same-process mutex
-  above does not protect a repository opened by two separate OS processes
-  at once (e.g. two CLI invocations, or a CLI run concurrently with a
-  long-running server process) — don't rely on isomorphic-jj to serialize
-  those for you.
+- **The limits of the lock between processes.** Each method waits until no
+  other process or instance of this library works on the repository, up to
+  `createJJ({ lockTimeout })`. Two methods that you call one after the other
+  are not one step: another process can come in between. `jj` and Git do not
+  know this lock, so do not run them on the repository at the same moment. A
+  process that does nothing for 30 seconds in the middle of a method, because
+  it is suspended or busy, counts as gone. Where `.jj` cannot be written, there
+  is no lock, and on a full disk the methods that only read go on without it.
+  `git.fetch()`, `git.push()` and `git.clone()` do not hold it while
+  they use the network.
 - **No allowlisting of untrusted repository content.** Cloning or importing
   a Git history runs its objects through the same parsing code regardless
   of whether you trust the source, matching `isomorphic-git`'s own model —
