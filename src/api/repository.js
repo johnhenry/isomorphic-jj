@@ -2203,12 +2203,13 @@ export async function createJJ(options) {
    *   modes and the submodules of its parents, merged
    */
   const isEmptyChange = async (change) => {
-    const before = await mergeParents(change.parents || [], { id: change.changeId });
+    const parents = madeFrom(change);
+    const before = await mergeParents(parents, { id: change.changeId });
     if (!isSameContent(await contentOf(change), before)) return false;
     // Without a commit, nothing can have changed a submodule.
     if (!gitBackend?.readCommitFiles || !isCommitId(change.commitId)) return true;
     const now = await commitFiles.submodulesIn(change.commitId);
-    const { submodules } = await mergeParents(change.parents || [], { complete: true });
+    const { submodules } = await mergeParents(parents, { complete: true });
     return Object.keys({ ...now, ...submodules }).every(
       (name) => now[name]?.oid === submodules[name]?.oid
     );

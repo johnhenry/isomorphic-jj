@@ -80,12 +80,16 @@ it('works for commits from Git, also with a submodule', async () => {
   put('f', 'f\n');
   run('add', 'f');
   run('commit', '-q', '-m', 'base');
+  run('branch', 'one'); // import() makes a change for each branch
   run('commit', '-q', '--allow-empty', '-m', 'empty');
+  run('branch', 'two');
   run('update-index', '--add', '--cacheinfo', `160000,${run('rev-parse', 'HEAD')},sub`);
   run('commit', '-q', '-m', 'submodule');
+  run('branch', 'three');
   run('commit', '-q', '--allow-empty', '-m', 'empty too');
   await init();
   await jj.git.import();
+  expect(await messages('all()')).toEqual(expect.arrayContaining(['base', 'submodule']));
   const found = await messages('empty()');
   expect(found).toEqual(expect.arrayContaining(['empty', 'empty too']));
   expect(found).not.toContain('base');
