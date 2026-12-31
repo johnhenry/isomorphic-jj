@@ -39,62 +39,67 @@ const init = async (jj) => {
   return jj;
 };
 
-it.each([1, 2, 3, 4, 5, 6])('random methods at the same moment (seed %i)', async (seed) => {
-  const random = randomFrom(seed);
-  const withGit = seed % 2 === 0 && { git };
-  const jj = await init(await open({ fs: unsteady(random), ...withGit }));
-  const target = jj.workingCopy.getCurrentChangeId();
-  const made = { changes: [], bookmarks: [], tags: [], files: [] };
-  const kinds = [
-    async (n) => {
-      made.changes.push((await jj.new({ message: `change ${n}` })).changeId);
-    },
-    async (n) => {
-      await jj.commit({ message: `commit ${n}` });
-    },
-    async (n) => {
-      made.bookmarks.push(`b${n}`);
-      await jj.bookmark.create({ name: `b${n}`, target });
-    },
-    async (n) => {
-      made.tags.push(`t${n}`);
-      await jj.tag.create({ name: `t${n}`, changeId: target });
-    },
-    async (n) => {
-      made.files.push(`f${n}`);
-      await jj.write({ path: `f${n}`, data: `${n}` });
-    },
-    () => jj.status(),
-    () => jj.log({ revset: 'all()' }),
-  ];
-  const before = (await jj.log({ revset: 'all()' })).length;
-  let commits = 0;
-  for (let round = 0; round < 3; round++) {
-    await Promise.all(
-      Array.from({ length: 8 }, (_, i) => {
-        const kind = Math.floor(random() * kinds.length);
-        if (kind === 1) commits++;
-        return kinds[kind](round * 8 + i);
-      })
-    );
-  }
+it.each([1, 2, 3, 4, 5, 6])(
+  'random methods at the same moment (seed %i)',
+  async (seed) => {
+    const random = randomFrom(seed);
+    const withGit = seed % 2 === 0 && { git };
+    const jj = await init(await open({ fs: unsteady(random), ...withGit }));
+    const target = jj.workingCopy.getCurrentChangeId();
+    const made = { changes: [], bookmarks: [], tags: [], files: [] };
+    const kinds = [
+      async (n) => {
+        made.changes.push((await jj.new({ message: `change ${n}` })).changeId);
+      },
+      async (n) => {
+        await jj.commit({ message: `commit ${n}` });
+      },
+      async (n) => {
+        made.bookmarks.push(`b${n}`);
+        await jj.bookmark.create({ name: `b${n}`, target });
+      },
+      async (n) => {
+        made.tags.push(`t${n}`);
+        await jj.tag.create({ name: `t${n}`, changeId: target });
+      },
+      async (n) => {
+        made.files.push(`f${n}`);
+        await jj.write({ path: `f${n}`, data: `${n}` });
+      },
+      () => jj.status(),
+      () => jj.log({ revset: 'all()' }),
+    ];
+    const before = (await jj.log({ revset: 'all()' })).length;
+    let commits = 0;
+    for (let round = 0; round < 3; round++) {
+      await Promise.all(
+        Array.from({ length: 8 }, (_, i) => {
+          const kind = Math.floor(random() * kinds.length);
+          if (kind === 1) commits++;
+          return kinds[kind](round * 8 + i);
+        })
+      );
+    }
 
-  const again = await open(withGit || {});
-  const ids = (await again.log({ revset: 'all()' })).map((change) => change.changeId);
-  expect(ids).toEqual(expect.arrayContaining(made.changes));
-  expect(ids).toHaveLength(before + made.changes.length + commits);
-  expect((await again.bookmark.list()).map(({ name }) => name).sort()).toEqual(
-    made.bookmarks.sort()
-  );
-  expect((await again.tag.list()).map(({ name }) => name).sort()).toEqual(made.tags.sort());
-  expect(await again.listFiles()).toEqual(expect.arrayContaining(made.files));
-  const operations = await again.operations.list();
-  const news = operations.filter(({ description }) => /^new change/.test(description));
-  expect(news).toHaveLength(made.changes.length);
-  // Each on top of the one before
-  const inOrder = operations.at(0).parents.length === 0 ? operations : [...operations].reverse();
-  for (let i = 1; i < inOrder.length; i++) expect(inOrder[i].parents).toEqual([inOrder[i - 1].id]);
-}, 60000);
+    const again = await open(withGit || {});
+    const ids = (await again.log({ revset: 'all()' })).map((change) => change.changeId);
+    expect(ids).toEqual(expect.arrayContaining(made.changes));
+    expect(ids).toHaveLength(before + made.changes.length + commits);
+    expect((await again.bookmark.list()).map(({ name }) => name).sort()).toEqual(
+      made.bookmarks.sort()
+    );
+    expect((await again.tag.list()).map(({ name }) => name).sort()).toEqual(made.tags.sort());
+    expect(await again.listFiles()).toEqual(expect.arrayContaining(made.files));
+    const operations = await again.operations.list();
+    const news = operations.filter(({ description }) => /^new change/.test(description));
+    expect(news).toHaveLength(made.changes.length);
+    // Each on top of the one before
+    const inOrder = operations.at(0).parents.length === 0 ? operations : [...operations].reverse();
+    for (let i = 1; i < inOrder.length; i++)
+      expect(inOrder[i].parents).toEqual([inOrder[i - 1].id]);
+  },
+  60000
+);
 
 it('undo() of methods that ran at the same moment takes back one after the other', async () => {
   const jj = await init(await open({ fs: unsteady(randomFrom(7)) }));

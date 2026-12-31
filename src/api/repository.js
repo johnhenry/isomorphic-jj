@@ -148,8 +148,7 @@ export async function createJJ(options) {
    * @param {boolean} [isReading]
    * @returns {Promise<T>}
    */
-  const alone = (method, isReading) =>
-    turns.run(() => lock.run(method, isReading), isReading);
+  const alone = (method, isReading) => turns.run(() => lock.run(method, isReading), isReading);
   const userConfig = new UserConfig(storage, options.author);
 
   storage.undoPaths = new Set([
@@ -10112,12 +10111,12 @@ export async function createJJ(options) {
             },
           };
           await alone(() => oplog.recordOperation(operation)).catch((/** @type {any} */ error) => {
-              throw new JJError(
-                error.code ?? 'STORAGE_WRITE_FAILED',
-                `Cloned into ${fullCloneDir}, but not recorded in ${dir}: ${error.message}`,
-                { left: fullCloneDir, originalError: error }
-              );
-            });
+            throw new JJError(
+              error.code ?? 'STORAGE_WRITE_FAILED',
+              `Cloned into ${fullCloneDir}, but not recorded in ${dir}: ${error.message}`,
+              { left: fullCloneDir, originalError: error }
+            );
+          });
         }
 
         return {
