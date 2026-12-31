@@ -2884,11 +2884,11 @@ export async function createJJ(options) {
    * when the checked-out change is one of them.
    *
    * @param {any} conflict
-   * @param {string|Uint8Array} content
+   * @param {string|Uint8Array|null} content - null when there is no file any more
    * @param {Record<string, any>} changeSnapshot - Gets the changes as they were
    * @param {Record<string, string>} recorded - From recordBeforeResolving()
    * @returns {Promise<() => Promise<void>>} To call when the operation is recorded: writes
-   *   the file on disk
+   *   or deletes the file on disk
    */
   const applyResolution = async (conflict, content, changeSnapshot, recorded) => {
     const name = conflict.path;
@@ -2896,13 +2896,17 @@ export async function createJJ(options) {
     const ids = await changesToResolve(conflict, entryOf(recorded, name));
     // The user's own file of that name stays, and the change gets the resolution.
     const isOnDisk = ids.has(wcId) && !workingCopy.isOwn(name);
-    if (isOnDisk) await assertCanResolve(name, recorded);
-    const entry = await contents.encode(content);
+    if (isOnDisk && content !== null) await assertCanResolve(name, recorded);
+    const entry = content === null ? null : await contents.encode(content);
     for (const changeId of ids) {
       const change = await graph.getChange(changeId);
       if (!change) continue;
       changeSnapshot[changeId] ??= structuredClone(change);
-      change.fileSnapshot = { ...(await filesOf(change)), [name]: entry };
+      const { fileSnapshot, executables } = await contentOf(change);
+      if (entry === null) {
+        change.fileSnapshot = withFilesAt(fileSnapshot, name, {});
+        change.executables = executablesWith(executables, name, []);
+      } else change.fileSnapshot = { ...fileSnapshot, [name]: entry };
       await graph.updateChange(change);
     }
     if (!isOnDisk) {
@@ -2910,7 +2914,19 @@ export async function createJJ(options) {
       return async () => {};
     }
     const tracked = new Set(await workingCopy.listFiles());
-    if (hasFromDisk(recorded, name) && !tracked.has(name)) await warnReplaced([name]);
+    const isUntracked = hasFromDisk(recorded, name) && !tracked.has(name);
+    if (entry === null) {
+      // One that is not recorded belongs to the user, and stays.
+      if (!hasFromDisk(recorded, name)) return async () => {};
+      if (isUntracked) warnRemoved([name], 'undo()');
+      return async () => {
+        const settleOwn = await watchIgnored([name]);
+        await fs.promises.unlink(path.join(dir, name));
+        await workingCopy.untrackFiles([name]);
+        await settleOwn();
+      };
+    }
+    if (isUntracked) await warnReplaced([name]);
     await workingCopy.expectFiles([name]);
     return async () => {
       const settleOwn = await watchIgnored([name]);
@@ -4662,9 +4678,22 @@ export async function createJJ(options) {
    *
    * @param {any} conflict - Conflict object
    * @param {string} strategy - Resolution strategy ('ours', 'theirs', 'union')
-   * @returns {Promise<string|Uint8Array>} Resolved content
+   * @returns {Promise<string|Uint8Array|null>} Resolved content, null when that side
+   *   deleted the file
    */
   async function _resolveWithStrategy(conflict, strategy) {
+    if (conflict.sides.versions) {
+      // From converge(): it has no left and right, which is not the same as a deleted file.
+      throw new JJError(
+        'INVALID_STRATEGY',
+        `Cannot take a side of ${conflict.path}: ` +
+          `${conflict.sides.versions.length} divergent copies have it, and none is ours or theirs`,
+        { strategy, suggestion: 'Pass the content of the file as `resolution`' }
+      );
+    }
+    const isGone = (/** @type {any} */ side) => side === undefined || side === null;
+    if (strategy === 'ours' && isGone(conflict.sides.left)) return null;
+    if (strategy === 'theirs' && isGone(conflict.sides.right)) return null;
     const ours = await sideValue(conflict.sides.left || '');
     const theirs = await sideValue(conflict.sides.right || '');
 

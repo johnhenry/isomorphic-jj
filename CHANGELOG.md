@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+
+- **Resolving a conflict to the side that deleted the file deletes it.** With `strategy: 'ours'` or
+  `'theirs'`, `conflicts.resolve()` and `conflicts.resolveAll()` left an empty file on disk and in the
+  change. *What to do:* nothing, unless you look for the empty file. `undo()` brings the file back.
+  A conflict from `converge()` has no such sides: a `strategy` throws `INVALID_STRATEGY` there now,
+  and does not empty the file. Pass its content as `resolution`
+  ([#208](https://github.com/johnhenry/isomorphic-jj/issues/208)).
+
 ### Fixed
 
 - Data loss: `conflicts.resolve()` and `conflicts.resolveAll()` replaced a file that you had put at
