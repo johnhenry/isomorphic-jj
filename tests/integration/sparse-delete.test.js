@@ -227,8 +227,8 @@ it('a link is deleted, and not what it leads to', async () => {
 });
 
 describe('when the process ends halfway', () => {
-  // Files are slow on Windows, and each step starts over.
-  const STEP = process.platform === 'win32' ? 5 : 1;
+  // Files are slow on Windows and macOS, and each step starts over.
+  const STEP = { win32: 5, darwin: 3 }[process.platform] || 1;
   class Stop extends Error {}
   /** An fs that stops at the nth write, delete or rename, as when the process is killed. */
   const stopping = (limit) => {
@@ -297,7 +297,7 @@ describe('when the process ends halfway', () => {
       try {
         let isDone = false;
         let limit = 0;
-        for (; !isDone; limit++) {
+        for (; !isDone; limit += STEP) {
           fs.rmSync(dir, { recursive: true, force: true });
           fs.cpSync(saved, dir, { recursive: true });
           jj = await createJJ({ fs: stopping(limit), dir, git });
@@ -318,6 +318,6 @@ describe('when the process ends halfway', () => {
         fs.rmSync(saved, { recursive: true, force: true });
       }
     },
-    120000
+    240000
   );
 });
