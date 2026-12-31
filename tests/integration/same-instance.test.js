@@ -68,6 +68,7 @@ it.each([1, 2, 3, 4, 5, 6])(
       },
       () => jj.status(),
       () => jj.log({ revset: 'all()' }),
+      () => jj.template.files('@'),
     ];
     const before = (await jj.log({ revset: 'all()' })).length;
     let commits = 0;
@@ -179,3 +180,76 @@ it('the names of the methods stay, and branch is bookmark', async () => {
   await bookmark.create({ name: 'x' });
   expect(await jj.branch.list()).toHaveLength(1);
 });
+
+/** What does not wait for its turn as a whole, and why. */
+const WITHOUT_TURN = {
+  ...{ 'git.clone': 'network', 'git.fetch': 'network', 'git.push': 'network' },
+  ...{ 'remote.fetch': 'network', 'remote.push': 'network' },
+  ...{ readStream: 'takes a turn at its start', writeStream: 'and at its end' },
+  ...{ addEventListener: 'events only', removeEventListener: 'too', dispatchEvent: 'too' },
+  ...{ 'template.join': 'works on its arguments', 'template.format_path': 'too' },
+};
+/** Objects that are not looked into. */
+const PARTS = [
+  // Not covered by semver, see types.d.ts
+  ...['storage', 'graph', 'workingCopy', 'oplog', 'bookmarks', 'revset', 'tags', 'conflictModel'],
+  ...['workspaces', 'userConfig', 'mergeDrivers', 'backgroundOps', 'backend'],
+  'background', // calls the methods as the user does
+  'branch', // the same as `bookmark`
+];
+
+it.each([
+  ['with Git', { git }],
+  ['without Git', {}],
+  ['with followHead', { git, followHead: true }],
+])(
+  'every method waits for its turn, or is named here (%s)',
+  async (_, options) => {
+    let open_;
+    let gate = Promise.resolve();
+    const promises = Object.create(fs.promises);
+    for (const name of Object.keys(fs.promises)) {
+      if (typeof fs.promises[name] !== 'function') continue;
+      promises[name] = async (...args) => {
+        await gate;
+        return await fs.promises[name](...args);
+      };
+    }
+    const jj = await init(await open({ fs: { ...fs, promises }, ...options, lockTimeout: 300 }));
+
+    const found = {};
+    const look = (holder, space) => {
+      for (const [name, value] of Object.entries(holder)) {
+        // With `_`: helpers of the library, not for the user
+        if (space === '' && (PARTS.includes(name) || name.startsWith('_'))) continue;
+        if (typeof value === 'function') found[space + name] = value.bind(holder);
+        else if (Object.getPrototypeOf(Object(value)).constructor.name === 'Object') {
+          look(value, `${space}${name}.`);
+        } else throw new Error(`What is ${space}${name}?`);
+      }
+    };
+    look(jj, '');
+    expect(Object.keys(found).length).toBeGreaterThan(100);
+    expect(Object.keys(found)).toEqual(expect.arrayContaining(Object.keys(WITHOUT_TURN)));
+
+    // One is at work, and cannot go on.
+    gate = new Promise((resolve) => (open_ = resolve));
+    const working = jj.new({ message: 'slow' });
+    const others = Object.entries(found).filter(([name]) => !(name in WITHOUT_TURN));
+    const answers = await Promise.all(
+      others.map(async ([name, method]) => {
+        const nothing = new Promise((resolve) => setTimeout(resolve, 5000, 'no answer'));
+        const answer = (async () => method())().then(
+          () => 'did not wait',
+          (error) => (/of this instance/.test(error.message) ? 'waited' : error.message)
+        );
+        return [name, await Promise.race([answer, nothing])];
+      })
+    );
+    open_();
+    await working;
+    expect(answers.filter(([, answer]) => answer !== 'waited')).toEqual([]);
+    expect(await jj.log({ revset: 'all()' })).toHaveLength(2);
+  },
+  30000
+);

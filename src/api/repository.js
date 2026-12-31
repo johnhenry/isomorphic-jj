@@ -14319,7 +14319,7 @@ export async function createJJ(options) {
     ...['conflicts.list', 'conflicts.markers'],
     ...['file.annotate', 'file.list', 'file.search', 'file.show', 'git.root'],
     ...['operations.at', 'operations.diff', 'operations.list', 'operations.show'],
-    ...['sparse.list', 'tag.list'],
+    ...['sparse.list', 'tag.list', 'template.files'],
     ...['workspace.get', 'workspace.list', 'workspace.root', 'git.remote.list'],
   ]);
   // Outside of all but the lock, as `@` is another change after it. undo(), redo() and
@@ -14377,20 +14377,35 @@ export async function createJJ(options) {
   // The caller gets `instance`, whose methods wait for their turn. From here on `jj` is another
   // object for the methods in this file: what they call belongs to their own turn. Waiting for
   // another one there would never end.
-  const network = ['clone', 'fetch', 'push'];
+  //
+  // Every function gets this unless it is named here, so that a new one cannot be forgotten.
+  // Whether one is `async` does not tell: a bundler can compile that away.
+  const withoutTurn = [
+    ...['git.clone', 'git.fetch', 'git.push', 'remote.fetch', 'remote.push'],
+    // A stream has to be with the caller before it can have an error.
+    ...['readStream', 'writeStream'],
+    // These have nothing to do with the repository, and no promise.
+    ...['addEventListener', 'dispatchEvent', 'removeEventListener'],
+    ...['template.format_path', 'template.join'],
+    // The parts of the library, which the methods use in their turn.
+    ...['backend', 'backgroundOps', 'bookmarks', 'conflictModel', 'graph', 'mergeDrivers'],
+    ...['oplog', 'revset', 'storage', 'tags', 'userConfig', 'workingCopy', 'workspaces'],
+    'background', // calls the methods as the user does
+    'branch', // the same as `bookmark`
+  ];
   /**
    * @param {any} holder - Its methods get the lock and the turns
-   * @param {string[]} except
    * @param {string} [space]
    * @returns {any} The same for the methods in this file, without the turns
    */
-  const withLock = (holder, except, space = '') => {
+  const withLock = (holder, space = '') => {
     const inner = Object.create(holder);
-    for (const [name, method] of Object.entries(holder)) {
-      if (except.includes(name)) continue;
+    for (const name of Object.keys(holder)) {
+      if (withoutTurn.includes(space + name) || (space === '' && name.startsWith('_'))) continue;
+      const method = holder[name];
       if (Object.getPrototypeOf(Object(method)) === Object.prototype) {
-        inner[name] = withLock(method, [], `${space}${name}.`);
-      } else if (typeof method === 'function' && method.constructor.name === 'AsyncFunction') {
+        inner[name] = withLock(method, `${space}${name}.`);
+      } else if (typeof method === 'function') {
         const isReading = reading.has(space + name);
         const locked = async (/** @type {any[]} */ ...args) =>
           await lock.run(() => method.apply(inner, args), isReading);
@@ -14401,20 +14416,7 @@ export async function createJJ(options) {
     }
     return inner;
   };
-  /** @type {Record<string, any>} */
-  const spaces = {};
-  for (const name of [
-    ...['bisect', 'bookmark', 'config', 'conflicts', 'file', 'git', 'operations', 'remote'],
-    ...['sparse', 'tag', 'workspace'],
-  ]) {
-    spaces[name] = withLock(instance[name], network, `${name}.`);
-  }
-  // `branch` is the same object as `bookmark`, and the parts of the library are not here.
-  // A stream has to be with the caller before it can have an error.
-  const others = Object.entries(instance)
-    .filter(([name, value]) => typeof value === 'object' || name.startsWith('_'))
-    .map(([name]) => name);
-  jj = Object.assign(withLock(instance, ['readStream', 'writeStream', ...others]), spaces);
+  jj = withLock(instance);
 
   return instance;
 }

@@ -64,6 +64,10 @@ Create a new JJ repository instance. This is the primary entry point for all iso
 
 **Returns**: `Promise<JJ>`
 
+The parts of the library on the instance, such as `jj.graph` and `jj.workingCopy`, are internal. Their
+methods do not wait for the methods that are at work: `jj.graph.load()` in the middle of one can lose a
+change. Use `log()`, `show()` and `status()`.
+
 The JJ instance provides access to all repository operations through organized namespaces:
 - Core operations: `init()`, `status()`, `log()`, `show()`, `diff()`, `describe()`, `commit()`, etc.
 - `bookmark.*` - Bookmark management
