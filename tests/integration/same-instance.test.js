@@ -162,8 +162,7 @@ it('a stream waits for the methods before it, and those after it wait for it', a
       jj.new({ message: 'b' }),
     ]);
     await new Promise((resolve) => stream.end('text', resolve));
-    const { added, modified } = await jj.status();
-    expect([...added, ...modified]).toContain('big.txt'); // which of them depends on `b`
+    expect(await jj.listFiles()).toContain('big.txt');
     expect(await jj.read({ path: 'big.txt' })).toBe('text');
     expect(await jj.log({ revset: 'all()' })).toHaveLength(3);
   }
