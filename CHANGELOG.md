@@ -23,8 +23,8 @@
     `Map`s. `children` of `show()` are change IDs, not changes. `good` and `bad` of `bisect` are arrays.
   - `Bookmark` had `target` for `changeId`. `RepositoryStats`, `UndoResult`, `Workspace` (`active`) and the
     result of `obslog()` had fields that were never there. `Status.conflicts` are objects, not paths.
-    `absorbed` and `wouldAbsorb` are booleans, not arrays. `Bookmark.remote` is `null` for a local one, and `changeId` of a
-    workspace can be `null`.
+    `absorbed` and `wouldAbsorb` are booleans, not arrays. `Bookmark.remote` is `null` for a local one, and
+    `changeId` of a workspace can be `null`.
   - `workspace.get()` takes the ID itself, and throws for one that is not there. `operations.at()` gives an
     object with `log()` and `status()` only, and `log()` takes no options.
   - Methods that were typed `void` return something: `edit()`, `abandon()`, `unabandon()`, `git.fetch()`,
