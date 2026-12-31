@@ -724,6 +724,35 @@ describe('a repository of 1.15.0', () => {
     expect(changes).toEqual({ [R]: { k: 'private R\n' }, [S]: { k: 'private too\n' } });
   });
 
+  test('log() and show() work when nothing can be written (issue #147)', async () => {
+    const files = () =>
+      fs
+        .readdirSync(at('.jj'), { recursive: true })
+        .filter((name) => fs.statSync(at(`.jj/${name}`)).isFile())
+        .map((name) => [name, fs.readFileSync(at(`.jj/${name}`), 'latin1')]);
+    const was = files();
+    const refuse = async (name) => {
+      throw Object.assign(new Error(`EROFS: read-only file system, '${name}'`), { code: 'EROFS' });
+    };
+    const writers = ['writeFile', 'mkdir', 'rename', 'unlink', 'appendFile', 'rm', 'rmdir'];
+    const readOnly = {
+      ...fs,
+      promises: { ...fs.promises, ...Object.fromEntries(writers.map((name) => [name, refuse])) },
+    };
+    const reader = await createJJ({ fs: readOnly, dir, git, http: {} });
+    expect((await reader.log()).length).toBeGreaterThan(2);
+    expect((await reader.show({ change: S })).fileSnapshot.k).toBeUndefined();
+    expect(await reader.bookmark.list()).toBeDefined();
+    await expect(reader.describe({ message: 'x' })).rejects.toMatchObject({
+      code: 'STORAGE_WRITE_FAILED',
+    });
+    expect(files()).toEqual(was);
+    // And later, where it can.
+    await jj.describe({ message: 'O' });
+    expect(await recorded('k', S)).toBeUndefined();
+    expect(Object.keys(JSON.parse(fs.readFileSync(at(LEFT_OUT), 'utf8')).changes)).toEqual([R, S]);
+  });
+
   test('it is changed later when it is opened without Git first', async () => {
     const plain = await createJJ({ fs, dir });
     await plain.describe({ message: 'without Git' });
@@ -754,4 +783,35 @@ describe('a repository of 1.15.0', () => {
     await jj.describe({ message: 'later' });
     expect(await inGit('private')).toBe(false);
   });
+});
+
+test('without Git, a file of 1.15.0 stays that was tracked before a rule named it (issue #148)', async () => {
+  dir = path.join(base, 'plain');
+  fs.mkdirSync(dir);
+  const plain = await createJJ({ fs, dir });
+  await plain.init({ userName: 'T', userEmail: 't@example.com' });
+  const ids = [];
+  const add = async (files, parents) => {
+    if (ids.length > 0) await plain.new({ parents });
+    for (const [name, data] of Object.entries(files)) await plain.write({ path: name, data });
+    ids.push((await plain.describe({ message: 'x' })).changeId);
+  };
+  await add({ k: 'tracked\n' }, []);
+  await add({ '.gitignore': '.jj/\nk\nsecret\n' }, [ids[0]]);
+  await add({ w: 'w' }, [ids[1]]);
+  const graphFile = at('.jj/repo/store/graph.json');
+  const graph = JSON.parse(fs.readFileSync(graphFile, 'utf8'));
+  delete graph.snapshotFormat;
+  // The children come first in the file, and 1.15.0 recorded ignored files too.
+  graph.changes = Object.fromEntries(Object.entries(graph.changes).reverse());
+  for (const id of ids.slice(1)) graph.changes[id].fileSnapshot.secret = 'private\n';
+  fs.writeFileSync(graphFile, JSON.stringify(graph));
+
+  const later = await createJJ({ fs, dir });
+  await later.log();
+  for (const id of ids) {
+    const { fileSnapshot } = await later.graph.getChange(id);
+    expect(fileSnapshot.k).toBe('tracked\n');
+    expect(fileSnapshot.secret).toBeUndefined();
+  }
 });
