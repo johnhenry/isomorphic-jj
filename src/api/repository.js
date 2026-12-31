@@ -4409,6 +4409,15 @@ export async function createJJ(options) {
         suggestion: 'Use "ours", "theirs", or "union"',
       });
     }
+    if (conflict.sides?.versions) {
+      // From converge(): it has no left and right, which is not the same as a deleted file.
+      throw new JJError(
+        'INVALID_STRATEGY',
+        `Cannot take a side of ${conflict.path}: ` +
+          `${conflict.sides.versions.length} divergent copies have it, and none is ours or theirs`,
+        { strategy, suggestion: 'Pass the content of the file as `resolution`' }
+      );
+    }
     if (strategy !== 'union') return;
     const refuse = (/** @type {string} */ because) => {
       throw new JJError(

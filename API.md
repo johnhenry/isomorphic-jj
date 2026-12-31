@@ -2133,7 +2133,7 @@ words, pass it as bytes: `resolution: new TextEncoder().encode('ours')`. Or writ
 
 `'union'` puts the text of `theirs` after that of `ours`. It throws `INVALID_STRATEGY`, and changes
 nothing, when that cannot work: for a file that is not text, when one side deleted the file, and for
-a conflict of type `path`.
+a conflict of type `path`. A conflict from `converge()` has no sides, so all three throw that there.
 
 **Returns**: `Promise<{ resolved: boolean }>`
 
