@@ -1033,29 +1033,6 @@ await jj.restore({ from: 'main', removeExtra: true });
 
 ---
 
-### `jj.duplicate(options)`
-Create a copy of changes.
-
-**CLI equivalent**: `jj duplicate`
-
-**Parameters**:
-```typescript
-{
-  changeId?: string | string[];  // Changes to duplicate (default: "@")
-}
-```
-
-**Returns**: `Promise<{ changeIds: string[] }>`
-
-**Example**:
-```javascript
-// Duplicate current change
-const result = await jj.duplicate();
-console.log(`Created duplicate: ${result.changeIds[0]}`);
-```
-
----
-
 ### `jj.parallelize(options)`
 Make changes siblings (parallel branches).
 
