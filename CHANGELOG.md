@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.4.0 — 2026-12-31 — Sparse patterns delete files, a lock, and followHead
 
 ### Changed
 
@@ -21,10 +21,14 @@
 - **`conflicts.resolve({ resolution: 'ours' })` picks that side**, and so do `'theirs'` and `'union'`, as
   API.md said. It wrote the word into the file. *What to do:* for a file whose whole content is one of
   these words, pass it as bytes, `resolution: new TextEncoder().encode('ours')`, or write the file and
-  call `conflicts.markResolved()` ([#209](https://github.com/johnhenry/isomorphic-jj/issues/209)).
+  call `conflicts.markResolved()`. A word with another `strategy` throws `INVALID_ARGUMENT` ([#209](https://github.com/johnhenry/isomorphic-jj/issues/209)).
 - **`'union'` refuses a conflict where one side deleted the file**, with `INVALID_STRATEGY`. It took the
   other side. In `conflicts.resolveAll()`, such a conflict stays open, with a warning. *What to do:* use
   `'ours'` or `'theirs'` for these ([#209](https://github.com/johnhenry/isomorphic-jj/issues/209)).
+- **`empty()` in a revset has the changes that do nothing**, as in `jj`: those with the files of their
+  parent, or of the merge of their parents. It had every change that was made here, and `stats()` counted
+  the same ones. *What to do:* look at commands that use `empty()` or `~empty()`, as they get other changes
+  ([#215](https://github.com/johnhenry/isomorphic-jj/issues/215)).
 - `duplicate()` throws `INVALID_ARGUMENT` for a name that it does not know, before it makes anything.
 
 ### Added
@@ -58,6 +62,8 @@
 - When a command stopped halfway, the Git commit of a change could stay without the files of the
   change, and `git.export()` put a branch on it. The next command, or `git.export()`, makes the commit
   now ([#214](https://github.com/johnhenry/isomorphic-jj/issues/214)).
+- `prev()` returned the new change as `from`. It is the one that was checked out before
+  ([#216](https://github.com/johnhenry/isomorphic-jj/issues/216)).
 
 ### Documentation
 

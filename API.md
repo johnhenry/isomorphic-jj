@@ -2152,7 +2152,8 @@ and `resolveAll()` prints a warning and resolves the others.
 `resolution` is the content of the file, except for the words `'ours'`, `'theirs'` and `'union'`:
 these pick the side, exactly as `strategy` does. For a file whose whole content is one of these
 words, pass it as bytes: `resolution: new TextEncoder().encode('ours')`. Or write the file with
-`jj.write()`, and call `conflicts.markResolved()`.
+`jj.write()`, and call `conflicts.markResolved()`. One of these words with another word as
+`strategy` throws `INVALID_ARGUMENT`.
 
 `'union'` puts the text of `theirs` after that of `ours`. It throws `INVALID_STRATEGY`, and changes
 nothing, when that cannot work: for a file that is not text, when one side deleted the file, and for
@@ -2540,7 +2541,7 @@ Revsets are powerful query expressions for selecting changes. All methods that a
 |--------|-------------|---------|
 | `author(pattern)` | Changes by author | `author("alice")` |
 | `description(pattern)` | Changes matching description | `description("fix")` |
-| `empty()` | Empty changes (no file changes) | `empty()` |
+| `empty()` | Changes with the files of their parent, or of the merge of their parents | `empty()` |
 | `mine()` | Changes by current user | `mine()` |
 | `merge()` | Merge changes | `merge()` |
 | `file(pattern)` | Changes modifying files | `file("src/**/*.js")` |

@@ -401,6 +401,12 @@ export class RevsetEngine {
     this.bookmarkStore = bookmarkStore;
     this.tagStore = tagStore;
     this.oplog = oplog;
+    /**
+     * For `empty()`. createJJ() sets one that compares the files with those of the parents.
+     *
+     * @type {(change: any) => boolean|Promise<boolean>}
+     */
+    this.isEmptyChange = (change) => change.tree === '0000000000000000000000000000000000000000';
   }
 
   /**
@@ -1512,18 +1518,16 @@ export class RevsetEngine {
   }
 
   /**
-   * Filter empty changes (v0.2)
+   * Changes that do nothing: they have the files of their parents, merged (v0.2)
    *
    * @returns {Promise<Array<string>>} Array of empty change IDs
    */
   async filterEmpty() {
-    await this.graph.load();
-    const all = this.graph.getAll();
-
-    // A change is empty if it has an empty tree (placeholder for now)
-    return all
-      .filter((c) => c.tree === '0000000000000000000000000000000000000000')
-      .map((c) => c.changeId);
+    const empty = [];
+    for (const changeId of await this.evaluateFunctionCall('all', '')) {
+      if (await this.isEmptyChange(await this.graph.getChange(changeId))) empty.push(changeId);
+    }
+    return empty;
   }
 
   /**
