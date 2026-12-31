@@ -10,6 +10,10 @@
   together. *What to do:* nothing. A method that waits throws `LOCKED` when another one of the instance
   works for longer than `lockTimeout`, 60 seconds unless you set it, as it does for another process
   ([#227](https://github.com/johnhenry/isomorphic-jj/issues/227)).
+- **`init()` takes the lock of the repository too.** When two processes ran `init()` at the same moment,
+  the slower one could write over what was committed after the first, without an error. Now one of them
+  makes the repository, and the other one waits and throws `ALREADY_INITIALIZED`
+  ([#226](https://github.com/johnhenry/isomorphic-jj/issues/226)).
 
 ## 2.4.0 — 2026-12-31 — Sparse patterns delete files, a lock, and followHead
 
