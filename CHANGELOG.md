@@ -5,7 +5,8 @@
 ### Fixed
 
 - `git.clone()`, `git.fetch()` and `git.push()` wait for up to five minutes while the server sends nothing.
-  In Node.js, they failed with "Request timed out" after five seconds, which is the default of Node
+  In Node.js, they failed with "Request timed out" after five seconds, which is the default of Node.
+  Without a connection, they fail after 30 seconds, and the error names the host
   ([#244](https://github.com/johnhenry/isomorphic-jj/issues/244)).
 - One `undo()` takes back one operation, also when another process or instance worked on the repository
   in between. It could take back several, as a new operation named an old one as its parent. A log that
