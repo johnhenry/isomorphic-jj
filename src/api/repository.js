@@ -2913,7 +2913,7 @@ export async function createJJ(options) {
    *
    * @param {Array<any>} ops - Full chronological operation list (oplog.list())
    * @param {any} landingOp - The operation whose resulting state to recompute
-   * @returns {{
+   * @returns {Promise<{
    *   changeSnapshotToApply: Record<string, any>,
    *   fileSnapshot: Record<string, string>|undefined,
    *   untracked: string[], own: Record<string, any>,
@@ -2923,7 +2923,7 @@ export async function createJJ(options) {
    *   conflictsSnapshot: any,
    *   stateBefore: Record<string, any>,
    *   createdChanges: string[],
-   * }}
+   * }>}
    */
   const computeGraphReversal = async (/** @type {any[]} */ ops, /** @type {any} */ landingOp) => {
     const landingIndex = ops.findIndex((op) => op.id === landingOp.id);
