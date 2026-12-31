@@ -125,7 +125,9 @@ it('waits for a server that is silent for longer than Node does', async () => {
   delay = 6000;
   await jj.git.clone({ url, dir: 'copy' });
   expect(subjects()).toEqual(['c3', 'c2', 'c1']);
-  await (await openCopy()).git.fetch({ remote: 'origin' });
+  const cloned = await openCopy();
+  await cloned.status();
+  await cloned.git.fetch({ remote: 'origin' });
 
   // A limit of the caller comes first.
   const request = (args) => http.request({ ...args, fetchOptions: { timeout: 1000 } });
