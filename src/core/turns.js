@@ -10,13 +10,13 @@
 
 import { JJError } from '../utils/errors.js';
 
-/** The longest time that setTimeout() can wait. */
-const LONGEST = 2 ** 31 - 1;
+/** How long one look at the others waits, in milliseconds. */
+const STEP = 1000;
 
 /**
  * @typedef {{ isReading: boolean, start: () => void }} Turn
  * @typedef {{ waiting: Turn[], reading: number, isAlone: boolean, isOver: boolean,
- *   since: number }} Level
+ *   started: number }} Level
  */
 
 export class Turns {
@@ -30,7 +30,7 @@ export class Turns {
 
   /** @returns {Level} */
   open() {
-    const level = { waiting: [], reading: 0, isAlone: false, isOver: false, since: Date.now() };
+    const level = { waiting: [], reading: 0, isAlone: false, isOver: false, started: 0 };
     this.levels.push(level);
     return level;
   }
@@ -92,11 +92,20 @@ export class Turns {
           resolve();
         },
       };
+      let left = this.timeout;
+      let { started } = level;
+      const step = Math.min(STEP, this.timeout / 10);
       const look = () => {
         // Others that wait too are not in the way as long as one after the other gets its turn.
-        const left = level.since + this.timeout - Date.now();
+        if (level.started !== started) {
+          ({ started } = level);
+          left = this.timeout;
+        }
+        // Like the lock of the repository, this counts its own steps and not the clock, which
+        // goes on when the machine sleeps, or is too busy for the method that is at work.
         if (left > 0) {
-          timer = setTimeout(look, Math.min(left, LONGEST));
+          left -= step;
+          timer = setTimeout(look, step);
           return;
         }
         level.waiting.splice(level.waiting.indexOf(turn), 1);
@@ -109,7 +118,6 @@ export class Turns {
           })
         );
       };
-      if (level.waiting.length === 0) level.since = Date.now();
       level.waiting.push(turn);
       this.next(level);
       if (level.waiting.includes(turn)) look();
@@ -122,7 +130,7 @@ export class Turns {
       const [{ isReading, start }] = level.waiting;
       if (!isReading && level.reading > 0) return;
       level.waiting.shift();
-      level.since = Date.now();
+      level.started++;
       if (isReading) level.reading++;
       else level.isAlone = true;
       start();
