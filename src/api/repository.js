@@ -4402,6 +4402,15 @@ export async function createJJ(options) {
    *   deleted the file
    */
   async function _resolveWithStrategy(conflict, strategy) {
+    if (conflict.sides.versions) {
+      // From converge(): it has no left and right, which is not the same as a deleted file.
+      throw new JJError(
+        'INVALID_STRATEGY',
+        `Cannot take a side of ${conflict.path}: ` +
+          `${conflict.sides.versions.length} divergent copies have it, and none is ours or theirs`,
+        { strategy, suggestion: 'Pass the content of the file as `resolution`' }
+      );
+    }
     const isGone = (/** @type {any} */ side) => side === undefined || side === null;
     if (strategy === 'ours' && isGone(conflict.sides.left)) return null;
     if (strategy === 'theirs' && isGone(conflict.sides.right)) return null;

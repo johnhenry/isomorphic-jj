@@ -15,6 +15,7 @@
  * converge().
  */
 
+import { jest } from '@jest/globals';
 import { createJJ } from '../../src/index.js';
 import { MockFS } from '../fixtures/mock-fs.js';
 
@@ -185,6 +186,38 @@ describe('issue #32 — converge() resolves divergent copies', () => {
 
       // Unresolved — still divergent, all three copies remain.
       expect(jj.graph.getDivergentSiblings(primaryChange.changeId)).toHaveLength(3);
+    });
+
+    it('takes no side of an N-way conflict, and does not delete the file', async () => {
+      await jj.write({ path: 'file.txt', data: 'base\n' });
+      await jj.describe({ message: 'root' });
+      const base = await currentId();
+      const { changeId } = await jj.new({ parents: [base] });
+      await jj.write({ path: 'file.txt', data: 'primary\n' });
+      await jj.describe({ message: 'primary' });
+      await makeDivergent(changeId, {
+        commitId: 'aaaa0000'.repeat(5),
+        parents: [base],
+        fileSnapshot: { 'file.txt': 'copy\n' },
+      });
+      const { conflicts } = await jj.converge({ changeId });
+      const [{ conflictId }] = conflicts;
+
+      for (const strategy of ['ours', 'theirs', 'union']) {
+        await expect(jj.conflicts.resolve({ conflictId, strategy })).rejects.toMatchObject({
+          code: 'INVALID_STRATEGY',
+          message: expect.stringContaining('divergent'),
+        });
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        expect(await jj.conflicts.resolveAll({ strategy })).toEqual({ resolved: 0, total: 1 });
+        expect(warn.mock.calls.join()).toContain('divergent');
+        warn.mockRestore();
+        expect(await jj.read({ path: 'file.txt' })).toBe('primary\n');
+        expect(await jj.conflicts.list()).toMatchObject([{ conflictId, resolved: false }]);
+      }
+      await jj.conflicts.resolve({ conflictId, resolution: 'both\n' });
+      expect(await jj.read({ path: 'file.txt' })).toBe('both\n');
+      expect(await jj.conflicts.list()).toEqual([]);
     });
 
     it('cleanly resolves two copies that touch disjoint files, keeping both changes', async () => {
