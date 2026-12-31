@@ -9,6 +9,17 @@ import { generateOperationId } from '../utils/id-generation.js';
 
 const LOG_PATH = 'repo/op_log/oplog.jsonl';
 
+/**
+ * How the operations are described that leave the working copy where it is, and that recorded it
+ * from memory up to 2.5.0. Every other process could have moved it by then (issue #245).
+ */
+export const STAYS =
+  /^(bookmark|tag|git (remote|fetch|push)|abandon operation|mark conflict|\w+ (\d+ stale )?workspace) ?/;
+
+/** Those that can move it, and always knew where it was. undo() and redo() too. */
+export const MOVES =
+  /^(new change|commit change|edit change|abandon change|squash|restore to operation|follow Git HEAD|initialize|git clone)/;
+
 export class OperationLog {
   /**
    * @param {Storage} storage - Storage manager instance
@@ -48,9 +59,38 @@ export class OperationLog {
       if (operation.parents?.[0] !== parents[0]) this.relinked.add(operation.id);
       operation.parents = parents;
     });
+
+    this.correct(lines);
     this.operations = lines;
     this.headOperationId = lines.length > 0 ? lines[lines.length - 1].id : null;
     this.version = version;
+  }
+
+  /**
+   * Up to 2.5.0, some operations recorded an older working copy, when another process had moved
+   * it (issue #245). It is the one of the operation before then.
+   *
+   * @param {any[]} lines
+   */
+  correct(lines) {
+    // One that was abandoned may have moved it, so nothing before that is sure.
+    const abandoned = lines.map((op) => Boolean(op.metadata?.abandonedOperation)).lastIndexOf(true);
+    const earlier = new Set();
+    /** Where it is, if that is sure. @type {string|undefined} */
+    let known;
+    lines.forEach(({ view, description, eventType }, i) => {
+      if (!view) return;
+      const isSure = i > abandoned && (eventType || MOVES.test(description));
+      if (!isSure && view.workingCopy !== known) {
+        const isOld = known && STAYS.test(description) && earlier.has(view.workingCopy);
+        if (isOld) view.workingCopy = known;
+        // A merge() by an instance that knew an older one moved it back there, but only when it
+        // added files. So nobody can tell until the next one that is sure.
+        else known = undefined;
+      }
+      if (isSure) known = view.workingCopy;
+      earlier.add(view.workingCopy);
+    });
   }
 
   /**
