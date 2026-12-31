@@ -17,6 +17,12 @@
   that nothing tracks with `autoSnapshot: false`, stays, and so does the conflict: `resolve()` throws
   `FILE_RESTORE_FAILED` ([#206](https://github.com/johnhenry/isomorphic-jj/issues/206)).
 
+### Documentation
+
+- API.md had wrong options for `conflicts.resolve()` and `conflicts.markers()`, and two methods that do
+  not exist, `conflicts.get()` and `conflicts.resolveMany()`. The error of `jj.resolve()` named them too
+  ([#209](https://github.com/johnhenry/isomorphic-jj/issues/209)).
+
 ## 2.3.0 — 2026-12-31 — Undo, sparse patterns and conflicts as in jj
 
 ### Changed
