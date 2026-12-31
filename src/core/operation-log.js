@@ -73,14 +73,14 @@ export class OperationLog {
    * @param {any[]} lines
    */
   correct(lines) {
-    // Not before an abandoned one, which may have moved it.
+    // One that was abandoned may have moved it, so nothing before that is sure.
     const abandoned = lines.map((op) => Boolean(op.metadata?.abandonedOperation)).lastIndexOf(true);
     const earlier = new Set();
     /** Where it is, if that is sure. @type {string|undefined} */
     let known;
     lines.forEach(({ view, description, eventType }, i) => {
       if (!view) return;
-      const isSure = i <= abandoned || eventType || MOVES.test(description);
+      const isSure = i > abandoned && (eventType || MOVES.test(description));
       if (!isSure && view.workingCopy !== known) {
         const isOld = known && STAYS.test(description) && earlier.has(view.workingCopy);
         if (isOld) view.workingCopy = known;

@@ -184,6 +184,7 @@ describe('an operation that recorded an old working copy', () => {
   it.each([
     'merge side',
     'mark conflict conflict-1 as resolved',
+    'abandon operation 0',
     'git fetch from origin',
     'git push to origin',
     'add workspace at /w',
@@ -199,6 +200,7 @@ describe('an operation that recorded an old working copy', () => {
     const old = lines.find((line) => line.description === 'tag set stale');
     old.description = description;
     old.view.workingCopy = ids.b;
+    if (description.startsWith('abandon')) old.metadata = { abandonedOperation: '0' };
     fs.writeFileSync(logFile(), lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
 
     jj = await open();
