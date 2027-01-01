@@ -15,6 +15,8 @@
   be written, everything is as before ([#221](https://github.com/johnhenry/isomorphic-jj/issues/221)).
 - When `init()` is killed, it does not leave half of `.git/HEAD`, `.git/config` or `.gitignore`. With half a
   `.git/HEAD`, the next `init()` failed. The next one also keeps what `config.set()` wrote in between.
+- The type of `files` in a conflict between a file and a directory is an object of entries by path, as it
+  always was at run time. It was `string`.
 
 ## 2.5.1 — 2026-12-31 — One undo() takes back one operation, also with several processes
 
