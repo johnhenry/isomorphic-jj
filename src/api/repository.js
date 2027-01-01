@@ -10241,7 +10241,13 @@ export async function createJJ(options) {
         // Make a repository of it, on top of the commit that is checked out
         try {
           // A backend that was passed in belongs to this directory.
-          const clone = await createJJ({ ...options, git, backend: 'git', dir: fullCloneDir });
+          const clone = await createJJ({
+            ...options,
+            .../** @type {any} */ ({ hooks: undefined }), // It has warned already
+            git,
+            backend: 'git',
+            dir: fullCloneDir,
+          });
           await clone.git.init({ userName: user?.name, userEmail: user?.email });
         } catch (error) {
           throw new JJError(

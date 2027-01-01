@@ -76,27 +76,22 @@ console.log('━━━━━━━━━━━━━━━━━━━━━━�
 const events = [];
 const eventLog = (name, detail) => events.push({ name, detail, time: Date.now() });
 
-// Pre-commit validation hook
-jj.addEventListener('pre-commit', (e) => {
-  eventLog('pre-commit', { description: e.detail.description });
-  console.log(`  🔍 Pre-commit hook: Validating "${e.detail.description}"`);
+// Before a description is changed. event.preventDefault() would stop it
+jj.addEventListener('change:updating', (e) => {
+  const { message = '' } = e.detail;
+  eventLog('change:updating', { message });
+  console.log(`  🔍 Validating "${message}"`);
 
-  // Example: Prevent commits with "WIP" in message to main
-  if (e.detail.description.includes('WIP')) {
+  // Example: warn about "WIP" in the message
+  if (message.includes('WIP')) {
     console.log('     ⚠️  Warning: WIP commit detected');
   }
 });
 
-// Post-commit notification hook
-jj.addEventListener('post-commit', (e) => {
-  eventLog('post-commit', { changeId: e.detail.changeId });
-  console.log(`  ✓ Post-commit hook: Change ${e.detail.changeId.slice(0, 8)} committed`);
-});
-
-// Merge conflict notification
-jj.addEventListener('merge:conflict', (e) => {
-  eventLog('merge:conflict', { path: e.detail.path });
-  console.log(`  ⚔️  Conflict detected: ${e.detail.path}`);
+// After that
+jj.addEventListener('change:updated', (e) => {
+  eventLog('change:updated', { changeId: e.detail.changeId });
+  console.log(`  ✓ Change ${e.detail.changeId.slice(0, 8)} updated`);
 });
 
 // Custom merge driver failure tracking
@@ -106,9 +101,8 @@ jj.addEventListener('driver:failed', (e) => {
 });
 
 console.log('✓ Event listeners registered');
-console.log('  • pre-commit: Validation and linting');
-console.log('  • post-commit: Notifications and CI triggers');
-console.log('  • merge:conflict: Conflict tracking');
+console.log('  • change:updating: Validation and linting');
+console.log('  • change:updated: Notifications and CI triggers');
 console.log('  • driver:failed: Custom merge driver monitoring\n');
 
 // ============================================================================
