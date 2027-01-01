@@ -904,6 +904,8 @@ console.log('  • No longer in a linear stack\n');
 // next() and prev() - navigation
 console.log('🔹 next() / prev() - Navigate Between Changes\n');
 await jj.edit({ changeId: p1.changeId });
+await jj.new({ message: 'On top of branch 1' });
+await jj.edit({ changeId: p1.changeId });
 console.log(`Current: ${p1.changeId.slice(0, 8)} (Parallel branch 1)`);
 
 const nextResult = await jj.next();
