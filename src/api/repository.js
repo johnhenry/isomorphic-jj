@@ -8306,6 +8306,9 @@ export async function createJJ(options) {
         ...(await conflictsIn(destChangeId)),
       ].filter((conflict) => !conflict.files);
 
+      let newWorkingCopyId = currentWorkingCopyId;
+      /** @type {any} */
+      let newChangeToCheckOut = null;
       /** @type {any} */
       let conflictsSnapshot;
       /** @type {any[]} */
@@ -8326,7 +8329,8 @@ export async function createJJ(options) {
         // source has its files already.
         const sourceParents = await parentsOf(sourceChange);
         const [sourceParentId] = sourceParents;
-        const sourceBase = sourceChange.parents?.length > 0 ? madeFrom(sourceChange) : sourceParents;
+        const sourceBase =
+          sourceChange.parents?.length > 0 ? madeFrom(sourceChange) : sourceParents;
         await conflicts.load();
         conflictsSnapshot = snapshotConflicts();
         if (!graph.getAncestors(destChangeId).includes(source)) {
@@ -8363,62 +8367,58 @@ export async function createJJ(options) {
         for (const conflict of moved) conflict.changeId = destChangeId;
         if (moved.length > 0) await conflicts.save();
         await dropConflicts(ownConflicts);
+
+        // If squashing the working copy, create a new empty working copy on top of dest
+        if (isSquashingWorkingCopy) {
+          const user = /** @type {any} */ (userConfig.getUser());
+          const newChangeId = generateChangeId();
+          const newChange = {
+            changeId: newChangeId,
+            commitId: '0000000000000000000000000000000000000000',
+            parents: [destChangeId],
+            tree: '0000000000000000000000000000000000000000',
+            author: {
+              name: user.name,
+              email: user.email,
+              timestamp: new Date().toISOString(),
+            },
+            committer: {
+              name: user.name,
+              email: user.email,
+              timestamp: new Date().toISOString(),
+            },
+            description: '(no description set)',
+            timestamp: new Date().toISOString(),
+            // Start from the DESTINATION's tree (which now includes source's
+            // folded-in changes, set above), not an empty object — matches
+            // real `jj squash`, where the new working-copy change looks
+            // identical to its new parent until you touch something. Issue
+            // #39: this used to hard-code `{}`, so status()/snapshot() saw
+            // every on-disk file as untracked/new until something re-wrote
+            // it and triggered a fresh auto-snapshot.
+            fileSnapshot: { ...destChange.fileSnapshot },
+            // Marks this as an internal, synthetic artifact rather than
+            // something the user actually created — issue #43(2): if this
+            // squash is later undone, this change becomes unreferenced, and
+            // by then `destChange` may have been reverted to pre-squash
+            // content, making this change look "non-empty" relative to its
+            // (now-reverted) parent even though it never held any real user
+            // content of its own. The revset engine's orphan-visibility
+            // filter (_computeHiddenOrphans) treats `autoCreated` as
+            // sufficient on its own (given it's also unreferenced and
+            // undescribed) rather than re-diffing against a parent that may
+            // no longer resemble what this change was actually created from.
+            autoCreated: true,
+          };
+
+          await graph.addChange(newChange); // Middleware will sync to Git
+          newChangeToCheckOut = newChange;
+          newWorkingCopyId = newChangeId;
+        } else if (currentWorkingCopyId in changeSnapshot) {
+          newChangeToCheckOut = await graph.getChange(currentWorkingCopyId);
+        }
       });
-
-      let newWorkingCopyId = currentWorkingCopyId;
-      /** @type {any} */
-      let newChangeToCheckOut = null;
-
-      // If squashing the working copy, create a new empty working copy on top of dest
-      if (isSquashingWorkingCopy) {
-        const user = /** @type {any} */ (userConfig.getUser());
-        const newChangeId = generateChangeId();
-        const newChange = {
-          changeId: newChangeId,
-          commitId: '0000000000000000000000000000000000000000',
-          parents: [destChangeId],
-          tree: '0000000000000000000000000000000000000000',
-          author: {
-            name: user.name,
-            email: user.email,
-            timestamp: new Date().toISOString(),
-          },
-          committer: {
-            name: user.name,
-            email: user.email,
-            timestamp: new Date().toISOString(),
-          },
-          description: '(no description set)',
-          timestamp: new Date().toISOString(),
-          // Start from the DESTINATION's tree (which now includes source's
-          // folded-in changes, set above), not an empty object — matches
-          // real `jj squash`, where the new working-copy change looks
-          // identical to its new parent until you touch something. Issue
-          // #39: this used to hard-code `{}`, so status()/snapshot() saw
-          // every on-disk file as untracked/new until something re-wrote
-          // it and triggered a fresh auto-snapshot.
-          fileSnapshot: { ...destChange.fileSnapshot },
-          // Marks this as an internal, synthetic artifact rather than
-          // something the user actually created — issue #43(2): if this
-          // squash is later undone, this change becomes unreferenced, and
-          // by then `destChange` may have been reverted to pre-squash
-          // content, making this change look "non-empty" relative to its
-          // (now-reverted) parent even though it never held any real user
-          // content of its own. The revset engine's orphan-visibility
-          // filter (_computeHiddenOrphans) treats `autoCreated` as
-          // sufficient on its own (given it's also unreferenced and
-          // undescribed) rather than re-diffing against a parent that may
-          // no longer resemble what this change was actually created from.
-          autoCreated: true,
-        };
-
-        await graph.addChange(newChange); // Middleware will sync to Git
-        newChangeToCheckOut = newChange;
-        await workingCopy.setCurrentChange(newChangeId);
-        newWorkingCopyId = newChangeId;
-      } else if (currentWorkingCopyId in changeSnapshot) {
-        newChangeToCheckOut = await graph.getChange(currentWorkingCopyId);
-      }
+      if (isSquashingWorkingCopy) await workingCopy.setCurrentChange(newWorkingCopyId);
 
       // Record operation
       await oplog.recordOperation({

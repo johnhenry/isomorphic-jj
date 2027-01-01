@@ -147,19 +147,17 @@ it.each(Object.keys(stateAfter))(
 );
 
 it.each(Object.keys(stateAfter))('%s: an error takes back what it did so far', async (name) => {
-  let writes = 0;
   let failed = 0;
+  let isFailing = false;
   const promises = Object.create(fs.promises);
-  // The second commit that it makes cannot be written.
   promises.writeFile = async (file, ...rest) => {
     const isObject = /[\\/]\.git[\\/]objects[\\/]/.test(String(file));
-    if (isObject && isFailing && ++writes > 2) {
+    if (isObject && isFailing) {
       failed++;
       throw Object.assign(new Error('EIO'), { code: 'EIO' });
     }
     return fs.promises.writeFile(file, ...rest);
   };
-  let isFailing = false;
   await open({ ...fs, promises });
   await jj.log();
   const before = JSON.stringify(await jj.log({ revset: 'all()' }));

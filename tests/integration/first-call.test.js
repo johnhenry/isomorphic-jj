@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import git from 'isomorphic-git';
+import ts from 'typescript';
 import { MOVES, STAYS } from '../../src/core/operation-log.js';
 import { createJJ } from '../../src/index.js';
 
@@ -212,12 +213,90 @@ describe('an operation that recorded an old working copy', () => {
     expect((await jj.show({ changeId })).parents).toEqual([c]);
   });
 
-  // A new operation goes into one of these lists. Up to 2.5.0, those of `stays` recorded the
-  // working copy from memory. A new one must not start like one of them, or of `moves`.
+  // All operations that the library records. A new one goes into `reads`. The groups decide how an
+  // old log is read, so it must not start like one of the other two.
   const OPERATIONS = {
-    moves: ['MOVES'],
-    stays: ['STAYS'],
-    reads: ['READS'],
+    // Can move the working copy, and always knew where it was.
+    moves: [
+      ...['abandon change *', 'commit change *', 'edit change *', 'new change *'],
+      ...['follow Git HEAD to *', 'git clone from *', 'initialize git-backed repository'],
+      ...['initialize repository', 'restore to operation *', 'squash * into *'],
+    ],
+    // Never move it, and recorded it from memory up to 2.5.0.
+    stays: [
+      ...['abandon operation *', 'mark conflict * as resolved'],
+      ...['add workspace at *', 'forget workspace *', 'remove workspace *'],
+      ...['rename workspace * to *', 'update * stale workspace(s)'],
+      ...['bookmark advance *', 'bookmark create *', 'bookmark delete *', 'bookmark move *'],
+      ...['bookmark forget * from *', 'bookmark rename * to *', 'bookmark set *'],
+      ...['bookmark track * from *', 'bookmark untrack *'],
+      ...['tag create *', 'tag delete *', 'tag set *', 'tag track * from *', 'tag untrack *'],
+      ...['git fetch from *', 'git push to *', 'git remote add * *', 'git remote remove *'],
+      ...['git remote rename * *', 'git remote set-url * *'],
+    ],
+    // Read it first. undo() and redo() are known by their `eventType`.
+    reads: [
+      ...['absorb into * change(s)', 'auto-snapshot working copy', 'backout *', 'converge *'],
+      ...['converge * (unresolved)', 'describe change *', 'duplicate * change(s)'],
+      ...['git export (* refs)', 'git import (* refs)', 'merge *', 'metaedit change *'],
+      ...['move change * to *', 'move file * to *', 'parallelize * change(s)', 'redo operation'],
+      ...['remove *', 'resolve * conflict(s) with *', 'resolve conflict * (*)'],
+      ...['restore * path(s) from *', 'restore * path(s) from * into *', 'revert operation *'],
+      ...['sign *', 'simplify parents of *', 'snapshot working copy', 'sparse add * pattern(s)'],
+      ...['sparse remove * pattern(s)', 'sparse reset (full checkout)', 'sparse set * pattern(s)'],
+      ...['split change *', 'unabandon change *', 'undo operation', 'unsign *', 'write *'],
+    ],
+  };
+
+  /** What src/api/repository.js passes to recordOperation(), with * for what varies. */
+  const recorded = () => {
+    const file = path.resolve('src/api/repository.js');
+    const source = ts.createSourceFile(
+      file,
+      fs.readFileSync(file, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.JS
+    );
+    const names = new Set();
+    const others = [];
+    const isText = (node) => ts.isStringLiteralLike(node) || ts.isTemplateExpression(node);
+    const add = (node) => {
+      if (isText(node)) names.add(node.getText().slice(1, -1).replace(/\$\{[^}]*\}/g, '*'));
+      // `text` + (more): only the start counts
+      else if (ts.isBinaryExpression(node) && isText(node.left)) add(node.left);
+      else {
+        others.push(node.getText());
+        if (ts.isBinaryExpression(node)) add(node.right);
+      }
+    };
+    const description = (node) =>
+      ts.isObjectLiteralExpression(node) &&
+      node.properties.find((one) => one.name?.getText() === 'description');
+    const visit = (node) => {
+      const text = (one) => one?.getText() ?? '';
+      if (ts.isCallExpression(node) && /\brecordOperation$/.test(text(node.expression))) {
+        const found = description(node.arguments[0]);
+        add(found ? (found.initializer ?? found.name) : node.arguments[0]);
+      }
+      // Where the texts of `others` are
+      if (ts.isCallExpression(node) && text(node.expression) === 'changeSparsePatterns') {
+        add(node.arguments[1]);
+      }
+      if (ts.isVariableDeclaration(node) && node.initializer) {
+        if (text(node.name) === 'description') add(node.initializer);
+        if (text(node.name) === 'operation' && description(node.initializer)) {
+          add(description(node.initializer).initializer);
+        }
+      }
+      if (ts.isPropertyAssignment(node) && text(node.name) === '[JOINED]') {
+        const found = description(node.initializer);
+        if (found?.initializer) add(found.initializer);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    return { names: [...names].sort(), others: others.sort() };
   };
 
   it('knows every operation that the library records', () => {
@@ -225,10 +304,10 @@ describe('an operation that recorded an old working copy', () => {
     const known = Object.values(OPERATIONS).flat();
     expect(names).toEqual([...known].sort());
     expect(new Set(known).size).toBe(known.length);
-    // What is not written out where it is recorded. Its texts are in `names` too.
-    expect(others).toEqual(['OTHERS']);
+    // Not written out where they are recorded. recorded() looks elsewhere for their texts.
+    expect(others).toEqual(['description', 'description', 'joined?.description', 'operation']);
     for (const [kind, all] of Object.entries(OPERATIONS)) {
-      for (const name of all.map((one) => one.replace('*', '1'))) {
+      for (const name of all.map((one) => one.replaceAll('*', '1'))) {
         expect([name, MOVES.test(name), STAYS.test(name)]).toEqual([
           name,
           kind === 'moves',

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `squash()` and `abandon()` change all changes at once. When the process was killed in between, the source
+  was abandoned, and the target did not have its files. After an error, such as a Git commit that could not
+  be written, everything is as before ([#221](https://github.com/johnhenry/isomorphic-jj/issues/221)).
+
 ## 2.5.1 — 2026-12-31 — One undo() takes back one operation, also with several processes
 
 ### Fixed
