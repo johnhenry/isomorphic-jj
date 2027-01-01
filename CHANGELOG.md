@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The file of the lock does not stay behind when both deleting it and looking at it are denied for a
+  moment. The next method waited for up to 30 seconds then
+  ([#230](https://github.com/johnhenry/isomorphic-jj/issues/230)).
+
 ## 2.5.1 — 2026-12-31 — One undo() takes back one operation, also with several processes
 
 ### Fixed
