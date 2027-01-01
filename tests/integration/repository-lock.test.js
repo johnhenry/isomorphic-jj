@@ -245,6 +245,80 @@ it('those that wait throw LOCKED when the other one does not give the lock back'
   expect((await jj.log()).map((change) => change.description).sort()).toEqual(['first', 'later']);
 }, 90000);
 
+describe('when several wait', () => {
+  const waiting = () => path.join(dir, '.jj/repo/waiting');
+  /** Another program has the lock until `done()`. */
+  const hold = () => {
+    let n = 0;
+    const file = put({ beat: n });
+    const timer = setInterval(() => fs.writeFileSync(file, JSON.stringify({ beat: ++n })), 500);
+    return () => {
+      clearInterval(timer);
+      fs.unlinkSync(file);
+    };
+  };
+  const place = (name, owner) => {
+    fs.mkdirSync(waiting(), { recursive: true });
+    fs.writeFileSync(path.join(waiting(), name), JSON.stringify(owner));
+  };
+
+  it('who came first gets the lock first (#249)', async () => {
+    const done = hold();
+    const order = [];
+    const all = [];
+    for (const name of ['1', '2', '3', '4', '5']) {
+      const one = await open();
+      one.addEventListener('change:updating', () => order.push(name));
+      all.push(one.describe({ message: name }));
+      await sleep(1300);
+    }
+    // Not long enough here for a place of its own.
+    const late = await open();
+    late.addEventListener('change:updating', () => order.push('late'));
+    all.push(late.describe({ message: 'late' }));
+    await sleep(300);
+    done();
+    await Promise.all(all);
+    expect(order).toEqual(['1', '2', '3', '4', '5', 'late']);
+    expect([locks(), fs.readdirSync(waiting())]).toEqual([[], []]);
+  }, 60000);
+
+  it('a busy instance lets the one go first that waits', async () => {
+    const one = await open();
+    const order = [];
+    one.addEventListener('change:updating', () => order.push('waits'));
+    jj.addEventListener('change:updating', () => order.push('busy'));
+    const done = hold();
+    const waits = one.describe({ message: 'waits' });
+    await sleep(1500);
+    const busy = Array.from({ length: 5 }, (_, n) => jj.describe({ message: `${n}` }));
+    done();
+    await Promise.all([waits, ...busy]);
+    expect(order).toEqual(['waits', ...Array(5).fill('busy')]);
+  }, 60000);
+
+  it('does not wait for a place whose process is gone', async () => {
+    const { child, done } = other('');
+    await done;
+    place('00000001-gone', { pid: child.pid, host: os.hostname(), sign: 1 });
+    place('00000002-unknown', { sign: 1 }); // another computer, or a browser
+    const start = Date.now();
+    await jj.describe({ message: 'x' });
+    expect(Date.now() - start).toBeLessThan(15000);
+    expect(fs.readdirSync(waiting())).toEqual([]);
+  }, 60000);
+
+  it('waits without an order when no place can be made', async () => {
+    fs.writeFileSync(waiting(), 'a file');
+    const done = hold();
+    const made = jj.describe({ message: 'x' });
+    await sleep(1500);
+    done();
+    await made;
+    expect(locks()).toEqual([]);
+  }, 60000);
+});
+
 describe('when the filesystem fails', () => {
   /** An fs where `fails` gives the error code for a call on a file of the lock, or nothing. */
   const failing = (fails) => {

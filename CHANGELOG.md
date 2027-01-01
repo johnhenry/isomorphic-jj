@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- When several processes wait for a repository, the one that waits longest goes first. Chance decided
+  that, so one could wait until its `lockTimeout` while others had several turns. This counts from a second
+  of waiting, and versions before this one do not know the order
+  ([#249](https://github.com/johnhenry/isomorphic-jj/issues/249)).
 - The file of the lock does not stay behind when both deleting it and looking at it are denied for a
   moment. The next method waited for up to 30 seconds then
   ([#230](https://github.com/johnhenry/isomorphic-jj/issues/230)).
