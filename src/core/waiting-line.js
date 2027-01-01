@@ -50,6 +50,8 @@ export class WaitingLine {
     /** Who had the lock at the last look. @type {string[]} */
     this.holders = [];
     this.pushed = 0;
+    /** @type {string|undefined} */
+    this.passed = undefined;
     /** Whether it cannot have a place. */
     this.isOut = false;
   }
@@ -100,7 +102,11 @@ export class WaitingLine {
   watch(holders) {
     const [first] = this.seen.keys();
     const isNew = (/** @type {string} */ id) => !this.holders.includes(id) && !first.endsWith(id);
-    if (first && this.holders.length > 0 && holders.some(isNew)) this.pushed++;
+    // The line was read before the holders. So the first one only counts as passed when it is
+    // still there at the next look.
+    if (first && first === this.passed) this.pushed++;
+    const isPassed = first && this.holders.length > 0 && holders.some(isNew);
+    this.passed = isPassed ? first : undefined;
     if (this.pushed >= PUSHED) this.courtesy = 0;
     this.holders = holders;
   }
