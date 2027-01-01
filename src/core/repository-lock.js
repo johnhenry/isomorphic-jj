@@ -81,6 +81,8 @@ export class RepositoryLock {
     this.beating = Promise.resolve();
     /** While init() makes the repository. */
     this.isNew = false;
+    /** Whether the file that take() makes can be there. */
+    this.isMade = false;
     /** Who only reads does not wait again for a lock that was denied. */
     this.isDenied = false;
   }
@@ -213,6 +215,7 @@ export class RepositoryLock {
     let waited = 0;
     let failed = 0;
     let denied = 0;
+    this.isMade = false;
     try {
       for (;;) {
         const step = STEP * (0.5 + Math.random());
@@ -288,7 +291,7 @@ export class RepositoryLock {
         waited += step;
       }
     } finally {
-      if (!this.isBeating) await this.drop(file);
+      if (!this.isBeating && this.isMade) await this.drop(file);
     }
   }
 
@@ -361,7 +364,15 @@ export class RepositoryLock {
     });
     let others = await this.others(mine);
     if (others.length === 0) {
-      await promises.writeFile(file, this.beat(0), 'utf8');
+      const { isMade } = this;
+      this.isMade = true;
+      try {
+        await promises.writeFile(file, this.beat(0), 'utf8');
+      } catch (error) {
+        // It was not made. After another error, such as a full disk, it can be there, but empty.
+        if (DENIED.includes(error.code)) this.isMade = isMade;
+        throw error;
+      }
       others = await this.others(mine);
       if (others.length === 0) return true;
       await this.drop(file);

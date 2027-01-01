@@ -10,6 +10,7 @@ import { BookmarkStore } from '../core/bookmark-store.js';
 import { TagStore } from '../core/tag-store.js';
 import { RepositoryLock } from '../core/repository-lock.js';
 import { Turns } from '../core/turns.js';
+import { patientHttp } from '../utils/patient-http.js';
 import { RevsetEngine } from '../core/revset-engine.js';
 import { ConflictModel } from '../core/conflict-model.js';
 import {
@@ -114,7 +115,7 @@ export async function createJJ(options) {
       (used) => String(used).startsWith(lock.dir) || turns.goesOn()
     );
   const git = options.git;
-  const http = options.http;
+  const http = patientHttp(options.http);
   const backend = options.backend;
   // v1.6: automatically snapshot the working directory (disk-walk) before
   // read/commit operations, so files created out-of-band (editor, shell, git
@@ -160,11 +161,18 @@ export async function createJJ(options) {
    * @param {boolean} [isReading]
    * @returns {Promise<T>}
    */
-  const alone = (method, isReading) =>
+  const alone = async (method, isReading) => {
+    const start = async () => {
+      // Not every method does, and another process can have moved it (issue #245). Those that
+      // cannot do without it say why.
+      await workingCopy.load().catch(() => {});
+      return await method();
+    };
     // Outside, so that those that wait for their turn share the lock. Each taking it again
     // would cost time, and another process would hold up one after the other. Inside, as it can
     // have been given away meanwhile, see letOthersIn().
-    lock.run(() => turns.run(() => lock.run(method, isReading), isReading), isReading);
+    return await lock.run(() => turns.run(() => lock.run(start, isReading), isReading), isReading);
+  };
   const userConfig = new UserConfig(storage, options.author);
 
   storage.undoPaths = new Set([
@@ -7299,6 +7307,7 @@ export async function createJJ(options) {
         });
       }
 
+      const undone = undoOp;
       const targetOpId = undoOp.targetOpId || undoOp.undoneOpId;
       const targetOp = targetOpId && ops.find((op) => op.id === targetOpId);
       const redoneView = (targetOp && targetOp.view) || {};
@@ -7372,8 +7381,11 @@ export async function createJJ(options) {
       // undone stay hidden.
       const hiddenIn = (/** @type {any} */ op) => (op && op.view && op.view.hiddenChanges) || [];
       const landingOp = targetOp && ops.find((op) => op.id === targetOp.parents[0]);
+      // One of 2.5.0 or earlier can have taken back more than one operation (issue #238).
+      const hiddenBefore = hiddenIn(ops[ops.indexOf(undone) - 1]);
       const shown = new Set([
         ...((targetOp && targetOp.createdChanges) || []),
+        ...hiddenIn(undone).filter((/** @type {string} */ id) => !hiddenBefore.includes(id)),
         ...hiddenIn(landingOp),
       ]);
       const hiddenChanges = [
@@ -10720,6 +10732,7 @@ export async function createJJ(options) {
         });
       }
 
+      await graph.load();
       const currentChangeId = workingCopy.getCurrentChangeId();
       const sourceId = await resolveOneChange(args.source);
       // The merge goes into the working copy. Say so, rather than ignore a
