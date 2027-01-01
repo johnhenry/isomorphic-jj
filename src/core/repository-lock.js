@@ -6,13 +6,15 @@
  * when it is the only file there. Otherwise it takes its file away and tries again. That
  * needs nothing of the filesystem but that everybody sees the same files, so it works in a
  * browser too. While the lock is held, its file gets new content every second. One that no
- * longer does is of a process that was killed, and is removed.
+ * longer does is of a process that was killed, and is removed. Who gets it next: see WaitingLine.
  */
 
 import { JJError } from '../utils/errors.js';
 import { randomHex } from '../utils/id-generation.js';
 import { isMetadataError } from '../utils/metadata-fs.js';
+import { isKnownDead, parseOwner, whoAmI } from '../utils/process-owner.js';
 import { isBusy } from '../utils/settled.js';
+import { WaitingLine } from './waiting-line.js';
 
 const BEAT = 1000;
 /** Without a beat for so long, the process is gone: one that this computer does not run... */
@@ -31,24 +33,6 @@ const DENIED = ['EROFS', 'EACCES', 'EPERM'];
 
 /** @param {number} ms @returns {Promise<void>} */
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** @returns {{ pid?: number, host?: string }} Nothing in a browser */
-const whoAmI = () => {
-  const { process } = /** @type {any} */ (globalThis);
-  const host = process?.getBuiltinModule?.('os')?.hostname();
-  return host ? { pid: process.pid, host } : {};
-};
-
-/** @param {{ pid?: number, host?: string }} owner */
-const isKnownDead = ({ pid, host }) => {
-  if (!pid || host !== whoAmI().host) return false;
-  try {
-    /** @type {any} */ (globalThis).process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return error.code === 'ESRCH';
-  }
-};
 
 export class RepositoryLock {
   /**
@@ -83,6 +67,8 @@ export class RepositoryLock {
     this.isNew = false;
     /** Whether the file that take() makes can be there. */
     this.isMade = false;
+    /** See WaitingLine. @type {Map<string, string>} */
+    this.ignored = new Map();
     /** Who only reads does not wait again for a lock that was denied. */
     this.isDenied = false;
   }
@@ -209,7 +195,9 @@ export class RepositoryLock {
    *   the lock cannot be written
    */
   async take() {
-    const file = `${this.dir}/${randomHex(16)}`;
+    const id = randomHex(16);
+    const file = `${this.dir}/${id}`;
+    const line = new WaitingLine(this.fs, this.repoDir, id, this.timeout, this.ignored);
     /** What was last seen of each file, and for how long. @type {Map<string, any>} */
     const seen = new Map();
     let waited = 0;
@@ -221,12 +209,15 @@ export class RepositoryLock {
         const step = STEP * (0.5 + Math.random());
         try {
           if (!this.isNew && !(await this.hasRepository())) return null;
-          if (await this.tryToTake(file, seen, step)) {
+          const isFirst = await line.isFirst(waited, step);
+          const isPolite = async () => !isFirst && (await line.isPolite(step));
+          if (await this.tryToTake(file, seen, step, isPolite)) {
             this.isDenied = false;
             return this.keep(file);
           }
+          line.watch([...seen.keys()]);
           failed = 0;
-          denied = 0;
+          if (isFirst) denied = 0; // Otherwise it may not have tried to write
           if (waited > this.timeout) {
             const { pid } = [...seen.values()][0]?.owner ?? {};
             throw new JJError(
@@ -291,6 +282,7 @@ export class RepositoryLock {
         waited += step;
       }
     } finally {
+      await line.leave();
       if (!this.isBeating && this.isMade) await this.drop(file);
     }
   }
@@ -354,16 +346,17 @@ export class RepositoryLock {
    * @param {string} file - Of this instance
    * @param {Map<string, any>} seen - Gets what the others wrote
    * @param {number} step - The time since the last call
+   * @param {() => Promise<boolean>} isPolite - Whether it leaves a free lock to others
    * @returns {Promise<boolean>} Whether this instance has the lock now
    */
-  async tryToTake(file, seen, step) {
+  async tryToTake(file, seen, step, isPolite) {
     const { promises } = this.fs;
     const mine = file.split('/').at(-1);
     await promises.mkdir(this.dir).catch((/** @type {any} */ error) => {
       if (error.code !== 'EEXIST') throw error;
     });
     let others = await this.others(mine);
-    if (others.length === 0) {
+    if (others.length === 0 && !(await isPolite())) {
       const { isMade } = this;
       this.isMade = true;
       try {
@@ -389,7 +382,7 @@ export class RepositoryLock {
       }
       // Counted in steps, as the clock goes on while a computer sleeps.
       const silent = last?.text === text ? last.silent + step : 0;
-      const owner = parse(text);
+      const owner = parseOwner(text);
       if (owner.released || silent > SILENT || (silent > DEAD && isKnownDead(owner))) {
         await promises.unlink(`${this.dir}/${name}`).catch(() => {});
       } else seen.set(name, { text, silent, owner });
@@ -445,14 +438,5 @@ export class RepositoryLock {
     clearTimeout(this.timer);
     await this.beating; // which would make the file again
     await this.drop(file);
-  }
-}
-
-/** @param {string} text @returns {{ pid?: number, host?: string, released?: boolean }} */
-function parse(text) {
-  try {
-    return Object(JSON.parse(text));
-  } catch {
-    return {}; // being written
   }
 }

@@ -17,6 +17,11 @@
 - The file of the lock does not stay behind when both deleting it and looking at it are denied for a
   moment. The next method waited for up to 30 seconds then
   ([#230](https://github.com/johnhenry/isomorphic-jj/issues/230)).
+- When several processes wait for a repository, the one that waits longest goes first. Chance decided
+  that, so one could wait until its `lockTimeout` while others had several turns. This counts from a second
+  of waiting. Nobody leaves a free repository to another one for more than a second, and versions before
+  this one do not know the order
+  ([#249](https://github.com/johnhenry/isomorphic-jj/issues/249)).
 - `squash()` and `abandon()` change all changes at once. When the process was killed in between, the source
   was abandoned, and the target did not have its files. After an error, such as a Git commit that could not
   be written, everything is as before ([#221](https://github.com/johnhenry/isomorphic-jj/issues/221)).
