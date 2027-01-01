@@ -22,6 +22,8 @@ const DEAD = 3 * BEAT;
 /** ...and any other. Long, because a process that does one big thing has no beat meanwhile. */
 const SILENT = 30 * BEAT;
 const STEP = 100;
+/** For the one that the others leave the lock to. They lose the time that it does not look. */
+const STEP_OF_NEXT = 15;
 /** After so long, methods that wait here let another process at the repository first. */
 const LONG = 3 * BEAT;
 /** How long to try again when the filesystem fails, for example with too many open files. */
@@ -206,13 +208,12 @@ export class RepositoryLock {
     this.isMade = false;
     try {
       for (;;) {
-        const step = STEP * (0.5 + Math.random());
+        const step = (line.isNext ? STEP_OF_NEXT : STEP) * (0.5 + Math.random());
         try {
           if (!this.isNew && !(await this.hasRepository())) return null;
           const isFirst = await line.isFirst(waited, step);
           let stoodBack = false;
-          const isPolite = async () =>
-            (stoodBack = !isFirst && (await line.isPolite(step)));
+          const isPolite = async () => (stoodBack = !isFirst && (await line.isPolite(step)));
           if (await this.tryToTake(file, seen, step, isPolite)) {
             this.isDenied = false;
             return this.keep(file);

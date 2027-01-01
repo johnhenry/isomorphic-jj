@@ -52,6 +52,8 @@ export class WaitingLine {
     this.pushed = 0;
     /** @type {string|undefined} */
     this.passed = undefined;
+    /** Whether the others leave the lock to this one, so that it should look more often. */
+    this.isNext = false;
     /** See probe(). @type {boolean|undefined} */
     this.isWritable = undefined;
     /** Whether it cannot have a place. */
@@ -77,6 +79,7 @@ export class WaitingLine {
     const { mine } = this;
     const before = await this.look(mine ? places.filter((name) => name < mine) : places, step);
     if (waited >= SOON) await this.sign(places, waited);
+    this.isNext = Boolean(mine) && before === 0;
     return before === 0;
   }
 
