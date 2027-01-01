@@ -231,9 +231,10 @@ export interface Conflict {
    */
   changes?: string[];
   /**
-   * With type `'path'`: one side has a file or a link at `path`, and the other one a
-   * directory. The change `changeId` kept `left`. Each side has all files that it has
-   * there, by path.
+   * When the change `changeId` kept its version, `left`, and there are no markers: with type
+   * `'path'`, one side has a file or a link at `path`, and the other one a directory. With
+   * another type, this change and one below it both changed the file. Each side has all files
+   * that it has there, by path.
    */
   files?: { left: FileSnapshot; right: FileSnapshot };
   executables?: { left: string[]; right: string[] };
@@ -364,24 +365,6 @@ export interface HttpClient {
 }
 
 /**
- * @deprecated These hooks never run. Listen to the events `change:updating` and `change:updated`.
- */
-export interface HookContext {
-  operation: string;
-  changeId?: ChangeID;
-  change?: Change;
-  user?: User;
-}
-
-/**
- * @deprecated These hooks never run. Listen to the events `change:updating` and `change:updated`.
- */
-export interface Hooks {
-  preCommit?: (context: HookContext) => Promise<void>;
-  postCommit?: (context: HookContext) => Promise<void>;
-}
-
-/**
  * JJ repository creation options
  */
 export interface CreateJJOptions {
@@ -401,8 +384,6 @@ export interface CreateJJOptions {
   onProgress?: (event: any) => void;
   /** Backend name or instance */
   backend?: string | any;
-  /** @deprecated These hooks never run. Listen to the events `change:updating` and `change:updated`. */
-  hooks?: Hooks;
   /**
    * Automatically snapshot the working directory (disk-walk) before
    * read/commit operations so out-of-band file changes are picked up.
@@ -646,6 +627,8 @@ export interface AbandonArgs {
    * did then (default: false).
    */
   restoreDescendants?: boolean;
+  /** Move the bookmarks of the change to its parent, instead of deleting them (default: false). */
+  retainBookmarks?: boolean;
 }
 
 /**
@@ -1438,7 +1421,9 @@ export interface JJ extends EventTarget {
   snapshot(): Promise<{ added: string[]; modified: string[]; deleted: string[] } & Kept>;
 
   // History editing
-  squash(args?: SquashArgs): Promise<Change & Kept & { conflicts: Conflict[] }>;
+  squash(
+    args?: SquashArgs
+  ): Promise<Change & Kept & { conflicts: Conflict[]; movedBookmarks?: string[] }>;
   split(args: SplitArgs): Promise<SplitResult & Kept>;
   rebase(args: RebaseArgs): Promise<Change & Kept & { conflicts: Conflict[] }>;
   /** Returns the abandoned change. */
@@ -1447,6 +1432,10 @@ export interface JJ extends EventTarget {
       Kept & {
         /** When the abandoned change was checked out */
         newWorkingCopyChangeId?: ChangeID;
+        /** The bookmarks that were on it */
+        deletedBookmarks?: string[];
+        /** With `retainBookmarks` */
+        movedBookmarks?: string[];
         conflicts?: Conflict[];
       }
   >;

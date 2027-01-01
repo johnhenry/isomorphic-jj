@@ -342,8 +342,9 @@ export class ConflictModel {
   }
 
   /**
-   * One side has a file, or a link, where the other one has a directory. The left side is
-   * kept, with everything that it has there.
+   * The left side is a change that keeps its version, with everything that it has there: one
+   * side has a file, or a link, where the other one has a directory, or both changed a file in
+   * ways that cannot be merged.
    *
    * @param {string} name
    * @param {{ files: Record<string, string> }} base
@@ -353,13 +354,24 @@ export class ConflictModel {
   createPathConflict(name, base, left, right) {
     const what = (/** @type {Record<string, string>} */ files) => {
       const entry = entryOf(files, name);
-      if (entry === undefined) return 'a directory';
+      if (entry === undefined) return isDirectory(files) ? 'a directory' : 'deleted';
       return linkTarget(entry) === null ? 'a file' : 'a link';
     };
     const executables = (/** @type {{ executables: string[] }} */ side) =>
       side.executables.filter((file) => isAt(file, name));
+    const isDirectory = (/** @type {Record<string, string>} */ files) =>
+      entryOf(files, name) === undefined && Object.keys(filesAt(files, name)).length > 0;
+    const isGone = (/** @type {{ files: Record<string, string> }} */ side) =>
+      entryOf(side.files, name) === undefined;
+    let type = ConflictType.CONTENT;
+    if (isDirectory(left.files) || isDirectory(right.files)) type = ConflictType.PATH;
+    else if (isGone(left)) type = ConflictType.DELETE_MODIFY;
+    else if (isGone(right)) type = ConflictType.MODIFY_DELETE;
+    else if (isGone(base)) type = ConflictType.ADD_ADD;
+    const isBoth = type === ConflictType.CONTENT || type === ConflictType.ADD_ADD;
+    const [one, other] = [left.id.slice(0, 8), right.id.slice(0, 8)];
     const conflict = this._createConflict({
-      type: ConflictType.PATH,
+      type,
       path: name,
       sides: {
         base: entryOf(base.files, name),
@@ -367,9 +379,10 @@ export class ConflictModel {
         right: entryOf(right.files, name),
       },
       message:
-        `${name} is ${what(left.files)} in change ${left.id.slice(0, 8)} and ` +
-        `${what(right.files)} in change ${right.id.slice(0, 8)}. ` +
-        `Change ${left.id.slice(0, 8)} keeps its own`,
+        (isBoth
+          ? `${name} is different in change ${one} and change ${other}. `
+          : `${name} is ${what(left.files)} in change ${one} and ${what(right.files)} in change ` +
+            `${other}. `) + `Change ${one} keeps its own`,
     });
     conflict.changeId = left.id;
     conflict.files = { left: filesAt(left.files, name), right: filesAt(right.files, name) };

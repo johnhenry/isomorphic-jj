@@ -784,7 +784,7 @@ Combine changes together.
 **Parameters**:
 ```typescript
 {
-  from?: string;         // Source change (default: "@")
+  from?: string;         // Source change (default: "@"). Its bookmarks move to the target
   into?: string;         // Target change (default: parent of "@"; needed when from is another change)
   message?: string;      // New description for combined change
 }
@@ -883,7 +883,7 @@ await jj.rebase({ source: '@', destination: 'main' });
 ---
 
 ### `jj.abandon(options?)`
-Mark changes as abandoned. The changes above go onto the parents of the abandoned one, and lose what it did: a file that it added is not in them any more, and not on disk when the checked-out change is one of them. One that edited the same lines, or deleted the file, keeps its own version, and no conflict is recorded. `undo()` brings it all back.
+Mark changes as abandoned. The changes above go onto the parents of the abandoned one, and lose what it did: a file that it added is not in them any more, and not on disk when the checked-out change is one of them. One that edited the same lines, or deleted the file, keeps its own version, with a conflict. The bookmarks of the change are deleted, as in `jj`, or move to its parent with `retainBookmarks`. A deleted bookmark that was pushed is still on the remote, until you delete it there. `undo()` brings it all back.
 
 **CLI equivalent**: `jj abandon`
 
@@ -892,10 +892,11 @@ Mark changes as abandoned. The changes above go onto the parents of the abandone
 {
   changeId?: string;             // Change to abandon (default: "@")
   restoreDescendants?: boolean;  // Leave the files of the changes above as they are (default: false)
+  retainBookmarks?: boolean;     // Move its bookmarks to the parent instead of deleting them (default: false)
 }
 ```
 
-**Returns**: the abandoned change, with `newWorkingCopyChangeId` when it was checked out, and `conflicts` when there are any
+**Returns**: the abandoned change, with `newWorkingCopyChangeId` when it was checked out, `deletedBookmarks` or `movedBookmarks` when it had any, and `conflicts` when there are any
 
 **Example**:
 ```javascript
@@ -2066,7 +2067,7 @@ List all conflicts in working copy.
 
 **CLI equivalent**: `jj resolve --list` (concept)
 
-When a command gives a change other files, the changes above it follow. If one of those changed the same lines of a file, deleted it, or has one that is not text, it keeps its version. That is not a conflict in this list, unlike in `jj`. The result of the command names it instead, for example `keptVersions: [{ changeId, path: 'logo.png' }]`. All methods that can do this have the field, `status()` and `describe()` too, as they record what is on disk; it is only there when this happened. The other version is in the change below.
+When a command gives a change other files, the changes above it follow. If one of those changed the same lines of a file, deleted it, or has one that is not text, it keeps its version. That is a conflict, as in `jj`, with `changeId` and with both versions in `files`. The file has no markers. Resolve it with `conflicts.resolve()`, or write other content in that change. It goes away when the version below is as before again. Unlike in `jj`, the changes above it have its version, without a conflict of their own. The result of the command names the files too, for example `keptVersions: [{ changeId, path: 'logo.png' }]`. All methods that can do this have the field, `status()` and `describe()` too, as they record what is on disk.
 
 **Returns**: `Promise<Conflict[]>`
 ```typescript
@@ -2133,7 +2134,9 @@ written when the checked-out change is one of them.
 A conflict of type `path`, between a file and a directory, has no markers, and
 `conflicts.markers()` throws `INVALID_CONFLICT_TYPE` for it. `strategy: 'ours'` leaves the
 change as it is, and `strategy: 'theirs'` puts the other side in the place; the changes above
-follow. With `resolution`, there is a file with that content.
+follow. With `resolution`, there is a file with that content. The same goes for a file where a
+change kept its version, as it and a change below it both changed the file. That one can have
+`conflicts.markers()`, `strategy: 'union'` and `driver` too, when both sides are text.
 
 When one side deleted the file and the other one changed it, `'ours'` or `'theirs'` for the side
 that deleted it deletes the file, on disk and in the change. `undo()` brings it back.
@@ -2792,8 +2795,8 @@ source.pipe(stream);
 A `jj` instance is an `EventTarget`. Listen with `addEventListener()`; details
 are on `event.detail`. An operation does not wait for a listener that is `async`.
 
-The option `hooks` of `createJJ()`, with `preCommit` and `postCommit`, is deprecated. It never
-did anything, and `createJJ()` warns about it. Listen to `change:updating` and `change:updated`.
+There is no option `hooks`. `createJJ()` warns when it gets one. Listen to `change:updating` and
+`change:updated`.
 
 ### Available Events
 
