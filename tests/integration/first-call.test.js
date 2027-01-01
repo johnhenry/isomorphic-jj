@@ -266,7 +266,7 @@ describe('an operation that recorded an old working copy', () => {
       // `text` + (more): only the start counts
       else if (ts.isBinaryExpression(node) && isText(node.left)) add(node.left);
       else {
-        others.push(node.getText());
+        others.push((ts.isBinaryExpression(node) ? node.left : node).getText());
         if (ts.isBinaryExpression(node)) add(node.right);
       }
     };
