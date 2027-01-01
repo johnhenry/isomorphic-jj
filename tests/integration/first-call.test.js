@@ -212,26 +212,29 @@ describe('an operation that recorded an old working copy', () => {
     expect((await jj.show({ changeId })).parents).toEqual([c]);
   });
 
+  // A new operation goes into one of these lists. Up to 2.5.0, those of `stays` recorded the
+  // working copy from memory. A new one must not start like one of them, or of `moves`.
+  const OPERATIONS = {
+    moves: ['MOVES'],
+    stays: ['STAYS'],
+    reads: ['READS'],
+  };
+
   it('knows every operation that the library records', () => {
-    // These read the working copy before they record it, and leave it where it is.
-    const reads = [
-      ...['write ', 'remove ', 'move file ', 'move change ', 'auto-snapshot', 'snapshot '],
-      ...['describe change ', 'metaedit change ', 'sign ', 'unsign ', 'absorb ', 'backout '],
-      ...['simplify parents ', 'unabandon change ', 'converge ', 'split change ', 'duplicate '],
-      ...['parallelize ', 'git import ', 'git export ', 'resolve ', 'restore ${', 'sparse '],
-      ...['merge ', 'revert operation '],
-    ];
-    const source = fs.readFileSync(path.resolve('src/api/repository.js'), 'utf8');
-    const found = source.matchAll(/recordOperation\([^;]*?description:\s*[`']([^`']+)/g);
-    const names = [...new Set(Array.from(found, ([, name]) => name.replace(/^undo |^redo /, '')))];
-    expect(names.length).toBeGreaterThan(50);
-    for (const name of names.filter((one) => one !== 'operation')) {
-      const kinds = [
-        MOVES.test(name),
-        STAYS.test(name.replace('${toUpdate.length}', '1')),
-        reads.some((start) => name.startsWith(start)) && !/ workspace/.test(name),
-      ];
-      expect([name, kinds.filter(Boolean).length]).toEqual([name, 1]);
+    const { names, others } = recorded();
+    const known = Object.values(OPERATIONS).flat();
+    expect(names).toEqual([...known].sort());
+    expect(new Set(known).size).toBe(known.length);
+    // What is not written out where it is recorded. Its texts are in `names` too.
+    expect(others).toEqual(['OTHERS']);
+    for (const [kind, all] of Object.entries(OPERATIONS)) {
+      for (const name of all.map((one) => one.replace('*', '1'))) {
+        expect([name, MOVES.test(name), STAYS.test(name)]).toEqual([
+          name,
+          kind === 'moves',
+          kind === 'stays',
+        ]);
+      }
     }
   });
 

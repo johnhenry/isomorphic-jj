@@ -57,6 +57,8 @@ export class ChangeGraph {
     this.isUpgraded = false;
     /** What save() throws until the next load(). @type {Error|null} */
     this.mustNotSave = null;
+    /** While together() runs: nothing is written or read. */
+    this.isHeld = false;
   }
 
   /**
@@ -107,9 +109,33 @@ export class ChangeGraph {
   }
 
   /**
+   * Write all changes that `write` makes at once, so that a stop leaves all of them or none.
+   * When it throws, none are made, and the changes are other objects than before.
+   *
+   * @template T
+   * @param {() => Promise<T>} write
+   * @returns {Promise<T>}
+   */
+  async together(write) {
+    if (this.isHeld) return await write();
+    this.isHeld = true;
+    try {
+      const result = await write();
+      this.isHeld = false;
+      await this.save();
+      return result;
+    } catch (error) {
+      this.isHeld = false;
+      await this.load().catch(() => {});
+      throw error;
+    }
+  }
+
+  /**
    * Load graph from storage
    */
   async load() {
+    if (this.isHeld) return;
     const data = await this.storage.read('repo/store/graph.json');
 
     if (!data) {
@@ -144,6 +170,7 @@ export class ChangeGraph {
    */
   async save() {
     if (this.mustNotSave) throw this.mustNotSave;
+    if (this.isHeld) return;
     /** @type {Record<string, any>} */
     const changes = {};
     for (const [changeId, change] of this.nodes.entries()) {

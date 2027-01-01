@@ -50,6 +50,33 @@ export class ConflictModel {
     this.contents = contents;
     this.conflicts = new Map(); // conflictId -> Conflict
     this.fileConflicts = new Map(); // path -> conflictId
+    /** While together() runs: nothing is written, and it is not loaded again. */
+    this.isHeld = false;
+    this.isUnsaved = false;
+  }
+
+  /**
+   * Write the conflicts once, when `write` is done. Until then a stop leaves them as they were.
+   *
+   * @template T
+   * @param {() => Promise<T>} write - Saves the changes that the conflicts are in
+   * @returns {Promise<T>}
+   */
+  async together(write) {
+    if (this.isHeld) return await write();
+    this.isHeld = true;
+    try {
+      return await write();
+    } catch (error) {
+      if (this.isUnsaved) {
+        this.isHeld = this.isUnsaved = false;
+        await this.load();
+      }
+      throw error;
+    } finally {
+      this.isHeld = false;
+      if (this.isUnsaved) await this.save();
+    }
   }
 
   /**
@@ -75,6 +102,7 @@ export class ConflictModel {
    * Load conflicts from storage
    */
   async load() {
+    if (this.isHeld && this.isUnsaved) return;
     await this.init();
   }
 
@@ -82,6 +110,8 @@ export class ConflictModel {
    * Save conflicts to storage
    */
   async save() {
+    this.isUnsaved = this.isHeld;
+    if (this.isHeld) return;
     const data = {
       conflicts: Object.fromEntries(this.conflicts),
       fileConflicts: Object.fromEntries(this.fileConflicts),

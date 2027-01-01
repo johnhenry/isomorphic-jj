@@ -2665,6 +2665,16 @@ export async function createJJ(options) {
   };
 
   /**
+   * For a command that changes several changes: all of them are written at once, and then the
+   * conflicts. A stop, or an error, before that leaves everything as it was (issue #221).
+   *
+   * @template T
+   * @param {() => Promise<T>} write
+   * @returns {Promise<T>}
+   */
+  const atOnce = (write) => conflicts.together(() => baseGraph.together(write));
+
+  /**
    * After a change was abandoned: take those of its conflicts off the list that no other
    * change has.
    *
@@ -8296,60 +8306,64 @@ export async function createJJ(options) {
         ...(await conflictsIn(destChangeId)),
       ].filter((conflict) => !conflict.files);
 
-      // Mark source as abandoned
-      sourceChange.abandoned = true;
-      await graph.updateChange(sourceChange);
-
-      // Merge source's file content into dest (issue #30: squash() used to
-      // only combine descriptions, leaving dest's tree untouched). Compute
-      // what source itself actually changed relative to ITS OWN parent
-      // (its "diff") and fold just that onto dest, rather than overwriting
-      // dest's whole snapshot with source's — a path source never touched
-      // (inherited unchanged from that parent) must not clobber a
-      // dest-specific version of the same path.
-      // Both can have changed a file: that is a three-way merge. A dest above the
-      // source has its files already.
-      const sourceParents = await parentsOf(sourceChange);
-      const [sourceParentId] = sourceParents;
-      const sourceBase = sourceChange.parents?.length > 0 ? madeFrom(sourceChange) : sourceParents;
-      await conflicts.load();
-      const conflictsSnapshot = snapshotConflicts();
+      /** @type {any} */
+      let conflictsSnapshot;
       /** @type {any[]} */
       let detectedConflicts = [];
-      if (!graph.getAncestors(destChangeId).includes(source)) {
-        const from = await modesOf(sourceChange);
-        const into = await modesOf(destChange);
-        const base = await mergeParents(sourceBase);
-        destChange.executables = replayExecutables(from, base, into);
-        const merged = await mergeFiles(
-          { id: sourceParentId, files: base.fileSnapshot },
-          { id: destChangeId, files: into.fileSnapshot, executables: into.executables },
-          { id: source, files: from.fileSnapshot, executables: from.executables }
-        );
-        destChange.fileSnapshot = merged.files;
-        destChange.executables = merged.conflicts.reduce(keptExecutables, destChange.executables);
-        detectedConflicts = merged.conflicts;
-      }
+      await atOnce(async () => {
+        // Mark source as abandoned
+        sourceChange.abandoned = true;
+        await graph.updateChange(sourceChange);
 
-      // Update description of dest to indicate squash (middleware will sync to Git)
-      if (args.message) destChange.description = args.message;
-      else destChange.description += `\n\n(squashed from ${source.slice(0, 8)})`;
-      await graph.updateChange(destChange);
-      // The source is gone: the changes above it go onto its parents, as in abandon().
-      const destBefore = changeSnapshot[destChangeId];
-      await reparentChildrenOnto(source, sourceParents, changeSnapshot, true);
-      changeSnapshot[destChangeId] = destBefore;
-      const above = await rebaseChangesAbove(changeSnapshot, [source, destChangeId], {
-        ...(sourceParentId && { [source]: sourceParents }),
+        // Merge source's file content into dest (issue #30: squash() used to
+        // only combine descriptions, leaving dest's tree untouched). Compute
+        // what source itself actually changed relative to ITS OWN parent
+        // (its "diff") and fold just that onto dest, rather than overwriting
+        // dest's whole snapshot with source's — a path source never touched
+        // (inherited unchanged from that parent) must not clobber a
+        // dest-specific version of the same path.
+        // Both can have changed a file: that is a three-way merge. A dest above the
+        // source has its files already.
+        const sourceParents = await parentsOf(sourceChange);
+        const [sourceParentId] = sourceParents;
+        const sourceBase = sourceChange.parents?.length > 0 ? madeFrom(sourceChange) : sourceParents;
+        await conflicts.load();
+        conflictsSnapshot = snapshotConflicts();
+        if (!graph.getAncestors(destChangeId).includes(source)) {
+          const from = await modesOf(sourceChange);
+          const into = await modesOf(destChange);
+          const base = await mergeParents(sourceBase);
+          destChange.executables = replayExecutables(from, base, into);
+          const merged = await mergeFiles(
+            { id: sourceParentId, files: base.fileSnapshot },
+            { id: destChangeId, files: into.fileSnapshot, executables: into.executables },
+            { id: source, files: from.fileSnapshot, executables: from.executables }
+          );
+          destChange.fileSnapshot = merged.files;
+          destChange.executables = merged.conflicts.reduce(keptExecutables, destChange.executables);
+          detectedConflicts = merged.conflicts;
+        }
+
+        // Update description of dest to indicate squash (middleware will sync to Git)
+        if (args.message) destChange.description = args.message;
+        else destChange.description += `\n\n(squashed from ${source.slice(0, 8)})`;
+        await graph.updateChange(destChange);
+        // The source is gone: the changes above it go onto its parents, as in abandon().
+        const destBefore = changeSnapshot[destChangeId];
+        await reparentChildrenOnto(source, sourceParents, changeSnapshot, true);
+        changeSnapshot[destChangeId] = destBefore;
+        const above = await rebaseChangesAbove(changeSnapshot, [source, destChangeId], {
+          ...(sourceParentId && { [source]: sourceParents }),
+        });
+        detectedConflicts.push(...above);
+        // A conflict between a file and a directory goes with the files.
+        const moved = conflicts
+          .listConflicts({ resolved: false })
+          .filter((/** @type {any} */ { files, changeId }) => files && changeId === source);
+        for (const conflict of moved) conflict.changeId = destChangeId;
+        if (moved.length > 0) await conflicts.save();
+        await dropConflicts(ownConflicts);
       });
-      detectedConflicts.push(...above);
-      // A conflict between a file and a directory goes with the files.
-      const moved = conflicts
-        .listConflicts({ resolved: false })
-        .filter((/** @type {any} */ { files, changeId }) => files && changeId === source);
-      for (const conflict of moved) conflict.changeId = destChangeId;
-      if (moved.length > 0) await conflicts.save();
-      await dropConflicts(ownConflicts);
 
       let newWorkingCopyId = currentWorkingCopyId;
       /** @type {any} */
@@ -8536,7 +8550,7 @@ export async function createJJ(options) {
       const description = `abandon change ${changeId.slice(0, 8)}`;
       /** @type {any[]} */
       const detectedConflicts = [];
-      const apply = async (/** @type {Record<string, any>} */ changeSnapshot) => {
+      const changeAll = async (/** @type {Record<string, any>} */ changeSnapshot) => {
         // Snapshot BEFORE mutating so undo()/redo()/operations.restore() can
         // reverse the abandon (un-abandon this change, un-reparent children)
         // — see issue #29.
@@ -8560,6 +8574,8 @@ export async function createJJ(options) {
         }
         await dropConflicts(ownConflicts);
       };
+      const apply = (/** @type {Record<string, any>} */ changeSnapshot) =>
+        atOnce(() => changeAll(changeSnapshot));
 
       // If @ is the change to abandon, it can't stay there — real jj moves @ to
       // a new empty change on the abandoned change's own parent(s) (issue #38).
