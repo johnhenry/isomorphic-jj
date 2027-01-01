@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- `init()` starts over wherever an earlier one was stopped. Just before its end, it left a repository
+  without a first operation, and the next `init()` threw `ALREADY_INITIALIZED`. The first thing that you did
+  there could not be undone ([#233](https://github.com/johnhenry/isomorphic-jj/issues/233)).
+- The file of the lock does not stay behind when both deleting it and looking at it are denied for a
+  moment. The next method waited for up to 30 seconds then
+  ([#230](https://github.com/johnhenry/isomorphic-jj/issues/230)).
 - `squash()` and `abandon()` change all changes at once. When the process was killed in between, the source
   was abandoned, and the target did not have its files. After an error, such as a Git commit that could not
   be written, everything is as before ([#221](https://github.com/johnhenry/isomorphic-jj/issues/221)).
