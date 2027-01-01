@@ -236,7 +236,7 @@ export interface Conflict {
    * another type, this change and one below it both changed the file. Each side has all files
    * that it has there, by path.
    */
-  files?: { left: FileSnapshot; right: FileSnapshot };
+  files?: { left: Record<string, FileSnapshot>; right: Record<string, FileSnapshot> };
   executables?: { left: string[]; right: string[] };
   changeId?: ChangeID;
   /** Present when a merge driver attempted and failed to resolve this conflict. */
