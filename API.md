@@ -2790,7 +2790,10 @@ source.pipe(stream);
 ## Event Hooks
 
 A `jj` instance is an `EventTarget`. Listen with `addEventListener()`; details
-are on `event.detail`.
+are on `event.detail`. An operation does not wait for a listener that is `async`.
+
+The option `hooks` of `createJJ()`, with `preCommit` and `postCommit`, is deprecated. It never
+did anything, and `createJJ()` warns about it. Listen to `change:updating` and `change:updated`.
 
 ### Available Events
 
