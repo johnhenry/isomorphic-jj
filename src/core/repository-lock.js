@@ -22,8 +22,9 @@ const DEAD = 3 * BEAT;
 /** ...and any other. Long, because a process that does one big thing has no beat meanwhile. */
 const SILENT = 30 * BEAT;
 const STEP = 100;
-/** For the one that the others leave the lock to. They lose the time that it does not look. */
-const STEP_OF_NEXT = 15;
+/** For the first two of the line. The others leave the lock to them, and lose the time that
+ *  these do not look. */
+const STEP_OF_NEXT = 10;
 /** After so long, methods that wait here let another process at the repository first. */
 const LONG = 3 * BEAT;
 /** How long to try again when the filesystem fails, for example with too many open files. */
