@@ -2,6 +2,7 @@
  * Integration tests for EventTarget-based events
  */
 
+import { jest } from '@jest/globals';
 import { createJJ } from '../../src/index.js';
 import { MockFS } from '../fixtures/mock-fs.js';
 
@@ -14,6 +15,27 @@ describe('EventTarget Integration', () => {
 
   afterEach(() => {
     fs.reset();
+  });
+
+  it('createJJ() warns that `hooks` never run, and not without them (#235)', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const preCommit = jest.fn();
+      await createJJ({ fs, dir: '/test/repo', backend: 'mock' });
+      expect(warn).not.toHaveBeenCalled();
+      const jj = await createJJ({
+        fs,
+        dir: '/test/repo',
+        backend: 'mock',
+        hooks: { preCommit },
+      });
+      await jj.init();
+      await jj.describe({ message: 'x' });
+      expect(preCommit).not.toHaveBeenCalled();
+      expect(warn.mock.calls).toEqual([[expect.stringContaining('`hooks` of createJJ()')]]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   describe('change:updating event', () => {

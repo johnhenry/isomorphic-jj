@@ -137,6 +137,15 @@ export async function createJJ(options) {
 
   await assertOwnMetadata(options.fs, dir);
 
+  // The types have them, but no version on npm ran them (issue #235).
+  if (/** @type {any} */ (options).hooks) {
+    console.warn(
+      'The option `hooks` of createJJ() does nothing: preCommit and postCommit never run. Use ' +
+        "jj.addEventListener('change:updating', ...), where event.preventDefault() stops the " +
+        "change, and 'change:updated'"
+    );
+  }
+
   // Create core components
   const storage = /** @type {any} */ (new Storage(fs, dir));
   const baseGraph = new ChangeGraph(storage);
