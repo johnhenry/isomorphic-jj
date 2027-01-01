@@ -209,10 +209,14 @@ it.each([
 );
 
 it('init() keeps what config.set() wrote after one that was stopped', async () => {
-  const stopper = stopping(12);
-  const stopped = await createJJ({ fs: stopper.fs, dir });
-  await expect(stopped.init(user)).rejects.toThrow();
-  fs.rmSync(path.join(dir, '.jj/repo/lock'), { recursive: true, force: true });
+  const promises = Object.assign(Object.create(fs.promises), {
+    rename: async (from, to) => {
+      if (to.endsWith('graph.json')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      return await fs.promises.rename(from, to);
+    },
+  });
+  const stopped = await createJJ({ fs: { ...fs, promises }, dir });
+  await expect(stopped.init(user)).rejects.toMatchObject({ code: 'STORAGE_WRITE_FAILED' });
   await (await createJJ({ fs, dir })).config.set({ name: 'ui.color', value: 'never' });
   await (await createJJ({ fs, dir })).config.set({ name: 'user.name', value: 'Other' });
   const jj = await createJJ({ fs, dir });
