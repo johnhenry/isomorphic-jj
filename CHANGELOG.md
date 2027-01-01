@@ -17,6 +17,13 @@
 - **The types no longer have `hooks`**, which never ran. *What to do:* listen to `change:updating` and
   `change:updated` ([#235](https://github.com/johnhenry/isomorphic-jj/issues/235)).
 
+### Deprecated
+
+- **The option `hooks` of `createJJ()`.** The types have `preCommit` and `postCommit`, but these never ran.
+  `createJJ()` now warns when it gets them. *What to do:* listen to the events `change:updating`, where
+  `event.preventDefault()` stops the change, and `change:updated`. The next major version takes `hooks` out
+  of the types ([#235](https://github.com/johnhenry/isomorphic-jj/issues/235)).
+
 ### Fixed
 
 - `init()` starts over wherever an earlier one was stopped. Just before its end, it left a repository

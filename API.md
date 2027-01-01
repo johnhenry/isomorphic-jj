@@ -2798,6 +2798,9 @@ are on `event.detail`. An operation does not wait for a listener that is `async`
 There is no option `hooks`. `createJJ()` warns when it gets one. Listen to `change:updating` and
 `change:updated`.
 
+`change:updating` is sent for a new description, by `describe()`, `amend()` and `commit()`.
+It does not stop `new()`, `metaedit()` or `squash()`.
+
 ### Available Events
 
 | Event | Cancelable | `event.detail` includes |
