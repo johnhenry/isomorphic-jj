@@ -210,14 +210,16 @@ export class RepositoryLock {
         try {
           if (!this.isNew && !(await this.hasRepository())) return null;
           const isFirst = await line.isFirst(waited, step);
-          const isPolite = async () => !isFirst && (await line.isPolite(step));
+          let stoodBack = false;
+          const isPolite = async () =>
+            (stoodBack = !isFirst && (await line.isPolite(step)));
           if (await this.tryToTake(file, seen, step, isPolite)) {
             this.isDenied = false;
             return this.keep(file);
           }
           line.watch([...seen.keys()]);
           failed = 0;
-          if (isFirst) denied = 0; // Otherwise it may not have tried to write
+          if (!stoodBack) denied = 0; // Otherwise it did not try to write
           if (waited > this.timeout) {
             const { pid } = [...seen.values()][0]?.owner ?? {};
             throw new JJError(

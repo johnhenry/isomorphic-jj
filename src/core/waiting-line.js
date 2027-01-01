@@ -1,7 +1,7 @@
 /**
  * The order of those that wait for the lock of a repository (issue #249).
  *
- * Who waits for a second, or behind somebody, puts a file with a number in `.jj/repo/waiting`,
+ * Who waits for a second puts a file with a number in `.jj/repo/waiting`,
  * one higher than the highest there, and leaves a free lock to those with a lower number.
  *
  * That is only a courtesy. The lock itself does not need it, and older versions do not know it.
@@ -52,6 +52,8 @@ export class WaitingLine {
     this.pushed = 0;
     /** @type {string|undefined} */
     this.passed = undefined;
+    /** See probe(). @type {boolean|undefined} */
+    this.isWritable = undefined;
     /** Whether it cannot have a place. */
     this.isOut = false;
   }
@@ -74,8 +76,8 @@ export class WaitingLine {
     }
     const { mine } = this;
     const before = await this.look(mine ? places.filter((name) => name < mine) : places, step);
-    if (waited >= SOON || before > 0) await this.sign(places, waited);
-    return before === 0 || this.isOut;
+    if (waited >= SOON) await this.sign(places, waited);
+    return before === 0;
   }
 
   /**
@@ -85,6 +87,8 @@ export class WaitingLine {
    * @returns {Promise<boolean>} Whether to leave it to them
    */
   async isPolite(step) {
+    this.isWritable ??= await this.probe();
+    if (!this.isWritable) return false;
     this.courtesy -= step;
     if (this.courtesy > 0) return true;
     // Who still waits would have taken it, or given a sign.
@@ -150,6 +154,18 @@ export class WaitingLine {
       // Then it waits without a place, and for nobody: it could not delete one either.
       this.isOut = true;
     }
+  }
+
+  /** @returns {Promise<boolean>} Whether files can be made here, and so deleted */
+  async probe() {
+    const file = `${this.dir}/probe-${this.id}`;
+    return await this.fs.promises.writeFile(file, '', 'utf8').then(
+      async () => {
+        await this.fs.promises.unlink(file).catch(() => {});
+        return true;
+      },
+      () => false
+    );
   }
 
   /** @param {string} name @param {string} text */
