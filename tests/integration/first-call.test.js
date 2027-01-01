@@ -262,7 +262,10 @@ describe('an operation that recorded an old working copy', () => {
     const others = [];
     const isText = (node) => ts.isStringLiteralLike(node) || ts.isTemplateExpression(node);
     const add = (node) => {
-      if (isText(node)) names.add(node.getText().slice(1, -1).replace(/\$\{[^}]*\}/g, '*'));
+      if (isText(node)) {
+        const text = node.getText().slice(1, -1);
+        names.add(text.replace(/\$\{[^}]*\}/g, '*'));
+      }
       // `text` + (more): only the start counts
       else if (ts.isBinaryExpression(node) && isText(node.left)) add(node.left);
       else {
@@ -284,7 +287,9 @@ describe('an operation that recorded an old working copy', () => {
         add(node.arguments[1]);
       }
       if (ts.isVariableDeclaration(node) && node.initializer) {
-        if (text(node.name) === 'description') add(node.initializer);
+        // Another variable of this name is the description of a change.
+        const isChange = text(node.initializer).includes('Backout change');
+        if (text(node.name) === 'description' && !isChange) add(node.initializer);
         if (text(node.name) === 'operation' && description(node.initializer)) {
           add(description(node.initializer).initializer);
         }
