@@ -146,26 +146,46 @@ it.each(Object.keys(stateAfter))(
   240000
 );
 
-it.each(Object.keys(stateAfter))('%s: an error takes back what it did so far', async (name) => {
-  let failed = 0;
-  let isFailing = false;
+/** Writing a Git object fails while `isFailing`. */
+const withoutObjects = () => {
+  const state = { failed: 0, isFailing: false };
   const promises = Object.create(fs.promises);
   promises.writeFile = async (file, ...rest) => {
     const isObject = /[\\/]\.git[\\/]objects[\\/]/.test(String(file));
-    if (isObject && isFailing) {
-      failed++;
+    if (isObject && state.isFailing) {
+      state.failed++;
       throw Object.assign(new Error('EIO'), { code: 'EIO' });
     }
     return fs.promises.writeFile(file, ...rest);
   };
-  await open({ ...fs, promises });
+  return { state, fs: { ...fs, promises } };
+};
+
+it.each(Object.keys(stateAfter))('%s: an error takes back what it did so far', async (name) => {
+  const { state, fs: failing } = withoutObjects();
+  await open(failing);
   await jj.log();
   const before = JSON.stringify(await jj.log({ revset: 'all()' }));
-  isFailing = true;
+  state.isFailing = true;
   await expect(commands[name]()).rejects.toMatchObject({ code: 'GIT_SYNC_FAILED' });
-  isFailing = false;
-  expect(failed).toBeGreaterThan(0);
+  state.isFailing = false;
+  expect(state.failed).toBeGreaterThan(0);
   expect(JSON.stringify(await jj.log({ revset: 'all()' }))).toBe(before);
   await commands[name]();
   expect((await stateAfter[name]()).join()).toBe('true,true,true');
+});
+
+it('squash() with a conflict: an error takes the conflict back too', async () => {
+  const { state, fs: failing } = withoutObjects();
+  await open(failing);
+  const squash = () => jj.squash({ source: ids.c, into: ids.a });
+  state.isFailing = true;
+  await expect(squash()).rejects.toMatchObject({ code: 'GIT_SYNC_FAILED' });
+  state.isFailing = false;
+  expect(state.failed).toBeGreaterThan(0);
+  expect(await jj.conflicts.list()).toEqual([]);
+  await jj.describe({ message: 'next' });
+  await open();
+  expect(await jj.conflicts.list()).toEqual([]);
+  expect((await squash()).conflicts).not.toEqual([]);
 });

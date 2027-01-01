@@ -90,6 +90,10 @@ export class ConflictModel {
         // storage.read() already parses JSON
         this.conflicts = new Map(Object.entries(data.conflicts || {}));
         this.fileConflicts = new Map(Object.entries(data.fileConflicts || {}));
+      } else {
+        // There was none yet. What is in memory can be of a command that failed.
+        this.conflicts = new Map();
+        this.fileConflicts = new Map();
       }
     } catch (error) {
       if (isBusy(error)) throw error; // It is there, and must not be replaced
