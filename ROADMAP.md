@@ -116,10 +116,9 @@ This roadmap outlines feature development organized by functional area, showing 
 
 #### ✅ Event System
 - EventTarget-based architecture
-- Pre-commit hooks for validation
-- Post-commit hooks for notifications
-- Hook context with operation details
-- Error handling and hook failure support
+- Events before a change, such as `change:updating`, that can stop it
+- Events after a change, such as `change:updated`, for notifications
+- `event.detail` with the details of the operation
 
 #### ✅ v1.0 API Enhancements
 - `commit()` convenience function (describe + new in one operation)

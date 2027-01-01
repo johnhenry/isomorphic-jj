@@ -1531,7 +1531,7 @@ const features = [
     'Efficient O(log n) bug finding'
   ]],
   ['Event System', [
-    'Pre-commit and post-commit hooks',
+    'Events before and after each change, such as change:updating',
     'Merge conflict notifications',
     'Custom merge driver failure tracking',
     'Extensible event-driven architecture'
