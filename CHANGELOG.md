@@ -4,13 +4,16 @@
 
 ### Fixed
 
+- `init()` starts over wherever an earlier one was stopped. Just before its end, it left a repository
+  without a first operation, and the next `init()` threw `ALREADY_INITIALIZED`. The first thing that you did
+  there could not be undone ([#233](https://github.com/johnhenry/isomorphic-jj/issues/233)).
+- The file of the lock does not stay behind when both deleting it and looking at it are denied for a
+  moment. The next method waited for up to 30 seconds then
+  ([#230](https://github.com/johnhenry/isomorphic-jj/issues/230)).
 - When several processes wait for a repository, the one that waits longest goes first. Chance decided
   that, so one could wait until its `lockTimeout` while others had several turns. This counts from a second
   of waiting, and versions before this one do not know the order
   ([#249](https://github.com/johnhenry/isomorphic-jj/issues/249)).
-- The file of the lock does not stay behind when both deleting it and looking at it are denied for a
-  moment. The next method waited for up to 30 seconds then
-  ([#230](https://github.com/johnhenry/isomorphic-jj/issues/230)).
 
 ## 2.5.1 — 2026-12-31 — One undo() takes back one operation, also with several processes
 
