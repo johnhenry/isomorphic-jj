@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.6.0 — 2027-01-02 — Who waits longest goes first, and a killed init(), squash() or abandon() leaves nothing half done
 
 ### Deprecated
 
@@ -20,8 +20,7 @@
 - When several processes wait for a repository, the one that waits longest goes first. Chance decided
   that, so one could wait until its `lockTimeout` while others had several turns. This counts from a second
   of waiting. Nobody leaves a free repository to another one for more than a second, and versions before
-  this one do not know the order
-  ([#249](https://github.com/johnhenry/isomorphic-jj/issues/249)).
+  this one do not know the order ([#249](https://github.com/johnhenry/isomorphic-jj/issues/249)).
 - `squash()` and `abandon()` change all changes at once. When the process was killed in between, the source
   was abandoned, and the target did not have its files. After an error, such as a Git commit that could not
   be written, everything is as before ([#221](https://github.com/johnhenry/isomorphic-jj/issues/221)).
