@@ -1,13 +1,16 @@
 /**
  * The order of those that wait for the lock of a repository (issue #249).
  *
- * Who waits for a second puts a file with a number in `.jj/repo/waiting`, one higher than the
- * highest there. Nobody tries to take the lock while somebody with a lower number waits. This
- * is only about the order: the lock itself does not need it, and older versions, which do not
- * know it, still wait for the lock.
+ * Who waits for a second, or behind somebody, puts a file with a number in `.jj/repo/waiting`,
+ * one higher than the highest there, and leaves a free lock to those with a lower number.
+ *
+ * That is only a courtesy. The lock itself does not need it, and older versions do not know it.
+ * So a free lock is never left for long, and who cannot write here does not wait for anybody:
+ * a file can stay behind, of a process that is suspended or a browser tab that is closed.
  */
 
 import { isKnownDead, parseOwner, whoAmI } from '../utils/process-owner.js';
+import { isBusy } from '../utils/settled.js';
 
 /** Who waits for less has no place. Commands that follow each other fast do not need one. */
 const SOON = 1000;
@@ -15,6 +18,8 @@ const SOON = 1000;
 const SIGN = 500;
 /** ...and after how long without that the others go on without it. */
 const SILENT = 2500;
+/** How long one call leaves a free lock to others, in total. They look for it every STEP. */
+const COURTESY = 1000;
 const PLACE = /^\d{8}-/;
 
 export class WaitingLine {
@@ -22,8 +27,11 @@ export class WaitingLine {
    * @param {any} fs
    * @param {string} repoDir
    * @param {string} id - Of who waits, for the name of the file
+   * @param {number} timeout - How long it waits at most
+   * @param {Map<string, string>} ignored - Places that nobody uses any more, with their text.
+   *   One that could not be deleted is still there at the next call
    */
-  constructor(fs, repoDir, id) {
+  constructor(fs, repoDir, id, timeout, ignored) {
     this.fs = fs;
     this.dir = `${repoDir}/waiting`;
     this.id = id;
@@ -34,6 +42,11 @@ export class WaitingLine {
     /** When it said last that it waits. */
     this.said = 0;
     this.signs = 0;
+    this.ignored = ignored;
+    /** How much longer it leaves a free lock to others. */
+    this.courtesy = Math.min(COURTESY, timeout / 2);
+    /** Whether it cannot have a place. */
+    this.isOut = false;
   }
 
   /**
@@ -42,6 +55,7 @@ export class WaitingLine {
    * @returns {Promise<boolean>} Whether nobody else is before this one
    */
   async isFirst(waited, step) {
+    if (this.isOut) return true;
     /** @type {string[]} */
     let places;
     try {
@@ -53,8 +67,24 @@ export class WaitingLine {
     }
     const { mine } = this;
     const before = await this.look(mine ? places.filter((name) => name < mine) : places, step);
-    if (waited >= SOON) await this.sign(places, waited);
-    return before === 0;
+    if (waited >= SOON || before > 0) await this.sign(places, waited);
+    return before === 0 || this.isOut;
+  }
+
+  /**
+   * The lock is free, and somebody is before this one.
+   *
+   * @param {number} step - The time since the last call
+   * @returns {Promise<boolean>} Whether to leave it to them
+   */
+  async isPolite(step) {
+    this.courtesy -= step;
+    if (this.courtesy > 0) return true;
+    // Who still waits would have taken it, or given a sign.
+    for (const [name, { text, silent }] of this.seen) {
+      if (silent > SIGN / 2) await this.ignore(name, text);
+    }
+    return false;
   }
 
   /**
@@ -65,13 +95,16 @@ export class WaitingLine {
   async look(places, step) {
     const last = this.seen;
     this.seen = new Map();
+    for (const name of this.ignored.keys()) if (!places.includes(name)) this.ignored.delete(name);
     for (const name of places) {
       const file = `${this.dir}/${name}`;
       const text = await this.fs.promises.readFile(file, 'utf8').then(String, () => null);
-      if (text === null) continue;
+      if (text === null || this.ignored.get(name) === text) continue;
       const silent = last.get(name)?.text === text ? last.get(name).silent + step : 0;
       // One that was only slow makes its file again, and has its old place.
-      if (silent > SILENT || isKnownDead(parseOwner(text))) await this.remove(name);
+      const owner = parseOwner(text);
+      const isGone = owner.released || silent > SILENT || isKnownDead(owner);
+      if (isGone) await this.ignore(name, text);
       else this.seen.set(name, { text, silent });
     }
     return this.seen.size;
@@ -90,18 +123,38 @@ export class WaitingLine {
       await this.fs.promises.mkdir(this.dir).catch(() => {});
       await this.fs.promises.writeFile(`${this.dir}/${this.mine}`, text, 'utf8');
     } catch {
-      // Then it waits without a place.
+      // Then it waits without a place, and for nobody: it could not delete one either.
+      this.isOut = true;
     }
+  }
+
+  /** @param {string} name @param {string} text */
+  async ignore(name, text) {
+    this.ignored.set(name, text);
+    await this.fs.promises.unlink(`${this.dir}/${name}`).catch(() => {});
   }
 
   /** When it has the lock, or waits no longer. */
   async leave() {
-    if (this.mine) await this.remove(this.mine);
+    if (!this.mine) return;
+    const file = `${this.dir}/${this.mine}`;
     this.mine = null;
-  }
-
-  /** @param {string} name */
-  async remove(name) {
-    await this.fs.promises.unlink(`${this.dir}/${name}`).catch(() => {});
+    const { promises } = this.fs;
+    for (let tries = 0; tries < 5; tries++) {
+      try {
+        await promises.unlink(file);
+        return;
+      } catch (error) {
+        // On Windows, another program that looks at it can prevent that for a moment.
+        if (!isBusy(error)) break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const isThere = await promises.stat(file).then(
+      () => true,
+      () => false
+    );
+    if (!isThere) return;
+    await promises.writeFile(file, JSON.stringify({ released: true }), 'utf8').catch(() => {});
   }
 }

@@ -12,7 +12,8 @@
   ([#230](https://github.com/johnhenry/isomorphic-jj/issues/230)).
 - When several processes wait for a repository, the one that waits longest goes first. Chance decided
   that, so one could wait until its `lockTimeout` while others had several turns. This counts from a second
-  of waiting, and versions before this one do not know the order
+  of waiting. Nobody leaves a free repository to another one for more than a second, and versions before
+  this one do not know the order
   ([#249](https://github.com/johnhenry/isomorphic-jj/issues/249)).
 
 ## 2.5.1 — 2026-12-31 — One undo() takes back one operation, also with several processes

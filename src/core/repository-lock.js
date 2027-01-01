@@ -67,6 +67,8 @@ export class RepositoryLock {
     this.isNew = false;
     /** Whether the file that take() makes can be there. */
     this.isMade = false;
+    /** See WaitingLine. @type {Map<string, string>} */
+    this.ignored = new Map();
     /** Who only reads does not wait again for a lock that was denied. */
     this.isDenied = false;
   }
@@ -195,7 +197,7 @@ export class RepositoryLock {
   async take() {
     const id = randomHex(16);
     const file = `${this.dir}/${id}`;
-    const line = new WaitingLine(this.fs, this.repoDir, id);
+    const line = new WaitingLine(this.fs, this.repoDir, id, this.timeout, this.ignored);
     /** What was last seen of each file, and for how long. @type {Map<string, any>} */
     const seen = new Map();
     let waited = 0;
@@ -208,12 +210,13 @@ export class RepositoryLock {
         try {
           if (!this.isNew && !(await this.hasRepository())) return null;
           const isFirst = await line.isFirst(waited, step);
-          if (await this.tryToTake(file, seen, step, isFirst)) {
+          const isPolite = async () => !isFirst && (await line.isPolite(step));
+          if (await this.tryToTake(file, seen, step, isPolite)) {
             this.isDenied = false;
             return this.keep(file);
           }
           failed = 0;
-          denied = 0;
+          if (isFirst) denied = 0; // Otherwise it may not have tried to write
           if (waited > this.timeout) {
             const { pid } = [...seen.values()][0]?.owner ?? {};
             throw new JJError(
@@ -342,17 +345,17 @@ export class RepositoryLock {
    * @param {string} file - Of this instance
    * @param {Map<string, any>} seen - Gets what the others wrote
    * @param {number} step - The time since the last call
-   * @param {boolean} isFirst - Otherwise it leaves a free lock to somebody who waits longer
+   * @param {() => Promise<boolean>} isPolite - Whether it leaves a free lock to others
    * @returns {Promise<boolean>} Whether this instance has the lock now
    */
-  async tryToTake(file, seen, step, isFirst) {
+  async tryToTake(file, seen, step, isPolite) {
     const { promises } = this.fs;
     const mine = file.split('/').at(-1);
     await promises.mkdir(this.dir).catch((/** @type {any} */ error) => {
       if (error.code !== 'EEXIST') throw error;
     });
     let others = await this.others(mine);
-    if (others.length === 0 && isFirst) {
+    if (others.length === 0 && !(await isPolite())) {
       const { isMade } = this;
       this.isMade = true;
       try {
