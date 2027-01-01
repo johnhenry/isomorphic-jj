@@ -16,7 +16,7 @@ describe.each([
   let b;
   const marks = async () =>
     Object.fromEntries((await jj.bookmark.list()).map(({ name, changeId }) => [name, changeId]));
-  const visible = async () => (await jj.log({ revset: 'all()' })).map((one) => one.changeId);
+  const isGone = async (changeId) => Boolean((await jj.graph.getChange(changeId)).abandoned);
 
   beforeEach(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jj-marks-'));
@@ -40,10 +40,10 @@ describe.each([
     const before = await marks();
     expect((await jj.abandon({ changeId: a })).deletedBookmarks).toEqual(['m', 'n']);
     expect(await marks()).toEqual({ top: b });
-    expect(await visible()).not.toContain(a);
+    expect(await isGone(a)).toBe(true);
     await jj.undo();
     expect(await marks()).toEqual(before);
-    expect(await visible()).toContain(a);
+    expect(await isGone(a)).toBe(false);
     await jj.redo();
     expect(await marks()).toEqual({ top: b });
   });
@@ -67,7 +67,7 @@ describe.each([
   it('squash() moves them to the target', async () => {
     expect((await jj.squash({ source: b, into: a })).movedBookmarks).toEqual(['top']);
     expect(await marks()).toEqual({ m: a, n: a, top: a });
-    expect(await visible()).not.toContain(b);
+    expect(await isGone(b)).toBe(true);
     await jj.undo();
     expect((await marks()).top).toBe(b);
     await jj.bookmark.delete({ name: 'top' });

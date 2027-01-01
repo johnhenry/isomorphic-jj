@@ -71,16 +71,24 @@ describe.each([
       ['c', 'b', { f: inC }],
     ]);
     const { conflicts } = await run();
-    expect(conflicts).toMatchObject([{ path: 'f', changes: [ids.a] }]);
+    const both = [
+      { path: 'f', changes: [ids.a] },
+      { path: 'f', changes: [ids.b], files: { right: { f: markers } } },
+    ];
+    expect(conflicts).toMatchObject(both);
     expect(await recorded(['a', 'b', 'c'])).toEqual({ a: markers, b: inB, c: inC });
 
     const [{ conflictId }] = await jj.conflicts.list();
     await jj.conflicts.resolve({ conflictId, resolution: 'both\n' });
+    // Not the markers, which 'theirs' would put into the change.
+    expect(await jj.conflicts.list()).toMatchObject([
+      { changeId: ids.b, files: { right: { f: 'both\n' } }, sides: { right: 'both\n' } },
+    ]);
     expect(await recorded(['a', 'b', 'c'])).toEqual({ a: 'both\n', b: inB, c: inC });
     expect(onDisk()).toBe(inC);
     await jj.undo();
     expect(await recorded(['a', 'b', 'c'])).toEqual({ a: markers, b: inB, c: inC });
-    expect(await jj.conflicts.list()).toHaveLength(1);
+    expect(await jj.conflicts.list()).toMatchObject(both);
   });
 
   it.each([
@@ -147,7 +155,7 @@ describe.each([
       ['b', 'a', { f: '# B\ntext B\n' }],
     ]);
     const { conflicts } = await run();
-    expect(conflicts).toEqual([]);
+    expect(conflicts).toMatchObject([{ type: 'add-add', path: 'f', changeId: ids.b }]);
     expect(await recorded(['a', 'b'])).toEqual({ a: '# S\ntext S\n', b: '# B\ntext B\n' });
   });
 });

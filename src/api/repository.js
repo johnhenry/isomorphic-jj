@@ -3065,6 +3065,21 @@ export async function createJJ(options) {
         change.executables = executablesWith(executables, name, []);
       } else change.fileSnapshot = { ...fileSnapshot, [name]: entry };
       await graph.updateChange(change);
+      const old = entryOf(fileSnapshot, name);
+      for (const above of openConflicts()) {
+        // One above kept its version, and compares it with the markers.
+        if (!isKept(above) || above.path !== name || above.changeId === changeId) continue;
+        if (above.files.right[name] !== old) continue;
+        if (above.files.left[name] === (entry ?? undefined)) {
+          conflicts.conflicts.delete(above.conflictId);
+          continue;
+        }
+        conflicts.conflicts.set(above.conflictId, {
+          ...above,
+          files: { ...above.files, right: entry === null ? {} : { [name]: entry } },
+          sides: { ...above.sides, right: entry },
+        });
+      }
     }
     if (!isOnDisk) {
       if (ids.has(wcId)) await workingCopy.setOwn({ ...workingCopy.own, [name]: entry });

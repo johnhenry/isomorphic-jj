@@ -370,7 +370,9 @@ export class ConflictModel {
     else if (isGone(right)) type = ConflictType.MODIFY_DELETE;
     else if (isGone(base)) type = ConflictType.ADD_ADD;
     const isBoth = type === ConflictType.CONTENT || type === ConflictType.ADD_ADD;
-    const [one, other] = [left.id.slice(0, 8), right.id.slice(0, 8)];
+    const one = left.id.slice(0, 8);
+    // Without one, the change is at the bottom now, as what was below it is abandoned.
+    const other = right.id ? `change ${right.id.slice(0, 8)}` : 'no change below it';
     const conflict = this._createConflict({
       type,
       path: name,
@@ -381,8 +383,8 @@ export class ConflictModel {
       },
       message:
         (isBoth
-          ? `${name} is different in change ${one} and change ${other}. `
-          : `${name} is ${what(left.files)} in change ${one} and ${what(right.files)} in change ` +
+          ? `${name} is different in change ${one} and ${other}. `
+          : `${name} is ${what(left.files)} in change ${one} and ${what(right.files)} in ` +
             `${other}. `) + `Change ${one} keeps its own`,
     });
     conflict.changeId = left.id;
