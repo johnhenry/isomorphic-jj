@@ -213,11 +213,11 @@ it('init() keeps what config.set() wrote after one that was stopped', async () =
   const stopped = await createJJ({ fs: stopper.fs, dir });
   await expect(stopped.init(user)).rejects.toThrow();
   fs.rmSync(path.join(dir, '.jj/repo/lock'), { recursive: true, force: true });
-  await (await createJJ({ fs, dir })).config.set('ui.color', 'never');
-  await (await createJJ({ fs, dir })).config.set('user.name', 'Other');
+  await (await createJJ({ fs, dir })).config.set({ name: 'ui.color', value: 'never' });
+  await (await createJJ({ fs, dir })).config.set({ name: 'user.name', value: 'Other' });
   const jj = await createJJ({ fs, dir });
   await jj.init({ userEmail: 'new@example.com' });
-  const read = async (name) => await jj.config.get(name);
+  const read = async (name) => await jj.config.get({ name });
   expect([await read('ui.color'), await read('user.name'), await read('user.email')]).toEqual([
     'never',
     'Other',
