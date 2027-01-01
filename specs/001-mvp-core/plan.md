@@ -11,7 +11,7 @@ Build a JavaScript library implementing Jujutsu (JJ) version control semantics w
 
 ## Technical Context
 
-**Language/Version**: JavaScript ES2020+ (with TypeScript definitions), Node.js 18+, Modern browsers (Chrome 90+, Firefox 88+, Safari 14+)
+**Language/Version**: JavaScript ES2020+ (with TypeScript definitions), Node.js 26+, Modern browsers (Chrome 90+, Firefox 88+, Safari 14+)
 **Primary Dependencies**:
 - isomorphic-git ^1.24.0 (default backend)
 - LightningFS ^4.6.0 (browser filesystem, user-provided)
@@ -575,7 +575,7 @@ throw new JJError(
 **Output**: `quickstart.md` with:
 
 1. **Prerequisites**
-   - Node.js 18+ installed
+   - Node.js 26+ installed
    - Git installed (for testing Git interop)
    - npm or yarn
 

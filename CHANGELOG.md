@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Deprecated
+
+- **The option `hooks` of `createJJ()`.** The types have `preCommit` and `postCommit`, but these never ran.
+  `createJJ()` now warns when it gets them. *What to do:* listen to the events `change:updating`, where
+  `event.preventDefault()` stops the change, and `change:updated`. The next major version takes `hooks` out
+  of the types ([#235](https://github.com/johnhenry/isomorphic-jj/issues/235)).
+
 ## 2.5.1 — 2026-12-31 — One undo() takes back one operation, also with several processes
 
 ### Fixed
