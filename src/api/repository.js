@@ -62,6 +62,8 @@ const TAGS_PATH = 'store/tags.json';
 const GIT_HEAD_PATH = 'repo/git_head.json';
 /** Per bookmark, the change and commit it had when the Git branch was last at the same place. */
 const GIT_REFS_PATH = 'repo/git_refs.json';
+/** There while init() makes a repository, and after one that was stopped halfway. */
+const UNFINISHED_PATH = 'repo/init.json';
 // Not a file under .jj/: the remotes in Git's own configuration.
 const REMOTES_KEY = 'git/remotes';
 // Option of new() for abandon(): what else its operation does.
@@ -4154,6 +4156,12 @@ export async function createJJ(options) {
     );
   };
 
+  /** init() has a repository now. It is all there with its first operation. */
+  const finishInit = async () => {
+    // One that stays says nothing: the operation log is not empty any more.
+    await fs.promises.unlink(path.join(dir, '.jj', UNFINISHED_PATH)).catch(() => {});
+  };
+
   /**
    * init() starts with an empty graph, so running it again would drop every change.
    * Only one that stopped halfway can run again: it has recorded no operation yet.
@@ -4222,7 +4230,9 @@ export async function createJJ(options) {
         if (index.join() === 'type' && operations.length === 1 && !isUsed) return;
         throw madeByJj();
       }
-      if (!(await has(`working_copy/${workingCopy.workspaceId}/state.json`))) {
+      const isStarted = await has(UNFINISHED_PATH);
+      const hasState = await has(`working_copy/${workingCopy.workspaceId}/state.json`);
+      if (isStarted || !hasState) {
         const operations = await read('repo/op_log/oplog.jsonl');
         let count = Infinity;
         try {
@@ -4234,6 +4244,10 @@ export async function createJJ(options) {
         }
         // init() itself makes one change, and one for the commit it finds.
         if (!operations?.trim() && count <= 2) return;
+        // It was killed when everything else was done.
+        if (isStarted && hasState && operations?.trim()) await finishInit();
+      }
+      if (!hasState) {
         throw new JJError('ALREADY_INITIALIZED', `The repository in ${dir} is damaged`, {
           dir,
           suggestion:
@@ -5235,6 +5249,7 @@ export async function createJJ(options) {
       });
 
       // Initialize components
+      await storage.write(UNFINISHED_PATH, {});
       await graph.init();
       await oplog.init();
       await bookmarks.init();
@@ -5283,6 +5298,7 @@ export async function createJJ(options) {
           workingCopy: rootChangeId,
         },
       });
+      await finishInit();
     },
 
     /**
@@ -10030,6 +10046,7 @@ export async function createJJ(options) {
         });
 
         // Initialize components
+        await storage.write(UNFINISHED_PATH, {});
         await graph.init();
         await oplog.init();
         await bookmarks.init();
@@ -10095,6 +10112,7 @@ export async function createJJ(options) {
             workingCopy: rootChangeId,
           },
         });
+        await finishInit();
       },
 
       /**

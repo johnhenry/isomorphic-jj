@@ -355,6 +355,39 @@ describe('when the filesystem fails', () => {
     await jj.new({ message: 'later' });
   });
 
+  // Deleting the file of the lock was tried for five seconds, though it was never made.
+  (isPlainUser ? it.each([0o000, 0o600]) : it.skip.each([0]))(
+    'who reads does not wait for a directory of the lock (%#: 000, 600)',
+    async (rights) => {
+      const place = path.join(dir, '.jj/repo/lock');
+      fs.mkdirSync(place, { recursive: true });
+      jj = await open(); // which reads the directory
+      fs.chmodSync(place, rights);
+      try {
+        const start = Date.now();
+        await jj.status();
+        expect(Date.now() - start).toBeLessThan(4000);
+      } finally {
+        fs.chmodSync(place, 0o755);
+      }
+    },
+    120000
+  );
+
+  it('deletes what a failed write left, also when the next ones are denied', async () => {
+    let writes = 0;
+    const files = failing((name, file) => {
+      if (name !== 'writeFile') return false;
+      if (writes++ > 0) return 'EACCES';
+      fs.writeFileSync(file, '');
+      return 'EIO';
+    });
+    jj = await open({ fs: files, lockTimeout: 300 });
+    await expect(jj.describe({ message: 'x' })).rejects.toThrow('cannot be written');
+    expect(writes).toBeGreaterThan(1);
+    expect(locks()).toEqual([]);
+  });
+
   it('a lock that is denied for half a second again and again: no change is lost', async () => {
     // As a program does that looks for viruses.
     const isDenied = () => Date.now() % 1500 < 600 && 'EPERM';
@@ -412,6 +445,18 @@ describe('when the filesystem fails', () => {
       expect(Date.now() - start).toBeLessThan(5000);
       expect(locks()).toEqual([]);
     }
+  });
+
+  it('a file that cannot be deleted or looked at for a moment does not stay', async () => {
+    let denied = 0;
+    const files = failing((name) => {
+      const isNext = name === (denied % 2 === 0 ? 'unlink' : 'stat');
+      return isNext && denied < 6 && denied++ >= 0 && 'EPERM';
+    });
+    jj = await open({ fs: files });
+    await jj.describe({ message: 'x' });
+    expect(denied).toBe(6);
+    expect(locks()).toEqual([]);
   });
 
   it('goes on with the beats after one that failed', async () => {

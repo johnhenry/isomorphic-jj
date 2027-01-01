@@ -26,17 +26,30 @@ export class UserConfig {
   }
 
   /**
-   * Initialize with default config
+   * Initialize with default config. What config.set() wrote after an init() that was stopped
+   * stays, except for what is given here.
    *
    * @param {Object} opts - Initial config
    * @param {string} [opts.userName='User'] - User name
    * @param {string} [opts.userEmail='user@example.com'] - User email
    */
   async init(opts = {}) {
+    const there = await this.storage.read('config.json').catch((/** @type {any} */ error) => {
+      if (isBusy(error)) throw error;
+      return null; // Damaged
+    });
+    const own = (/** @type {string} */ key, /** @type {string} */ unset) =>
+      there?.user?.[key] === unset ? undefined : there?.user?.[key];
     this.config = {
+      ...there,
       user: {
-        name: opts.userName || this.defaultUser?.name || 'User',
-        email: opts.userEmail || this.defaultUser?.email || 'user@example.com',
+        ...there?.user,
+        name: opts.userName || own('name', 'User') || this.defaultUser?.name || 'User',
+        email:
+          opts.userEmail ||
+          own('email', 'user@example.com') ||
+          this.defaultUser?.email ||
+          'user@example.com',
       },
     };
 

@@ -5,6 +5,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
+import { jest } from '@jest/globals';
 import git from 'isomorphic-git';
 import { createJJ } from '../../src/index.js';
 
@@ -132,4 +133,146 @@ it('init() can run again after one that failed halfway', async () => {
   isFull = false;
   await jj.init(user);
   expect(await jj.log()).toHaveLength(1);
+});
+
+/** An fs that does nothing any more after so many writes, as when the process is killed. */
+const stopping = (writes) => {
+  let left = writes;
+  let count = 0;
+  const promises = Object.create(fs.promises);
+  for (const name of Object.keys(fs.promises)) {
+    if (typeof fs.promises[name] !== 'function') continue;
+    const isWriting = /^(writeFile|appendFile|rename|mkdir|unlink|rm|rmdir)$/.test(name);
+    promises[name] = async (...args) => {
+      if (left <= 0) throw Object.assign(new Error('EROFS: stopped'), { code: 'EROFS' });
+      if (isWriting) {
+        left--;
+        count++;
+      }
+      return await fs.promises[name](...args);
+    };
+  }
+  return { fs: { ...fs, promises }, isStopped: () => left <= 0, count: () => count };
+};
+
+it.each([
+  ['with Git', { git }],
+  ['without Git', {}],
+])(
+  'init() starts over wherever an earlier one was killed (%s)',
+  async (_, options) => {
+    // isomorphic-git says that it was stopped
+    const said = jest.spyOn(console, 'log').mockImplementation(() => {});
+    let started = 0;
+    /** @returns {Promise<boolean>} Whether init() was stopped after so many writes */
+    const stopAt = async (writes) => {
+      const place = path.join(dir, `${writes}`);
+      fs.mkdirSync(place);
+      const stopper = stopping(writes);
+      await createJJ({ fs: stopper.fs, dir: place, ...options })
+        .then((jj) => jj.init(user))
+        .catch(() => {});
+      const isStopped = stopper.isStopped();
+      // The process of this lock is this one, so it would count as alive for a while.
+      fs.rmSync(path.join(place, '.jj/repo/lock'), { recursive: true, force: true });
+
+      const jj = await createJJ({ fs, dir: place, ...options });
+      await jj.init(user).then(
+        () => started++,
+        (error) => expect(error).toMatchObject({ code: 'ALREADY_INITIALIZED' })
+      );
+      const operations = await jj.operations.list();
+      const names = operations.map(({ description }) => description);
+      expect([writes, names]).toEqual([writes, [expect.stringMatching(/^initialize/)]]);
+      expect(fs.existsSync(path.join(place, '.jj/repo/init.json'))).toBe(false);
+      // With Git, the commit that the earlier one made can be there too.
+      const before = await jj.log();
+      expect(before.length).toBeLessThanOrEqual(options.git ? 2 : 1);
+      await jj.new({ message: 'next' });
+      await jj.undo();
+      expect(await jj.log()).toHaveLength(before.length);
+      return isStopped;
+    };
+    // The first writes are those of Git and the directories, so start before the graph.
+    const whole = stopping(Infinity);
+    fs.mkdirSync(path.join(dir, 'whole'));
+    await (await createJJ({ fs: whole.fs, dir: path.join(dir, 'whole'), ...options })).init(user);
+    const first = Math.max(0, whole.count() - 45);
+    for (let from = first, isStopped = true; isStopped; from += 10) {
+      const all = Array.from({ length: 10 }, (_, i) => stopAt(from + i));
+      isStopped = (await Promise.all(all)).every(Boolean);
+    }
+    expect(started).toBeGreaterThan(10); // it did stop halfway
+    said.mockRestore();
+  },
+  120000
+);
+
+it('init() keeps what config.set() wrote after one that was stopped', async () => {
+  const stopper = stopping(12);
+  const stopped = await createJJ({ fs: stopper.fs, dir });
+  await expect(stopped.init(user)).rejects.toThrow();
+  fs.rmSync(path.join(dir, '.jj/repo/lock'), { recursive: true, force: true });
+  await (await createJJ({ fs, dir })).config.set('ui.color', 'never');
+  await (await createJJ({ fs, dir })).config.set('user.name', 'Other');
+  const jj = await createJJ({ fs, dir });
+  await jj.init({ userEmail: 'new@example.com' });
+  const read = async (name) => await jj.config.get(name);
+  expect([await read('ui.color'), await read('user.name'), await read('user.email')]).toEqual([
+    'never',
+    'Other',
+    'new@example.com',
+  ]);
+});
+
+it('init() never leaves half of .git/HEAD, .git/config or .gitignore', async () => {
+  const own = 'node_modules\n*.log';
+  const names = ['.git/HEAD', '.git/config', '.gitignore'];
+  const writes = [];
+  // Each of them gets half of its text, and the process is gone.
+  for (const name of names) {
+    const place = path.join(dir, path.basename(name));
+    fs.mkdirSync(place);
+    fs.writeFileSync(path.join(place, '.gitignore'), own);
+    if (process.platform !== 'win32') fs.chmodSync(path.join(place, '.gitignore'), 0o600);
+    let isGone = false;
+    const promises = {};
+    for (const [key, method] of Object.entries(fs.promises)) {
+      if (typeof method !== 'function') continue;
+      promises[key] = async (...args) => {
+        if (isGone) throw Object.assign(new Error('EROFS: gone'), { code: 'EROFS' });
+        const [file, data] = args;
+        const isLast = key === 'rename' && data.replaceAll('\\', '/').endsWith(`/${name}`);
+        if (key === 'writeFile' && file.replaceAll('\\', '/').endsWith(`/${name}`)) {
+          if (!file.includes('.jj')) {
+            isGone = true;
+            writes.push(name);
+            return await fs.promises.writeFile(file, String(data).slice(0, 9));
+          }
+        }
+        if (isLast) {
+          isGone = true;
+          throw Object.assign(new Error('EROFS: gone'), { code: 'EROFS' });
+        }
+        return await method.apply(fs.promises, args);
+      };
+    }
+    const open = (given) => createJJ({ fs: given, dir: place, git });
+    const said = jest.spyOn(console, 'log').mockImplementation(() => {});
+    await open({ ...fs, promises })
+      .then((jj) => jj.init(user))
+      .catch(() => {});
+    said.mockRestore();
+    expect(isGone).toBe(true);
+    fs.rmSync(path.join(place, '.jj/repo/lock'), { recursive: true, force: true });
+    await (await open(fs)).init(user);
+    const text = (file) => fs.readFileSync(path.join(place, file), 'utf8');
+    expect(text('.git/HEAD')).toBe('ref: refs/heads/main\n');
+    expect(text('.git/config')).toMatch(/^\[core\]\n[^]*ignorecase = true\n$/);
+    expect(text('.gitignore')).toBe(`${own}\n.jj/\n`);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(path.join(place, '.gitignore')).mode & 0o777).toBe(0o600);
+    }
+  }
+  expect(writes).toEqual([]);
 });
