@@ -266,7 +266,7 @@ const { original, new: newPart } = await jj.split({
   changeId: bigChange.changeId,
   description1: 'Add API documentation',
   description2: 'Add tests',
-  paths1: ['docs/api.md', 'docs/tutorial.md']
+  paths: ['docs/api.md', 'docs/tutorial.md']
 });
 
 console.log(`✓ Split into two changes:`);
