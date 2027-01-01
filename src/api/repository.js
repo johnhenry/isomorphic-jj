@@ -4163,6 +4163,8 @@ export async function createJJ(options) {
         }
         // init() itself makes one change, and one for the commit it finds.
         if (!operations?.trim() && count <= 2) return;
+        // It was killed when everything else was done.
+        if (isStarted && hasState && operations?.trim()) await finishInit();
       }
       if (!hasState) {
         throw new JJError('ALREADY_INITIALIZED', `The repository in ${dir} is damaged`, {
