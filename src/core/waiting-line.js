@@ -20,6 +20,8 @@ const SIGN = 500;
 const SILENT = 2500;
 /** How long one call leaves a free lock to others, in total. They look for it every STEP. */
 const COURTESY = 1000;
+/** After so many that went before the first one, it is no use: they do not know the order. */
+const PUSHED = 3;
 const PLACE = /^\d{8}-/;
 
 export class WaitingLine {
@@ -45,6 +47,9 @@ export class WaitingLine {
     this.ignored = ignored;
     /** How much longer it leaves a free lock to others. */
     this.courtesy = Math.min(COURTESY, timeout / 2);
+    /** Who had the lock at the last look. @type {string[]} */
+    this.holders = [];
+    this.pushed = 0;
     /** Whether it cannot have a place. */
     this.isOut = false;
   }
@@ -59,9 +64,9 @@ export class WaitingLine {
     /** @type {string[]} */
     let places;
     try {
-      places = (await this.fs.promises.readdir(this.dir)).filter((/** @type {string} */ name) =>
-        PLACE.test(name)
-      );
+      places = (await this.fs.promises.readdir(this.dir))
+        .filter((/** @type {string} */ name) => PLACE.test(name))
+        .sort();
     } catch {
       places = []; // Nobody had to wait yet. Without the directory there is no order
     }
@@ -85,6 +90,19 @@ export class WaitingLine {
       if (silent > SIGN / 2) await this.ignore(name, text);
     }
     return false;
+  }
+
+  /**
+   * See whether others, such as older versions, take the lock without waiting for their turn.
+   *
+   * @param {string[]} holders - The files in the directory of the lock
+   */
+  watch(holders) {
+    const [first] = this.seen.keys();
+    const isNew = (/** @type {string} */ id) => !this.holders.includes(id) && !first.endsWith(id);
+    if (first && this.holders.length > 0 && holders.some(isNew)) this.pushed++;
+    if (this.pushed >= PUSHED) this.courtesy = 0;
+    this.holders = holders;
   }
 
   /**

@@ -215,6 +215,7 @@ export class RepositoryLock {
             this.isDenied = false;
             return this.keep(file);
           }
+          line.watch([...seen.keys()]);
           failed = 0;
           if (isFirst) denied = 0; // Otherwise it may not have tried to write
           if (waited > this.timeout) {

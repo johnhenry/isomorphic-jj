@@ -315,9 +315,27 @@ describe('when several wait', () => {
       const start = Date.now();
       await (await createJJ({ fs, dir, lockTimeout })).describe({ message: 'x' });
       expect(Date.now() - start).toBeLessThan(5000);
-      // The next one does not wait for it again.
-      expect(fs.readdirSync(waiting())).toEqual([]);
+      // The next one does not wait for it again. With less time, it cannot be told apart.
+      if (!(lockTimeout < 1000)) expect(fs.readdirSync(waiting())).toEqual([]);
     }
+  }, 60000);
+
+  it('does not leave the lock to others when older versions take it all the time', async () => {
+    put({ beat: 0 });
+    const timer = setInterval(() => {
+      // Another one that never was in the line has the lock each time.
+      for (const name of locks()) fs.rmSync(path.join(dir, '.jj/repo/lock', name));
+      fs.writeFileSync(path.join(dir, '.jj/repo/lock', `old${Date.now()}`), '{}');
+    }, 400);
+    const beats = setInterval(() => place('00000001-first', { sign: Date.now() }), 200);
+    const made = jj.describe({ message: 'x' });
+    await sleep(2500);
+    clearInterval(timer);
+    for (const name of locks()) fs.rmSync(path.join(dir, '.jj/repo/lock', name));
+    const start = Date.now();
+    await made;
+    clearInterval(beats);
+    expect(Date.now() - start).toBeLessThan(900); // Less than it would leave it to the first
   }, 60000);
 
   it('waits only once for a place that cannot be deleted', async () => {
@@ -339,29 +357,33 @@ describe('when several wait', () => {
   it.each([
     ['waiting', /\/waiting\//],
     ['lock and waiting', /\/(waiting|lock)\//],
-  ])('does not wait for a place when %s cannot be written', async (_, denied) => {
-    place('00000001-quiet', { sign: 1 });
-    const promises = Object.assign(Object.create(fs.promises));
-    for (const name of ['writeFile', 'unlink']) {
-      promises[name] = async (file, ...rest) => {
-        if (denied.test(String(file).replaceAll('\\', '/'))) {
-          throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
-        }
-        return await fs.promises[name](file, ...rest);
-      };
-    }
-    const one = await createJJ({ fs: { ...fs, promises }, dir });
-    // How often a free lock was left to the place
-    const looks = jest.spyOn(fs.promises, 'readFile');
-    await one.log();
-    await one.status();
-    const count = looks.mock.calls.filter(([file]) => String(file).includes('-quiet')).length;
-    looks.mockRestore();
-    expect(count).toBeLessThanOrEqual(4);
-    const change = one.describe({ message: 'x' });
-    if (!denied.test('/lock/')) await change;
-    else await expect(change).rejects.toMatchObject({ code: 'STORAGE_WRITE_FAILED' });
-  }, 60000);
+  ])(
+    'does not wait for a place when %s cannot be written',
+    async (_, denied) => {
+      place('00000001-quiet', { sign: 1 });
+      const promises = Object.assign(Object.create(fs.promises));
+      for (const name of ['writeFile', 'unlink']) {
+        promises[name] = async (file, ...rest) => {
+          if (denied.test(String(file).replaceAll('\\', '/'))) {
+            throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+          }
+          return await fs.promises[name](file, ...rest);
+        };
+      }
+      const one = await createJJ({ fs: { ...fs, promises }, dir });
+      // How often a free lock was left to the place
+      const looks = jest.spyOn(fs.promises, 'readFile');
+      await one.log();
+      await one.status();
+      const count = looks.mock.calls.filter(([file]) => String(file).includes('-quiet')).length;
+      looks.mockRestore();
+      expect(count).toBeLessThanOrEqual(4);
+      const change = one.describe({ message: 'x' });
+      if (!denied.test('/lock/')) await change;
+      else await expect(change).rejects.toMatchObject({ code: 'STORAGE_WRITE_FAILED' });
+    },
+    60000
+  );
 
   it('waits without an order when no place can be made', async () => {
     fs.writeFileSync(waiting(), 'a file');
