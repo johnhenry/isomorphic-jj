@@ -364,7 +364,7 @@ export interface HttpClient {
 }
 
 /**
- * Event hook context
+ * @deprecated These hooks never run. Listen to the events `change:updating` and `change:updated`.
  */
 export interface HookContext {
   operation: string;
@@ -374,7 +374,7 @@ export interface HookContext {
 }
 
 /**
- * Event hooks configuration
+ * @deprecated These hooks never run. Listen to the events `change:updating` and `change:updated`.
  */
 export interface Hooks {
   preCommit?: (context: HookContext) => Promise<void>;
@@ -401,7 +401,7 @@ export interface CreateJJOptions {
   onProgress?: (event: any) => void;
   /** Backend name or instance */
   backend?: string | any;
-  /** Event hooks */
+  /** @deprecated These hooks never run. Listen to the events `change:updating` and `change:updated`. */
   hooks?: Hooks;
   /**
    * Automatically snapshot the working directory (disk-walk) before
