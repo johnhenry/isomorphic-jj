@@ -126,6 +126,8 @@ export class ChangeGraph {
       return result;
     } catch (error) {
       this.isHeld = false;
+      // The changes in the cache are the objects that `write` changed.
+      this.storage.invalidateCache('repo/store/graph.json');
       await this.load().catch(() => {});
       throw error;
     }

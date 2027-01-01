@@ -70,6 +70,7 @@ export class ConflictModel {
     } catch (error) {
       if (this.isUnsaved) {
         this.isHeld = this.isUnsaved = false;
+        this.storage.invalidateCache('repo/conflicts/conflicts.json');
         await this.load();
       }
       throw error;
