@@ -677,6 +677,36 @@ export class IsomorphicGitBackend {
 
   /**
    * @param {string} commitId
+   * @param {object} [cache] - As for getObject()
+   * @returns {Promise<any>} What the commit says, in the form of a change. null for one that a
+   *   shallow clone does not have
+   */
+  async readCommitInfo(commitId, cache = {}) {
+    const { fs, dir } = this;
+    const read = await git.readCommit({ fs, dir, cache, oid: commitId }).catch((error) => {
+      if (error.code === 'NotFoundError') return null;
+      throw error;
+    });
+    if (!read) return null;
+    const { tree, parent, message, author, committer } = read.commit;
+    const signature = (/** @type {any} */ { name, email, timestamp, timezoneOffset }) => ({
+      name,
+      email,
+      timestamp: new Date(timestamp * 1000).toISOString(),
+      ...(timezoneOffset && { timezoneOffset }),
+    });
+    return {
+      parents: parent,
+      tree,
+      description: message.trimEnd(),
+      author: signature(author),
+      committer: signature(committer),
+      timestamp: signature(committer).timestamp,
+    };
+  }
+
+  /**
+   * @param {string} commitId
    * @param {string} ancestor
    * @returns {Promise<boolean>} False also when the history is not there to tell
    */

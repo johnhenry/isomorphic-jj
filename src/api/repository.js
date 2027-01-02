@@ -32,6 +32,7 @@ import { MergeDriverRegistry } from '../core/merge-driver-registry.js';
 import { WorkspaceManager } from '../core/workspace-manager.js';
 import { BackgroundOps } from '../core/background-ops.js';
 import { UserConfig } from '../core/user-config.js';
+import { GitHistory } from '../core/git-history.js';
 import { foldersOf, IsomorphicGitBackend } from '../backend/isomorphic-git-backend.js';
 import { utf8Decode } from '../utils/bytes.js';
 import { JJError } from '../utils/errors.js';
@@ -92,6 +93,8 @@ const STRATEGIES = ['ours', 'theirs', 'union'];
  * @param {number} [options.lockTimeout] - How long a method waits for another process that works
  *   on the repository, or for a method of this instance that does nothing, in milliseconds
  *   (default 60000)
+ * @param {boolean} [options.gitHistory] - log() and revsets have all commits of the Git history,
+ *   as in jj, and not only what was imported as a change. Default: false
  * @param {boolean} [options.followHead] - After a commit made with Git, put a new working-copy
  *   change on top of it, as `jj` does (default false)
  *
@@ -916,9 +919,13 @@ export async function createJJ(options) {
   const findInRemotes = (store) => async (changeId, cache) => {
     if (!gitBackend?.readCommitFiles) return null;
     if (store.fetched.size === 0) await store.loadFetched();
-    const bookmark = store.findFetched(changeId, otherIdOf);
-    if (!bookmark) return null;
-    const commit = await readGitCommit(bookmark.commitId, cache).catch((error) => {
+    let commitId = store.findFetched(changeId, otherIdOf)?.commitId;
+    if (!commitId && history) {
+      if (!history.key) await history.load();
+      commitId = history.byId.get(changeId);
+    }
+    if (!commitId) return null;
+    const commit = await readGitCommit(commitId, cache).catch((error) => {
       // Git can have deleted it, when the ref was moved.
       if (error.code === 'NotFoundError') return null;
       throw error;
@@ -942,6 +949,29 @@ export async function createJJ(options) {
       const isOther = nodes.has(changeId) && nodes.get(changeId).commitId !== commitId;
       return isOther ? otherIdOf(commitId) : changeId;
     };
+  /**
+   * @param {ChangeGraph} graph
+   * @param {BookmarkStore} store
+   * @returns {GitHistory|null} With `gitHistory`, what is below these changes and bookmarks
+   */
+  const historyBelow = (graph, store) => {
+    if (!options.gitHistory || !gitBackend?.readCommitInfo) return null;
+    return new GitHistory({
+      graph,
+      storage,
+      idOf: idsIn(graph),
+      read: (commitId, cache) => gitBackend.readCommitInfo(commitId, cache),
+      tips: async () => {
+        const tips = [...graph.nodes.values()].flatMap((change) => change.importedParents || []);
+        for (const branches of store.fetched.values()) {
+          for (const { commitId } of branches.values()) tips.push(commitId);
+        }
+        return tips;
+      },
+    });
+  };
+  /** @type {GitHistory|null} */
+  let history = null;
   baseGraph.findElsewhere = findInRemotes(bookmarks);
   bookmarks.idOf = idsIn(baseGraph);
 
@@ -5071,8 +5101,14 @@ export async function createJJ(options) {
   });
 
   // Create revset engine with the middleware-wrapped graph (v0.4: added bookmarkStore)
-  const revset = new RevsetEngine(graph, workingCopy, userConfig, bookmarks, tags, oplog);
-  revset.isEmptyChange = (change) => isEmptyChange(change);
+  history = historyBelow(baseGraph, bookmarks);
+  const seenGraph = history ? history.below(graph) : graph;
+  const revset = new RevsetEngine(seenGraph, workingCopy, userConfig, bookmarks, tags, oplog);
+  revset.isEmptyChange = async (change) => {
+    if (!history?.byId.has(change.changeId)) return await isEmptyChange(change);
+    const isEmpty = await history.isEmpty(change);
+    return isEmpty ?? (await isEmptyChange(await graph.getChange(change.changeId)));
+  };
 
   /**
    * What log() returns.

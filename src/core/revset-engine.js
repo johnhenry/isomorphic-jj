@@ -27,6 +27,7 @@ import { JJError } from '../utils/errors.js';
  * @property {(id: string, cache?: object) => Promise<any>} getChange
  * @property {(id: string) => string[]} getParents
  * @property {(id: string) => string[]} getChildren
+ * @property {(id: string) => boolean} [isPast] - Whether it is a commit without `fileSnapshot`
  */
 
 /**
@@ -1372,6 +1373,7 @@ export class RevsetEngine {
     for (const change of allChanges) {
       if (
         !reachable.has(change.changeId) &&
+        !this.graph.isPast?.(change.changeId) &&
         (isEmpty(change) || change.autoCreated) &&
         UNDESCRIBED.has(change.description)
       ) {
