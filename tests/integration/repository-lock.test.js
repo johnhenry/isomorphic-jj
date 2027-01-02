@@ -329,7 +329,7 @@ describe('when several wait', () => {
       const run = async (processes, n) => {
         const start = Date.now();
         const all = Array.from({ length: processes }, () => other(work(n)).done);
-        for (const result of await Promise.all(all)) expect(result).toEqual({ code: 0, output: '' });
+        for (const one of await Promise.all(all)) expect(one).toEqual({ code: 0, output: '' });
         return Date.now() - start;
       };
       const ratios = [];
