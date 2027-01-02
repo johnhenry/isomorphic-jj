@@ -18,8 +18,8 @@
   moment. The next method waited for up to 30 seconds then
   ([#230](https://github.com/johnhenry/isomorphic-jj/issues/230)).
 - When several processes wait for a repository, the one that waits longest goes first. Chance decided
-  that, so one could wait until its `lockTimeout` while others had several turns. This counts from a second
-  of waiting. Nobody leaves a free repository to another one for more than a second, and versions before
+  that, so one could wait until its `lockTimeout` while others had several turns. This counts from five
+  seconds of waiting. Nobody leaves a free repository to another one for more than a second, and versions before
   this one do not know the order
   ([#249](https://github.com/johnhenry/isomorphic-jj/issues/249)).
 

@@ -1,7 +1,7 @@
 /**
  * The order of those that wait for the lock of a repository (issue #249).
  *
- * Who waits for a second puts a file with a number in `.jj/repo/waiting`,
+ * Who waits for five seconds puts a file with a number in `.jj/repo/waiting`,
  * one higher than the highest there, and leaves a free lock to those with a lower number.
  *
  * That is only a courtesy. The lock itself does not need it, and older versions do not know it.
@@ -12,8 +12,12 @@
 import { isKnownDead, parseOwner, whoAmI } from '../utils/process-owner.js';
 import { isBusy } from '../utils/settled.js';
 
-/** Who waits for less has no place. Commands that follow each other fast do not need one. */
-const SOON = 1000;
+/**
+ * Who waits for less has no place. Each turn by the order goes to another process, which has to
+ * notice it and read the files again. With an order after a second, 16 processes with short
+ * commands needed twice as long in total.
+ */
+const SOON = 5000;
 /** How often who waits says so... */
 const SIGN = 500;
 /** ...and after how long without that the others go on without it. */

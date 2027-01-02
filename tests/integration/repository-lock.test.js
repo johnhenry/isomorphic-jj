@@ -272,6 +272,7 @@ describe('when several wait', () => {
       all.push(one.describe({ message: name }));
       await sleep(1300);
     }
+    await sleep(4300); // The last of them has its place after five seconds
     // Not long enough here for a place of its own.
     const late = await open();
     late.addEventListener('change:updating', () => order.push('late'));
@@ -290,7 +291,7 @@ describe('when several wait', () => {
     jj.addEventListener('change:updating', () => order.push('busy'));
     const done = hold();
     const waits = one.describe({ message: 'waits' });
-    await sleep(1500);
+    await sleep(5500);
     const busy = Array.from({ length: 5 }, (_, n) => jj.describe({ message: `${n}` }));
     done();
     await Promise.all([waits, ...busy]);
@@ -307,6 +308,40 @@ describe('when several wait', () => {
     expect(Date.now() - start).toBeLessThan(15000);
     expect(fs.readdirSync(waiting())).toEqual([]);
   }, 60000);
+
+  it('who waits behind somebody for a short time has no place', async () => {
+    const beats = setInterval(() => place('00000001-first', { sign: Date.now() }), 200);
+    const done = hold();
+    const made = jj.describe({ message: 'x' });
+    await sleep(2000);
+    const places = fs.readdirSync(waiting());
+    done();
+    clearInterval(beats);
+    await made;
+    expect(places).toEqual(['00000001-first']);
+  }, 60000);
+
+  // Each turn by the order costs time. Files are too slow elsewhere to compare that.
+  (process.platform === 'linux' ? it : it.skip)(
+    'many processes with short commands are about as fast as one',
+    async () => {
+      const work = (n) => `for (let i = 0; i < ${n}; i++) { await jj.new(); await jj.status(); }`;
+      const run = async (processes, n) => {
+        const start = Date.now();
+        const all = Array.from({ length: processes }, () => other(work(n)).done);
+        for (const { code, output } of await Promise.all(all)) expect([code, output]).toEqual([0, '']);
+        return Date.now() - start;
+      };
+      const ratios = [];
+      // Once more when something else kept the computer busy
+      while (ratios.length < 3 && !(ratios.at(-1) < 3.5)) {
+        const alone = await run(1, 120);
+        ratios.push((await run(8, 15)) / alone);
+      }
+      expect(Math.min(...ratios)).toBeLessThan(3.5);
+    },
+    180000
+  );
 
   // Of a process that is suspended, or of a browser tab that is closed.
   it('never leaves a free lock for long to a place that gives no sign', async () => {
@@ -389,7 +424,7 @@ describe('when several wait', () => {
     fs.writeFileSync(waiting(), 'a file');
     const done = hold();
     const made = jj.describe({ message: 'x' });
-    await sleep(1500);
+    await sleep(5500);
     done();
     await made;
     expect(locks()).toEqual([]);
