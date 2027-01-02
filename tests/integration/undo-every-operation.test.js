@@ -327,13 +327,6 @@ describe('issue #71 — undo() reverts every operation or throws', () => {
     const irreversible = [
       ['git.export', () => jj.git.export()],
       [
-        'git.fetch',
-        async () => {
-          jj.backend.fetch = async () => ({});
-          await jj.git.fetch({ remote: 'origin' });
-        },
-      ],
-      [
         'git.push',
         async () => {
           jj.backend.push = async () => ({});

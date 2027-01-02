@@ -539,7 +539,7 @@ console.log(`Total: ${stats.changes.total}, Mine: ${stats.changes.mine}`);
 const ops = await jj.obslog({ limit: 20 });
 
 // Undo last operation: history, files, bookmarks, tags, workspaces, sparse
-// patterns or Git remotes. git.fetch/push/clone/export, workspace.remove and
+// patterns, Git remotes and their bookmarks. git.push/clone/export, workspace.remove and
 // operations.abandon cannot be undone: undo() then throws CANNOT_UNDO.
 await jj.undo();
 // Files come back byte for byte, whatever their size or type. When the content is
@@ -572,6 +572,8 @@ await jj.git.init({
 
 // Fetch from Git remotes
 await jj.git.fetch({ remote: 'origin' });
+// What the remote has is `origin/main`, or `main@origin` as in jj. This is a `git pull`:
+// await jj.new({ parents: ['@', 'origin/main'], message: 'Merge main' });
 
 // Push to Git remotes
 await jj.git.push({ remote: 'origin', refs: ['main'] });

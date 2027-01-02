@@ -7,6 +7,15 @@
 import { JJError } from '../utils/errors.js';
 import { validateChangeId, validateBookmarkName } from '../utils/validation.js';
 
+/** In a file of its own: 2.6 and earlier would make local branches of them. */
+export const REMOTE_BOOKMARKS_PATH = 'repo/store/remote-bookmarks.json';
+
+/**
+ * Where a branch of a remote was at the last fetch, push or import.
+ *
+ * @typedef {{ changeId: string, commitId: string }} RemoteBookmark
+ */
+
 export class BookmarkStore {
   /**
    * @param {Storage} storage - Storage manager instance
@@ -17,6 +26,75 @@ export class BookmarkStore {
     this.remote = new Map(); // remote → (bookmark → changeId)
     /** @type {Record<string, any>} */
     this.tracking = {}; // bookmark → { remote, ref } tracking info (v0.35.0)
+    /** From Git: remote → (branch → where it is). @type {Map<string, Map<string, RemoteBookmark>>} */
+    this.fetched = new Map();
+    /** What setFetched() replaced since the last takeReplaced(). @type {Record<string, any>} */
+    this.replaced = {};
+    /** The change of such a commit now. @type {(bookmark: RemoteBookmark) => string} */
+    this.idOf = ({ changeId }) => changeId;
+  }
+
+  /**
+   * Put a remote bookmark where the branch is. Call saveFetched() after the last one.
+   *
+   * @param {string} remote
+   * @param {string} name
+   * @param {RemoteBookmark|null} bookmark - null when the remote does not have it any more
+   * @param {string|null} [ref] - Where the ref in Git was before the operation, to take it back.
+   *   Without it, the operation cannot be undone
+   */
+  setFetched(remote, name, bookmark, ref) {
+    const was = this.fetched.get(remote)?.get(name) ?? null;
+    if (ref !== undefined) {
+      const replaced = (this.replaced[remote] ??= Object.create(null));
+      replaced[name] ??= { was, ref };
+    }
+    if (bookmark) {
+      if (!this.fetched.has(remote)) this.fetched.set(remote, new Map());
+      this.fetched.get(remote)?.set(name, bookmark);
+    } else this.fetched.get(remote)?.delete(name);
+  }
+
+  async saveFetched() {
+    const remotes = Object.fromEntries(
+      [...this.fetched].map(([remote, bookmarks]) => [remote, Object.fromEntries(bookmarks)])
+    );
+    await this.storage.write(REMOTE_BOOKMARKS_PATH, { version: 1, remotes });
+  }
+
+  /** @returns {Record<string, Record<string, { was: RemoteBookmark|null, ref: string|null }>>} */
+  takeReplaced() {
+    const { replaced } = this;
+    this.replaced = {};
+    return replaced;
+  }
+
+  async loadFetched() {
+    const data = await this.storage.read(REMOTE_BOOKMARKS_PATH);
+    this.fetched = new Map(
+      Object.entries(data?.remotes || {}).map(([remote, bookmarks]) => [
+        remote,
+        new Map(Object.entries(bookmarks)),
+      ])
+    );
+  }
+
+  /**
+   * @param {string} name - As in list(), such as `origin/main`
+   * @param {string} [remote] - Then `name` is only that of the branch
+   * @returns {string[]} Change IDs. Several when a remote and a branch with slashes in their
+   *   names read the same
+   */
+  findRemote(name, remote) {
+    const found = new Set();
+    for (const [from, bookmarks] of this.fetched) {
+      if (remote !== undefined && from !== remote) continue;
+      const branch = remote === undefined ? name.slice(from.length + 1) : name;
+      if (remote === undefined && !name.startsWith(`${from}/`)) continue;
+      const bookmark = bookmarks.get(branch);
+      if (bookmark) found.add(this.idOf(bookmark));
+    }
+    return [...found];
   }
 
   /**
@@ -25,6 +103,8 @@ export class BookmarkStore {
   async init() {
     this.local.clear();
     this.remote.clear();
+    this.fetched.clear();
+    if (await this.storage.read(REMOTE_BOOKMARKS_PATH)) await this.saveFetched();
 
     await this.storage.write('repo/store/bookmarks.json', {
       version: 1,
@@ -74,6 +154,7 @@ export class BookmarkStore {
       }
       this.remote.set(remoteName, remoteBookmarks);
     }
+    await this.loadFetched();
   }
 
   /**
@@ -201,7 +282,8 @@ export class BookmarkStore {
    */
   async getRemote(remoteName, name) {
     const remoteBookmarks = this.remote.get(remoteName);
-    return remoteBookmarks ? remoteBookmarks.get(name) || null : null;
+    const bookmark = this.fetched.get(remoteName)?.get(name);
+    return remoteBookmarks?.get(name) || (bookmark ? this.idOf(bookmark) : null);
   }
 
   /**
@@ -240,6 +322,12 @@ export class BookmarkStore {
           changeId: target,
           remote: remoteName,
         });
+      }
+    }
+    for (const [remote, bookmarks] of this.fetched) {
+      for (const [name, bookmark] of bookmarks) {
+        const { commitId } = bookmark;
+        result.push({ name: `${remote}/${name}`, changeId: this.idOf(bookmark), remote, commitId });
       }
     }
 

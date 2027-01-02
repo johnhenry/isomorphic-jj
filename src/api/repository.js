@@ -6,7 +6,7 @@ import { Storage } from '../core/storage-manager.js';
 import { ChangeGraph, markLegacySnapshot, upgradeGraphData } from '../core/change-graph.js';
 import { NOT_RECORDED, WorkingCopy } from '../core/working-copy.js';
 import { OperationLog } from '../core/operation-log.js';
-import { BookmarkStore } from '../core/bookmark-store.js';
+import { BookmarkStore, REMOTE_BOOKMARKS_PATH } from '../core/bookmark-store.js';
 import { TagStore } from '../core/tag-store.js';
 import { RepositoryLock } from '../core/repository-lock.js';
 import { Turns } from '../core/turns.js';
@@ -41,7 +41,7 @@ import {
   validatePath,
   withoutTrailingSlash,
 } from '../utils/validation.js';
-import { generateChangeId, randomHex } from '../utils/id-generation.js';
+import { changeIdOfCommit, generateChangeId, randomHex } from '../utils/id-generation.js';
 import * as path from '../utils/posix-path.js';
 import { lstat, readLink } from '../utils/lstat.js';
 import { assertOwnMetadata, guardMetadata } from '../utils/metadata-fs.js';
@@ -66,6 +66,8 @@ const GIT_REFS_PATH = 'repo/git_refs.json';
 const UNFINISHED_PATH = 'repo/init.json';
 // Not a file under .jj/: the remotes in Git's own configuration.
 const REMOTES_KEY = 'git/remotes';
+/** In `stateBefore`: the remote bookmarks that an operation moved, see BookmarkStore.setFetched(). */
+const REMOTE_BOOKMARKS_KEY = 'git/remote-bookmarks';
 // Option of new() for abandon(): what else its operation does.
 const JOINED = Symbol('joined');
 
@@ -259,6 +261,8 @@ export async function createJJ(options) {
     if (images.has(REMOTES_KEY) && !same(images.get(REMOTES_KEY), await listGitRemotes())) {
       stateBefore[REMOTES_KEY] = images.get(REMOTES_KEY);
     }
+    const replaced = bookmarks.takeReplaced();
+    if (Object.keys(replaced).length > 0) stateBefore[REMOTE_BOOKMARKS_KEY] = replaced;
     return { changeSnapshot, createdChanges, stateBefore };
   };
 
@@ -648,7 +652,199 @@ export async function createJJ(options) {
         await isomorphicGit.addRemote({ fs, dir, remote, url });
       }
     }
+    await takeBackRemoteBookmarks(state[REMOTE_BOOKMARKS_KEY] || {});
   };
+
+  /**
+   * The refs in Git that undo(), redo() or operations.restore() left where they are, as Git has
+   * moved them since.
+   * @type {Array<{ ref: string, commitId: string|null }>}
+   */
+  let leftRefs = [];
+
+  /**
+   * @param {Record<string, Record<string, { was: any, ref: string|null }>>} replaced - From
+   *   BookmarkStore.takeReplaced()
+   * @returns {Promise<void>}
+   */
+  const takeBackRemoteBookmarks = async (replaced) => {
+    leftRefs = [];
+    if (Object.keys(replaced).length === 0) return;
+    await bookmarks.load();
+    /** @type {Array<{ name: string, commitId: string|null }>} */
+    const refs = [];
+    for (const [remote, names] of Object.entries(replaced)) {
+      const inGit = await gitBackend.remoteBranches(remote);
+      for (const [name, { was, ref: target }] of Object.entries(names)) {
+        const ref = `refs/remotes/${remote}/${name}`;
+        const commitId = inGit.get(name) ?? null;
+        const given = bookmarks.fetched.get(remote)?.get(name)?.commitId ?? null;
+        const isOwn = commitId === given && (!target || (await gitBackend.hasObject(target)));
+        if (!isOwn && commitId !== target) leftRefs.push({ ref, commitId });
+        else if (commitId !== target) refs.push({ name: ref, commitId: target });
+        bookmarks.setFetched(remote, name, was, commitId);
+      }
+    }
+    // First those that go: `a` can be in the way of `a/b`.
+    for (const { name } of refs.filter((ref) => !ref.commitId)) await gitBackend.deleteRef(name);
+    for (const { name, commitId } of refs) {
+      if (commitId) await gitBackend.updateRef(name, commitId);
+    }
+    await bookmarks.saveFetched();
+    if (leftRefs.length > 0) {
+      console.warn(
+        `Git moved these refs since, so they stay where they are: ${leftRefs
+          .map(({ ref }) => ref)
+          .join(', ')}`
+      );
+    }
+  };
+
+  /** @returns {Promise<string[]>} The Git remotes, when the backend says what they have */
+  const remotesWithBranches = async () =>
+    gitBackend.remoteBranches ? (await listGitRemotes()).map(({ remote }) => remote) : [];
+
+  /**
+   * After a remote got another name, or went: its bookmarks, its refs in Git, and what tracks it.
+   *
+   * @param {string} remote
+   * @param {string|null} name - null when it went
+   */
+  const moveRemoteBookmarks = async (remote, name) => {
+    if (!gitBackend.remoteBranches) return;
+    await bookmarks.load();
+    const known = new Map(bookmarks.fetched.get(remote));
+    const inGit = await gitBackend.remoteBranches(remote);
+    const there = name ? await gitBackend.remoteBranches(name) : new Map();
+    // Those of 2.6 and earlier are in Git only.
+    for (const [branch, commitId] of inGit) {
+      if (!known.has(branch)) known.set(branch, { changeId: changeIdOfCommit(commitId), commitId });
+    }
+    for (const [branch, bookmark] of known) {
+      bookmarks.setFetched(remote, branch, null, inGit.get(branch) ?? null);
+      if (name) bookmarks.setFetched(name, branch, bookmark, there.get(branch) ?? null);
+    }
+    for (const branch of inGit.keys())
+      await gitBackend.deleteRef(`refs/remotes/${remote}/${branch}`);
+    for (const [branch, commitId] of name ? inGit : []) {
+      await gitBackend.updateRef(`refs/remotes/${name}/${branch}`, commitId);
+    }
+    if (known.size > 0) await bookmarks.saveFetched();
+    for (const [local, tracked] of Object.entries(bookmarks.tracking)) {
+      if (tracked.remote !== remote) continue;
+      if (name) tracked.remote = name;
+      else delete bookmarks.tracking[local];
+    }
+    await bookmarks.save();
+  };
+
+  /** @returns {Record<string, any>} For the result of undo() and the others */
+  const reportLeftRefs = () => (leftRefs.length > 0 ? { leftRefs } : {});
+
+  /**
+   * Put the remote bookmarks where Git has the branches of these remotes now, and the bookmarks
+   * that track them too when the user has not moved them.
+   *
+   * @param {string[]} remotes
+   * @param {{ before?: Map<string, string>, isPush?: boolean }} [options] - `before`: where the
+   *   branches were before the operation, for a single remote. They are there already without it
+   * @returns {Promise<Record<string, string[]>>} Names of bookmarks: `created`, `moved`,
+   *   `deleted`, and `diverged` for those that were moved on both sides. Only what there is
+   */
+  const takeRemoteBranches = async (remotes, { before, isPush = false } = {}) => {
+    await graph.load();
+    await bookmarks.load();
+    const steps = [];
+    for (const remote of remotes) {
+      const inGit = await gitBackend.remoteBranches(remote);
+      const known = bookmarks.fetched.get(remote) || new Map();
+      for (const name of new Set([...known.keys(), ...inGit.keys()])) {
+        const was = known.get(name);
+        const commitId = inGit.get(name);
+        if (was?.commitId === commitId) continue;
+        const now = commitId ? { changeId: changeIdOfCommit(commitId), commitId } : null;
+        const ref = before ? before.get(name) : commitId;
+        // What is on the remote stays there, whatever undo() does here.
+        steps.push({ remote, name, was, now, ref: isPush ? undefined : (ref ?? null) });
+      }
+    }
+    if (steps.length === 0) return {};
+    for (const { remote, name, now, ref } of steps) bookmarks.setFetched(remote, name, now, ref);
+    await bookmarks.saveFetched();
+    if (isPush) return {};
+
+    /** @type {Record<string, string[]>} */
+    const report = { created: [], moved: [], deleted: [], diverged: [] };
+    const branches = (await storage.read(GIT_REFS_PATH)) || {};
+    // git.import() would take the bookmark back to where the branch still is.
+    const passBranch = async (/** @type {string} */ name, /** @type {boolean} */ isGone) => {
+      const passed = await gitBackend.readRef(`refs/heads/${name}`);
+      if (passed) branches[name] = { ...branches[name], passed, isGone };
+    };
+    for (const [name, { remote, remoteName = name }] of Object.entries(bookmarks.tracking)) {
+      const step = steps.find((other) => other.remote === remote && other.name === remoteName);
+      if (!step) continue;
+      const local = bookmarks.local.get(name);
+      const was = step.was && bookmarks.idOf(step.was);
+      const now = step.now && bookmarks.idOf(step.now);
+      if (local === now || (!local && was)) continue; // the user deleted it
+      if (!now) {
+        if (local === was) {
+          bookmarks.local.delete(name);
+          await passBranch(name, true);
+        }
+        report[local === was ? 'deleted' : 'diverged'].push(name);
+        continue;
+      }
+      if (local && local !== was) {
+        if (await isBelow(now, local)) continue; // the remote has nothing that it lacks
+        if (!(await isBelow(local, now))) {
+          report.diverged.push(name);
+          continue;
+        }
+      }
+      if (await baseGraph.adopt(now)) await baseGraph.save();
+      bookmarks.local.set(name, now);
+      report[local ? 'moved' : 'created'].push(name);
+      await passBranch(name, false);
+    }
+    await bookmarks.save();
+    await storage.write(GIT_REFS_PATH, branches);
+    return Object.fromEntries(Object.entries(report).filter(([, names]) => names.length > 0));
+  };
+
+  /**
+   * @param {string} changeId
+   * @param {string} other
+   * @returns {Promise<boolean>} Whether the other change is on top of it, or the same
+   */
+  const isBelow = async (changeId, other) => {
+    for (const id of [changeId, other]) await baseGraph.getChange(id);
+    const [line] = await linesOf([other, changeId]);
+    return line.has(changeId);
+  };
+
+  /**
+   * @param {BookmarkStore} store
+   * @returns {(changeId: string) => Promise<any>} For ChangeGraph.findElsewhere()
+   */
+  const findInRemotes = (store) => async (changeId) => {
+    if (!gitBackend?.readCommitFiles) return null;
+    if (store.fetched.size === 0) await store.loadFetched();
+    for (const branches of store.fetched.values()) {
+      for (const bookmark of branches.values()) {
+        if (bookmark.changeId !== changeId) continue;
+        // Git can have deleted it, when the ref was moved.
+        if (!(await commitFiles.isThere(bookmark.commitId))) return null;
+        const change = { ...(await readGitCommit(bookmark.commitId)), changeId };
+        separateFiles(change);
+        return change;
+      }
+    }
+    return null;
+  };
+  baseGraph.findElsewhere = findInRemotes(bookmarks);
+  bookmarks.idOf = ({ changeId, commitId }) => baseGraph.findByCommitId(commitId) || changeId;
 
   /**
    * Helper to get user info for oplog operations
@@ -2438,6 +2634,10 @@ export async function createJJ(options) {
   const linesOf = async (ids, past = {}) => {
     const cache = {};
     const changeOf = new Map();
+    for (const id of ids) {
+      const change = baseGraph.elsewhere.get(id);
+      if (change) changeOf.set(change.commitId, id);
+    }
     for (const [id, change] of baseGraph.nodes) {
       if (id === change.changeId) changeOf.set(change.commitId, id);
     }
@@ -2447,7 +2647,7 @@ export async function createJJ(options) {
     const reach = async (/** @type {string} */ id, /** @type {Iterable<number>} */ lines) => {
       let node = seen.get(id);
       if (!node) {
-        const change = past[id] || baseGraph.nodes.get(id);
+        const change = past[id] || baseGraph.nodes.get(id) || baseGraph.elsewhere.get(id);
         const commit = change ? null : await gitBackend?.readHistory?.(id, cache);
         const commits = change ? change.importedParents : commit?.parents;
         const parents =
@@ -3219,7 +3419,12 @@ export async function createJJ(options) {
       }
 
       for (const [key, before] of Object.entries(op.stateBefore || {})) {
-        if (!(key in stateBefore)) stateBefore[key] = before;
+        if (key === REMOTE_BOOKMARKS_KEY) {
+          const first = (stateBefore[key] ??= {});
+          for (const [remote, names] of Object.entries(before)) {
+            first[remote] = { ...names, ...first[remote] };
+          }
+        } else if (!(key in stateBefore)) stateBefore[key] = before;
       }
       createdChanges.push(...(op.createdChanges || []));
 
@@ -3457,7 +3662,7 @@ export async function createJJ(options) {
 
     const roots = new Set([workingCopy.getCurrentChangeId()]);
     await bookmarks.load();
-    for (const bookmark of await bookmarks.list()) roots.add(bookmark.changeId);
+    for (const { changeId, commitId } of await bookmarks.list()) if (!commitId) roots.add(changeId);
     for (const tag of await tags.list()) roots.add(tag.changeId);
     const reachable = withAncestors(roots);
 
@@ -4673,6 +4878,7 @@ export async function createJJ(options) {
       // Wrap write operations with middleware hooks
       async addChange(/** @type {any} */ change) {
         separateFiles(change);
+        for (const id of change.parents || []) await baseGraph.adopt(id);
         const parent = baseGraph.nodes.get(change.parents?.[0]);
         // It starts from its parent's files.
         if (change.fileSnapshot && !change.executables && parent) {
@@ -4692,6 +4898,7 @@ export async function createJJ(options) {
         delete change.gitTree;
         if (gitBackend?.writeTree) change.commitIsOld = true;
         separateFiles(change);
+        for (const id of change.parents || []) await baseGraph.adopt(id);
         await baseGraph.updateChange(change);
         if (hooks.onUpdateChange) {
           await hooks.onUpdateChange(change);
@@ -4845,10 +5052,26 @@ export async function createJJ(options) {
       }
     }
 
-    const bookmarksThen = stateBefore[BOOKMARKS_PATH];
+    const remoteThen = structuredClone((await storage.read(REMOTE_BOOKMARKS_PATH)) || {});
+    for (const [remote, names] of Object.entries(stateBefore[REMOTE_BOOKMARKS_KEY] || {})) {
+      const branches = ((remoteThen.remotes ??= {})[remote] ??= {});
+      for (const [name, { was }] of Object.entries(names)) {
+        if (was) branches[name] = was;
+        else delete branches[name];
+      }
+    }
+    /** @type {Record<string, any>} */
+    const then = { [REMOTE_BOOKMARKS_PATH]: remoteThen, ...stateBefore };
     const pastBookmarks = new BookmarkStore(
-      bookmarksThen ? /** @type {any} */ ({ read: async () => bookmarksThen }) : storage
+      /** @type {any} */ ({
+        read: async (/** @type {string} */ name) => then[name] || (await storage.read(name)),
+      })
     );
+    past.findElsewhere = findInRemotes(pastBookmarks);
+    pastBookmarks.idOf = ({ changeId, commitId }) => {
+      const id = baseGraph.findByCommitId(commitId);
+      return id && past.nodes.has(id) ? id : changeId;
+    };
     const pastTags = new TagStore(fs, `${dir}/.jj`);
     const tagsThen = stateBefore[TAGS_PATH];
     if (tagsThen) {
@@ -7285,6 +7508,7 @@ export async function createJJ(options) {
           heads: landingView.heads,
           fileCount: restoredFileCount,
           ...reportKept(kept),
+          ...reportLeftRefs(),
         },
       };
     },
@@ -7463,6 +7687,7 @@ export async function createJJ(options) {
           heads: redoneView.heads,
           fileCount: restoredFileCount,
           ...reportKept(kept),
+          ...reportLeftRefs(),
         },
       };
     },
@@ -7745,6 +7970,7 @@ export async function createJJ(options) {
           // Clear current bookmarks
           const currentBookmarks = await jj.bookmark.list();
           for (const bookmark of currentBookmarks) {
+            if (bookmark.remote) continue;
             await bookmarks.delete(bookmark.name);
           }
           // Restore bookmarks from target operation
@@ -7824,6 +8050,7 @@ export async function createJJ(options) {
           timestamp: targetOp.timestamp,
           description: targetOp.description,
           ...reportKept(kept),
+          ...reportLeftRefs(),
         };
       },
 
@@ -8038,7 +8265,9 @@ export async function createJJ(options) {
           ...others
         } = targetOp.stateBefore;
         if (Object.keys(others).length > 0) {
-          refuse('it changed the workspaces, the sparse patterns or the Git remotes');
+          refuse(
+            'it changed the workspaces, the sparse patterns, the Git remotes or their bookmarks'
+          );
         }
         /** @type {Record<string, any>} */
         const state = {};
@@ -9877,8 +10106,8 @@ export async function createJJ(options) {
       }
 
       await bookmarks.load();
-      for (const { name, changeId: target } of await bookmarks.list()) {
-        if (target === changeId) await bookmarks.move(name, newChangeId);
+      for (const { name, changeId: target, remote } of await bookmarks.list()) {
+        if (target === changeId && !remote) await bookmarks.move(name, newChangeId);
       }
       await workspaces.load();
       const others = /** @type {any[]} */ (workspaces.list()).filter(
@@ -10004,6 +10233,7 @@ export async function createJJ(options) {
           await workingCopy.init(rootChangeId);
         }
         await storage.write(GIT_HEAD_PATH, { commit: headCommitId || null });
+        await takeRemoteBranches(await remotesWithBranches());
 
         // Record init operation
         await oplog.recordOperation({
@@ -10030,7 +10260,7 @@ export async function createJJ(options) {
        *
        * @param {Record<string, any>} args - Fetch arguments
        */
-      async fetch(args) {
+      async fetch(args = {}) {
         if (!gitBackend) {
           throw new JJError('BACKEND_NOT_AVAILABLE', 'Git backend not configured', {
             suggestion: 'Provide git instance: createJJ({ fs, dir, git, http })',
@@ -10038,8 +10268,10 @@ export async function createJJ(options) {
         }
 
         await alone(async () => {}); // Not only after the fetch, when it cannot be written
+        const remote = args.remote ?? (await gitBackend.defaultRemote?.());
+        const before = await gitBackend.remoteBranches?.(remote);
         const result = await gitBackend.fetch({
-          remote: args.remote,
+          remote,
           refs: args.refs,
           depth: args.depth, // v0.4: Shallow clone support
           relative: args.relative, // v0.4: Relative depth
@@ -10051,12 +10283,15 @@ export async function createJJ(options) {
         });
 
         // Record operation
-        await alone(async () =>
-          oplog.recordOperation({
+        const followed = await alone(async () => {
+          const report = before ? await takeRemoteBranches([remote], { before }) : {};
+          await oplog.recordOperation({
             timestamp: new Date().toISOString(),
             user: await getUserOplogInfo(),
-            description: `git fetch from ${args.remote}`,
-            irreversible: 'fetched objects and remote refs stay in the Git repository',
+            description: `git fetch from ${remote}`,
+            ...(!before && {
+              irreversible: 'fetched objects and remote refs stay in the Git repository',
+            }),
             parents: [],
             view: {
               bookmarks: {},
@@ -10064,10 +10299,11 @@ export async function createJJ(options) {
               heads: [],
               workingCopy: workingCopy.getCurrentChangeId(),
             },
-          })
-        );
+          });
+          return report;
+        });
 
-        return result;
+        return { ...result, ...followed };
       },
 
       /**
@@ -10091,8 +10327,9 @@ export async function createJJ(options) {
         }
         const report = await reportMismatched(pushed);
 
+        const remote = args.remote ?? (await gitBackend.defaultRemote?.());
         const result = await gitBackend.push({
-          remote: args.remote,
+          remote,
           refs: args.refs,
           force: args.force,
           corsProxy: options.corsProxy,
@@ -10101,11 +10338,12 @@ export async function createJJ(options) {
         });
 
         // Record operation
-        await alone(async () =>
-          oplog.recordOperation({
+        await alone(async () => {
+          if (gitBackend.remoteBranches) await takeRemoteBranches([remote], { isPush: true });
+          await oplog.recordOperation({
             timestamp: new Date().toISOString(),
             user: await getUserOplogInfo(),
-            description: `git push to ${args.remote}`,
+            description: `git push to ${remote}`,
             irreversible: 'the remote already has the pushed commits',
             parents: [],
             view: {
@@ -10114,8 +10352,8 @@ export async function createJJ(options) {
               heads: [],
               workingCopy: workingCopy.getCurrentChangeId(),
             },
-          })
-        );
+          });
+        });
 
         return { ...result, ...report };
       },
@@ -10346,6 +10584,12 @@ export async function createJJ(options) {
 
           // Create or update bookmark pointing to this change
           const existing = await bookmarks.get(bookmarkName);
+          const { passed, isGone } = synced[bookmarkName] || {};
+          if (passed === ref.oid && (existing || isGone)) {
+            // git.fetch() moved or deleted the bookmark, and the branch is still where it was.
+            if (existing) importedBookmarks.push(bookmarkName);
+            continue;
+          }
           if (existing) {
             await bookmarks.move(bookmarkName, change.changeId);
           } else {
@@ -10358,6 +10602,7 @@ export async function createJJ(options) {
         await bookmarks.save();
         await storage.write(GIT_REFS_PATH, synced);
         // Note: graph.save() not needed - addChange() saves automatically
+        const followed = await takeRemoteBranches(await remotesWithBranches());
 
         // The commit that GIT_HEAD_MOVED names has to be in log(), also when abandon() or
         // operations.restore() took its change away.
@@ -10386,7 +10631,7 @@ export async function createJJ(options) {
           },
         });
 
-        return { imported: importedBookmarks };
+        return { imported: importedBookmarks, ...followed };
       },
 
       /**
@@ -10426,7 +10671,7 @@ export async function createJJ(options) {
           if (repaired.size > 0) await finishGitSync();
         }
 
-        const allBookmarks = await bookmarks.list();
+        const allBookmarks = (await bookmarks.list()).filter((bookmark) => !bookmark.remote);
         const exportedRefs = [];
         for (const { changeId } of allBookmarks) await ensureCommit(changeId);
         // Also what the checked-out branch has: that can be pushed with Git.
@@ -10597,6 +10842,7 @@ export async function createJJ(options) {
             dir,
             remote: args.name,
           });
+          await moveRemoteBookmarks(args.name, null);
 
           // Record operation
           await oplog.recordOperation({
@@ -10647,6 +10893,7 @@ export async function createJJ(options) {
           // Remove old and add new
           await git.deleteRemote({ fs, dir, remote: args.oldName });
           await git.addRemote({ fs, dir, remote: args.newName, url: remote.url });
+          await moveRemoteBookmarks(args.oldName, args.newName);
 
           // Record operation
           await oplog.recordOperation({
@@ -10788,21 +11035,22 @@ export async function createJJ(options) {
         throw new JJError('NOT_FOUND', `Source change ${args.source} not found`);
       }
 
-      // Find common ancestor
-      const ancestors = graph.getAncestors(currentChangeId);
-      const sourceAncestors = graph.getAncestors(sourceId);
-
-      // Simple merge base detection (first common ancestor)
-      let baseChangeId = null;
-      for (const ancestor of ancestors) {
-        if (sourceAncestors.includes(ancestor)) {
-          baseChangeId = ancestor;
-          break;
-        }
+      // Through the history in Git too, where only the newest commit of a branch is a change.
+      const [mine, theirs] = await linesOf([currentChangeId, sourceId]);
+      const bases = nearestIn(new Set(mine.keys()), theirs);
+      const baseChangeId = bases[0];
+      let isThere = bases.length > 0;
+      for (const id of bases) {
+        // Below a shallow clone, only its ID is known.
+        isThere &&= baseGraph.nodes.has(id) || Boolean(await gitBackend?.readHistory?.(id));
       }
 
-      if (!baseChangeId) {
-        throw new JJError('MERGE_ERROR', 'No common ancestor found for merge');
+      if (!isThere) {
+        throw new JJError('MERGE_ERROR', 'No common ancestor found for merge', {
+          suggestion:
+            'In a shallow Git clone, the common commit can be missing: fetch more of the history ' +
+            'with the depth option of git.fetch()',
+        });
       }
 
       // Get file contents for three-way merge
@@ -10811,7 +11059,10 @@ export async function createJJ(options) {
       const rightFiles = new Map();
 
       // Load base files from snapshot
-      const baseChange = await graph.getChange(baseChangeId);
+      const isChange = bases.length === 1 && baseGraph.nodes.has(baseChangeId);
+      const baseChange = isChange
+        ? await graph.getChange(baseChangeId)
+        : await mergeParents(bases, { id: currentChangeId });
       if (baseChange && baseChange.fileSnapshot) {
         for (const [filePath, content] of Object.entries(baseChange.fileSnapshot)) {
           baseFiles.set(filePath, content);
@@ -12363,6 +12614,13 @@ export async function createJJ(options) {
         const tracking = bookmarks.tracking || {};
         tracking[args.name] = { remote, remoteName: args.name };
         bookmarks.tracking = tracking;
+        // As jj does. It is where the remote has it until somebody moves it.
+        await graph.load();
+        const there = await bookmarks.getRemote(remote, args.name);
+        if (there && !bookmarks.local.has(args.name) && (await graph.getChange(there))) {
+          if (await baseGraph.adopt(there)) await baseGraph.save();
+          bookmarks.local.set(args.name, there);
+        }
         await bookmarks.save();
 
         // Record operation
@@ -14316,15 +14574,20 @@ export async function createJJ(options) {
   const readsDisk = ['diff.to', 'file.search.changeId', 'file.search.change'];
   readsDisk.push('listFiles.changeId', 'read.changeId', 'readStream.changeId');
 
-  const nameOne = async (/** @type {any} */ given) => {
-    if (typeof given !== 'string' || given === '' || /^[0-9a-f]{32}$/.test(given)) return given;
+  const nameOne = async (/** @type {any} */ given, /** @type {boolean} */ isReading) => {
+    if (typeof given !== 'string' || given === '') return given;
+    if (/^[0-9a-f]{32}$/.test(given) && baseGraph.nodes.has(given)) return given;
+    if (!/^[0-9a-f]{32}$/.test(given)) await workingCopy.load();
     await graph.load();
-    await workingCopy.load();
-    return await resolveOneChange(given).catch((error) => {
+    const id = await resolveOneChange(given).catch((error) => {
       // Not the name of anything: the method says so.
       if (error.code === 'INVALID_REVSET' && !error.context?.matches) return given;
       throw error;
     });
+    // Where a remote has a branch: what the method does can refer to it from now on.
+    const isNew = !isReading && /^[0-9a-f]{32}$/.test(id) && (await baseGraph.adopt(id));
+    if (isNew) await baseGraph.save();
+    return id;
   };
   for (const [name, keys] of Object.entries(changeArguments)) {
     const [key, space] = name.split('.').reverse();
@@ -14334,13 +14597,14 @@ export async function createJJ(options) {
       if (name === 'converge' && typeof given === 'string') given = { changeId: given };
       if (Object(given) !== given) return method.call(this, given, ...rest);
       const args = { ...given };
+      const isReading = reading.has(name) || args.dryRun === true;
       for (const at of keys) {
         if (args[at] === undefined) continue;
         if (args[at] === '@' && readsDisk.includes(`${name}.${at}`)) delete args[at];
-        else if (!Array.isArray(args[at])) args[at] = await nameOne(args[at]);
+        else if (!Array.isArray(args[at])) args[at] = await nameOne(args[at], isReading);
         else {
           args[at] = [...args[at]];
-          for (const i of args[at].keys()) args[at][i] = await nameOne(args[at][i]);
+          for (const i of args[at].keys()) args[at][i] = await nameOne(args[at][i], isReading);
         }
       }
       return method.call(this, args, ...rest);

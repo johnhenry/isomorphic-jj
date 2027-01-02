@@ -1493,6 +1493,7 @@ List all bookmarks.
   name: string;
   changeId: string;
   remote: string | null; // For remote bookmarks
+  commitId?: string;     // For remote bookmarks: where the remote has the branch
   tracking?: { remote: string; ref: string };  // For a local one with `bookmark.track()`
 }
 ```
@@ -1634,7 +1635,7 @@ Manage remote bookmark tracking.
 
 **CLI equivalent**: `jj bookmark track`, `jj bookmark untrack`, `jj bookmark forget`
 
-`remote` is `'origin'` when it is left out.
+`remote` is `'origin'` when it is left out. `track()` makes the local bookmark when there is none. From then on, `git.fetch()` and `git.import()` move it along with the remote, see `git.fetch()`.
 
 **Example**:
 ```javascript
@@ -1913,11 +1914,13 @@ const { directory } = await jj.git.clone({
 const clone = await createJJ({ fs, dir: directory, git, http });
 await clone.log();
 
-// Fetch from remote
-await jj.git.fetch({
-  remote: 'origin',
-  refs: ['main']
-});
+// Fetch all branches of the remote
+await jj.git.fetch({ remote: 'origin' });
+
+// Merge what was fetched, as `git pull` does
+await jj.new({ parents: ['@', 'origin/main'], message: 'Merge main' });
+// Or put your change on top of it
+// await jj.rebase({ source: '@', destination: 'origin/main' });
 
 // Push to remote
 await jj.git.push({
@@ -1926,6 +1929,14 @@ await jj.git.push({
   force: false
 });
 ```
+
+**Remote bookmarks**: each branch that was fetched has a bookmark, `main@origin` as in `jj`, or `origin/main` as in Git. Both work wherever a method takes a change, and in revsets. A tag or a local bookmark of the same text comes first. When the name of a remote has a slash too, `a/b/c` can be two bookmarks: write `c@a/b`. `bookmark.list()` has them with `remote` and `commitId`. `git.init()`, `git.import()` and `git.push()` update them too, and `git.export()` makes no branches of them. `log()` shows such a commit without its name only when something here refers to it, such as a merge.
+
+**What a fetch does to your bookmarks**: nothing, except to those that track one, see `bookmark.track()`. Such a bookmark goes on with the branch of the remote, also when that was forced to another commit, and goes when the branch was deleted. When you moved it too, it stays, unless the remote only has more on top of it. The result names them: `created`, `moved`, `deleted`, and `diverged` for those that were moved on both sides. Deleted branches are in `prunedRefs`. Their commits stay.
+
+**`refs`**: the result has only these branches then, and nothing is pruned. Everything else is fetched all the same, unless `singleBranch` is set.
+
+**Undo**: `undo()` of a fetch takes back the bookmarks and the refs in Git. A ref that Git has moved since stays where it is, and `restoredState.leftRefs` names it. What was downloaded stays in `.git`. A push cannot be undone.
 
 ---
 

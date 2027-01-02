@@ -289,6 +289,62 @@ export class IsomorphicGitBackend {
   }
 
   /**
+   * The branches of a remote, as Git has them here. Reads `packed-refs` once, as there can be
+   * thousands.
+   *
+   * @param {string} remote
+   * @returns {Promise<Map<string, string>>} Commit by the name of the branch, without `HEAD`
+   */
+  async remoteBranches(remote) {
+    const { fs, dir } = this;
+    const prefix = `refs/remotes/${remote}`;
+    const nested = await this.remotesIn(remote);
+    const names = (await git.listRefs({ fs, dir, filepath: prefix })).filter(
+      (/** @type {string} */ name) => !nested.some((other) => name.startsWith(`${other}/`))
+    );
+    const read = (/** @type {string} */ name) =>
+      fs.promises.readFile(`${dir}/.git/${name}`, 'utf8').catch(() => '');
+    const packed = new Map(
+      [...String(await read('packed-refs')).matchAll(/^([0-9a-f]{40}) (\S+)\r?$/gm)].map(
+        ([, oid, name]) => [name, oid]
+      )
+    );
+    const found = new Map();
+    for (const name of names) {
+      const loose = String(await read(`${prefix}/${name}`)).trim();
+      // Another one than a commit ID is `HEAD`, which names the default branch.
+      const oid = loose || packed.get(`${prefix}/${name}`);
+      if (oid && /^[0-9a-f]{40}$/.test(oid) && name !== 'HEAD') found.set(name, oid);
+    }
+    return found;
+  }
+
+  /**
+   * @param {string} remote
+   * @returns {Promise<string[]>} What comes after `a/` of remotes such as `a/b`, for the remote
+   *   `a`: their branches are in the same directory as its own
+   */
+  async remotesIn(remote) {
+    const remotes = await git.listRemotes({ fs: this.fs, dir: this.dir });
+    return remotes
+      .filter((/** @type {any} */ other) => other.remote.startsWith(`${remote}/`))
+      .map((/** @type {any} */ other) => other.remote.slice(remote.length + 1));
+  }
+
+  /** @returns {Promise<string>} The remote of the branch that is checked out, or `origin` */
+  async defaultRemote() {
+    const { fs, dir } = this;
+    const branch = await git.currentBranch({ fs, dir }).catch(() => undefined);
+    const own = branch && (await git.getConfig({ fs, dir, path: `branch.${branch}.remote` }));
+    return own || 'origin';
+  }
+
+  /** @param {string} name - Also one in `packed-refs` */
+  async deleteRef(name) {
+    await git.deleteRef({ fs: this.fs, dir: this.dir, ref: name });
+  }
+
+  /**
    * Create a Git commit
    *
    * @param {Object} opts - Commit options
@@ -903,7 +959,8 @@ export class IsomorphicGitBackend {
    *
    * @param {Object} opts - Fetch options
    * @param {string} opts.remote - Remote name or URL
-   * @param {string[]} [opts.refs] - Ref specs to fetch
+   * @param {string[]} [opts.refs] - Ref specs to fetch. Without it all branches, and those that
+   *   the remote has deleted go
    * @param {number} [opts.depth] - Create a shallow clone with history truncated to depth (v0.4)
    * @param {boolean} [opts.relative] - Depth measured from current shallow depth (v0.4)
    * @param {boolean} [opts.singleBranch] - Only fetch single branch (v0.4)
@@ -911,7 +968,7 @@ export class IsomorphicGitBackend {
    * @param {string} [opts.corsProxy] - CORS proxy URL
    * @param {any} [opts.onProgress] - Progress callback
    * @param {any} [opts.onAuth] - Authentication callback
-   * @returns {Promise<{fetchedRefs: Array<any>, updatedRefs: Array<any>}>} Fetch result
+   * @returns {Promise<{fetchedRefs: Array<any>, updatedRefs: Array<any>, prunedRefs?: string[]}>} Fetch result
    */
   async fetch(opts) {
     if (!this.http) {
@@ -925,6 +982,15 @@ export class IsomorphicGitBackend {
     try {
       const fetchedRefs = [];
       const updatedRefs = [];
+
+      if (!opts.refs && !opts.singleBranch) {
+        const pruned = await this.fetchBranches(opts);
+        for (const [name, oid] of await this.remoteBranches(opts.remote)) {
+          fetchedRefs.push({ name: `refs/remotes/${opts.remote}/${name}`, oid });
+        }
+        updatedRefs.push(...fetchedRefs.map(({ name }) => name));
+        return { fetchedRefs, updatedRefs, ...(pruned.length > 0 && { prunedRefs: pruned }) };
+      }
 
       // Fetch each ref spec (isomorphic-git fetches one at a time)
       const refsToFetch = opts.refs || ['HEAD'];
@@ -972,6 +1038,62 @@ export class IsomorphicGitBackend {
         originalError: error,
       });
     }
+  }
+
+  /**
+   * Fetch all branches. Those that the remote has deleted go here too.
+   *
+   * @param {any} opts - As for fetch()
+   * @returns {Promise<string[]>} The refs that went
+   */
+  async fetchBranches(opts) {
+    const { fs, http, dir } = this;
+    const { remote, corsProxy, onAuth } = opts;
+    const before = await this.remoteBranches(remote);
+    const others = new Map();
+    for (const name of await this.remotesIn(remote)) {
+      for (const [branch, oid] of await this.remoteBranches(`${remote}/${name}`)) {
+        others.set(`refs/remotes/${remote}/${name}/${branch}`, oid);
+      }
+    }
+    let isEmpty;
+    try {
+      const { fetchHead } = await git.fetch({
+        fs,
+        http,
+        dir,
+        remote,
+        remoteRef: 'HEAD',
+        depth: opts.depth,
+        relative: opts.relative,
+        prune: true,
+        tags: opts.noTags === true ? false : undefined,
+        corsProxy,
+        onProgress: opts.onProgress,
+        onAuth,
+      });
+      isEmpty = fetchHead === null;
+    } catch (error) {
+      if (error.code === 'NotFoundError') {
+        error.message +=
+          ' The default branch of the remote does not exist, and isomorphic-git cannot fetch ' +
+          'without it. Choose another default branch on the remote';
+      }
+      throw error;
+    }
+    if (isEmpty) {
+      for (const name of before.keys()) await this.deleteRef(`refs/remotes/${remote}/${name}`);
+    }
+    // It takes the branches of a remote `a/b` for deleted ones of the remote `a`.
+    for (const [name, oid] of others) {
+      if ((await this.readRef(name)) !== oid) await this.updateRef(name, oid);
+    }
+    const now = await this.remoteBranches(remote);
+    // A shallow clone can have got the history that it lacked.
+    this.history.clear();
+    return [...before.keys()]
+      .filter((name) => !now.has(name))
+      .map((name) => `refs/remotes/${remote}/${name}`);
   }
 
   /**

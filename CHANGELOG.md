@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.7.0 — Unreleased — What was fetched can be merged
+
+### Changed
+
+- **`git.fetch()` without `refs` is about all branches of the remote, as in `jj`.** The result names all of
+  them, and not only `HEAD`, and a branch that was deleted on the remote goes from `refs/remotes` too. It
+  does not download more than before: 2.6 fetched all branches as well, without saying so.
+  *For the result of 2.6, and to keep deleted branches:* `git.fetch({ remote: 'origin', refs: ['HEAD'] })`
+  ([#259](https://github.com/johnhenry/isomorphic-jj/issues/259)).
+- `git.fetch()` and `git.import()` move a bookmark that `bookmark.track()` was called for along with its
+  remote, unless you moved it too. Before, `track()` only kept a note. It now also makes the local bookmark
+  when there is none. Other bookmarks stay where they are.
+- `git.remote.remove()` and `git.remote.rename()` take the `refs/remotes` of that remote along, as Git does.
+- `merge()` starts from the nearest common commit in the history in Git. `base` in the result is the ID of a
+  commit when that is no change in `log()`.
+
+### Added
+
+- **Remote bookmarks.** After `git.fetch()`, `origin/main` and `main@origin` name what the remote has,
+  wherever a method or a revset takes a change. So `new({ parents: ['@', 'origin/main'] })` merges it,
+  `rebase({ source: '@', destination: 'origin/main' })` goes on top of it, and `merge()` works too. Before,
+  this took a local branch and `git.import()`, and `merge()` threw "No common ancestor found for merge".
+  `bookmark.list()` has them, with `remote` and `commitId`. `log()` shows the same changes as before.
+- `undo()` and `redo()` of `git.fetch()`. They move the refs in Git too, except those that Git moved since:
+  `restoredState.leftRefs` names these.
+
 ## Unreleased
 
 ### Fixed
