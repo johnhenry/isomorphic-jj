@@ -6,9 +6,11 @@
 
 - When several processes wait for a repository, the one that waits longest goes first. Chance decided
   that, so one could wait until its `lockTimeout` while others had several turns. This counts from five
-  seconds of waiting. Nobody leaves a free repository to another one for more than a second, and versions
-  before this one do not know the order
+  seconds of waiting, and helps most when up to about 16 processes are busy all the time. Nobody leaves a
+  free repository to another one for more than a second, and versions before this one do not know the order
   ([#249](https://github.com/johnhenry/isomorphic-jj/issues/249)).
+- `lockTimeout` counts the time that looking at the lock takes too. On a slow disk or a busy computer, a
+  method waited longer than that.
 
 ## 2.6.0 — 2027-01-02 — A killed init(), squash() or abandon() leaves nothing half done
 

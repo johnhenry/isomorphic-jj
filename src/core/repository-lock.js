@@ -206,10 +206,12 @@ export class RepositoryLock {
     let waited = 0;
     let failed = 0;
     let denied = 0;
+    /** The time since the last look. */
+    let step = STEP;
+    let last = performance.now();
     this.isMade = false;
     try {
       for (;;) {
-        const step = (line.isNext ? STEP_OF_NEXT : STEP) * (0.5 + Math.random());
         try {
           if (!this.isNew && !(await this.hasRepository())) return null;
           const isFirst = await line.isFirst(waited, step);
@@ -282,7 +284,13 @@ export class RepositoryLock {
             );
           }
         }
-        await sleep(step);
+        const pause = (line.isNext ? STEP_OF_NEXT : STEP) * (0.5 + Math.random());
+        await sleep(pause);
+        const now = performance.now();
+        // Looking takes time too, on a slow disk much more than the pause. With a limit, as the
+        // clock can go on while a computer sleeps, and the others gave no sign meanwhile either.
+        step = Math.min(Math.max(now - last, pause), 3 * STEP);
+        last = now;
         waited += step;
       }
     } finally {

@@ -420,6 +420,50 @@ describe('when several wait', () => {
     60000
   );
 
+  /** An fs where each call takes longer, as on a busy computer. */
+  const slow = () => {
+    const promises = Object.create(fs.promises);
+    for (const [name, method] of Object.entries(fs.promises)) {
+      if (typeof method !== 'function') continue;
+      promises[name] = async (...args) => {
+        await sleep(20);
+        return await method.apply(fs.promises, args);
+      };
+    }
+    return { ...fs, promises };
+  };
+
+  it('throws LOCKED in time when files are slow, also when it is the next one', async () => {
+    const one = await createJJ({ fs: slow(), dir, lockTimeout: 7000 });
+    const done = hold();
+    const start = Date.now();
+    await expect(one.describe({ message: 'x' })).rejects.toMatchObject({ code: 'LOCKED' });
+    const waited = Date.now() - start;
+    done();
+    expect(waited).toBeGreaterThan(6000);
+    expect(waited).toBeLessThan(12000);
+  }, 90000);
+
+  it('the next one goes on soon after a process that was killed, when files are slow', async () => {
+    const one = await createJJ({ fs: slow(), dir });
+    const { child, done } = other(`
+      fs.promises.rename = () => {
+        console.log('writes');
+        return new Promise((resolve) => setTimeout(resolve, 60000));
+      };
+      await jj.new({ message: 'never' });`);
+    await new Promise((resolve) => child.stdout.once('data', resolve));
+    const made = one.describe({ message: 'x' });
+    await sleep(6500);
+    expect(fs.readdirSync(waiting())).toHaveLength(1);
+    child.kill('SIGKILL');
+    await done;
+    const start = Date.now();
+    await made;
+    expect(Date.now() - start).toBeLessThan(10000);
+    expect(locks()).toEqual([]);
+  }, 90000);
+
   it('waits without an order when no place can be made', async () => {
     fs.writeFileSync(waiting(), 'a file');
     const done = hold();
