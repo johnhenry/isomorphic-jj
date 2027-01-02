@@ -574,6 +574,9 @@ await jj.git.init({
 await jj.git.fetch({ remote: 'origin' });
 // What the remote has is `origin/main`, or `main@origin` as in jj. This is a `git pull`:
 // await jj.new({ parents: ['@', 'origin/main'], message: 'Merge main' });
+// After bookmark.track({ name: 'main', remote: 'origin' }), the fetch moves your `main` too.
+// Go there before git.export(), or put your work on top with rebase():
+// await jj.new({ parents: ['main'] });
 
 // Push to Git remotes
 await jj.git.push({ remote: 'origin', refs: ['main'] });

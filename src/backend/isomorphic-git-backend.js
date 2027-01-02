@@ -710,9 +710,10 @@ export class IsomorphicGitBackend {
    * to the new one. Any other entry stays, whatever the user has staged there.
    *
    * @param {string} commitId
+   * @param {string} [indexAt] - The commit of the index, when only the branch was moved since
    * @returns {Promise<string|undefined>} The name of the branch that moved
    */
-  async moveHead(commitId) {
+  async moveHead(commitId, indexAt) {
     const { fs, dir } = this;
     const before = await git.resolveRef({ fs, dir, ref: 'HEAD' }).catch(() => null);
     if (before === commitId) return undefined;
@@ -725,6 +726,15 @@ export class IsomorphicGitBackend {
       // Without an index, Git takes every file for deleted: make all of it again.
       const isKept = before && (await this.checkIndex()) && (await this.hasObject(before));
       const old = isKept ? (await this.readCommitFiles(before)).files : new Map();
+      if (isKept && indexAt && (await this.hasObject(indexAt))) {
+        const { files: inIndex } = await this.readCommitFiles(indexAt);
+        for (const filepath of new Set([...old.keys(), ...inIndex.keys()])) {
+          const { oid, mode } = old.get(filepath) || {};
+          const other = inIndex.get(filepath);
+          // Not the same in both: set it again below.
+          if (other?.oid !== oid || other?.mode !== mode) old.set(filepath, { oid: '', mode: '' });
+        }
+      }
       const { files } = await this.readCommitFiles(commitId);
       const cache = {};
       for (const filepath of old.keys()) {
@@ -748,6 +758,13 @@ export class IsomorphicGitBackend {
       console.warn(`Could not update the Git index: ${error.message}`);
     }
     return branch?.slice('refs/heads/'.length);
+  }
+
+  /** @returns {Promise<boolean>} Whether Git has files on disk here, and an index for them */
+  async hasCheckout() {
+    const { fs, dir } = this;
+    if (String(await git.getConfig({ fs, dir, path: 'core.bare' })) === 'true') return false;
+    return Boolean(await fs.promises.stat(`${dir}/.git/index`).catch(() => null));
   }
 
   /** @returns {Promise<string|undefined>} Such as `refs/heads/main`, or none */

@@ -245,6 +245,10 @@ await jj.rebase({ source: '@', destination: 'origin/main' });
 `rebase()` moves one change and those above it: with several changes of your own, name the lowest one. For a
 merge commit, call `jj.new({ message, parents: ['@', 'origin/main'] })` in place of `rebase()`.
 
+After `jj.bookmark.track({ name: 'main', remote: 'origin' })`, the fetch moves your bookmark `main` too. Call
+`rebase()`, or `jj.new({ parents: ['main'] })` without work of your own, before `jj.git.export()`: that moves
+no files on disk, and leaves the checked-out branch alone until the working copy is there.
+
 In a repository that you did not clone, call `jj.git.remote.add({ name: 'origin', url })` once.
 
 ### Undo Mistakes
