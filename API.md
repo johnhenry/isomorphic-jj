@@ -1932,6 +1932,17 @@ await jj.git.push({
 });
 ```
 
+**As `git pull` does**, when a bookmark tracks the branch:
+```javascript
+await jj.bookmark.track({ name: 'main', remote: 'origin' }); // once
+
+await jj.git.fetch({ remote: 'origin' });  // moves the bookmark `main`
+await jj.new({ parents: ['main'] });       // gets the files. With work of your own, in place of it:
+// await jj.rebase({ source: '@', destination: 'main' });
+await jj.git.export();                     // takes the other branches in Git along
+```
+In this order, as `git.export()` moves no files on disk. Before `new()` or `rebase()`, it leaves the branch that is checked out where it is, names it in `left`, and prints a warning.
+
 **Remote bookmarks**: each branch that was fetched has a bookmark, `main@origin` as in `jj`, or `origin/main` as in Git. Both work wherever a method takes a change, and in revsets. A tag or a local bookmark of the same text comes first. When the name of a remote has a slash too, `a/b/c` can be two bookmarks: write `c@a/b`. `bookmark.list({ allRemotes: true })` has them, with `remote` and `commitId`. `git.init()`, `git.import()` and `git.push()` update them too, and `git.export()` makes no branches of them. `log()` shows such a commit without its name only when something here refers to it, such as a merge.
 
 **What a fetch does to your bookmarks**: nothing, except to those that track one, see `bookmark.track()`. Such a bookmark goes on with the branch of the remote, also when that was forced to another commit, and goes when the branch was deleted. When you moved it too, it stays, unless the remote only has more on top of it. The result names them: `created`, `moved`, `deleted`, and `diverged` for those that were moved on both sides. Somebody can also have made a commit with Git on the local branch of that name. Until `git.import()` has seen it, the bookmark stays and is in `diverged` too, as `git.export()` would take that commit off the branch.
@@ -1960,7 +1971,7 @@ await jj.git.export();
 
 `git.export()` records the working copy first, as `describe()` does, so the branches get what `merge()`, `restore()` and `write()` did. **So a bookmark on the working-copy change also gets every new file in the directory that is not ignored, such as a scratch file or an `.env` that no `.gitignore` names, and the removal of files you deleted.** With `autoSnapshot: false`, files that nothing tracks are left out. It does not record anything, and prints a warning, after a commit made with Git that the working copy is not on, or in a sparse checkout made with Git. `git.push()` sends the branches as they are: call `git.export()` before it.
 
-The branch that is checked out follows the working copy. A bookmark stays where it is until you move it. When the two have come apart and the bookmark was not moved since the last import or export, `git.export()` leaves the branch alone and returns `left: [{ ref, commitId, bookmarkCommitId }]`. It prints a warning unless the branch is the checked-out one with your newer changes. `bookmark.move()` or `git.import()` brings the bookmark to the branch, and `git.export({ force: 'main' })`, or a list of names, takes the branch to the bookmark, which takes the other commits off it. After `git.fetch()` moved a bookmark, its branch goes forward, or along when the remote was forced. A branch with commits that the remote never had is in `left` too, such as the checked-out one with your changes: put them on top with `rebase()`, or merge both with `new({ parents })`, and then call `bookmark.move()`.
+The branch that is checked out follows the working copy. A bookmark stays where it is until you move it. When the two have come apart and the bookmark was not moved since the last import or export, `git.export()` leaves the branch alone and returns `left: [{ ref, commitId, bookmarkCommitId }]`. It prints a warning unless the branch is the checked-out one with your newer changes. `bookmark.move()` or `git.import()` brings the bookmark to the branch, and `git.export({ force: 'main' })`, or a list of names, takes the branch to the bookmark, which takes the other commits off it. After `git.fetch()` moved a bookmark, its branch goes forward, or along when the remote was forced. A branch with commits that the remote never had is in `left` too, such as the checked-out one with your changes: put them on top with `rebase()`, or merge both with `new({ parents })`, and then call `bookmark.move()`. So is the checked-out branch while the working copy is not on top of where the bookmark went: call `new({ parents: ['main'] })` first. When you moved the bookmark of that branch yourself, or with `force`, the branch goes there, and `git.export()` warns that the files on disk and the Git index are those of another commit until `new()`.
 
 **Commits made with Git**: after `git commit`, `git commit --amend`, `git merge`, `git rebase`, `git pull`, or a switch to a branch with commits of its own, `HEAD` is at a commit that the working copy is not on top of. The next commit would take that one off the branch, so `describe()`, `commit()`, `new()` and the other methods that make commits throw `GIT_HEAD_MOVED` and change nothing. `status()` and `diff()` work, but do not record files then. Go on from the commit like this:
 
