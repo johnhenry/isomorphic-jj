@@ -228,12 +228,15 @@ export class GitHistory {
 
   /**
    * @param {string} changeId
-   * @returns {Promise<boolean>} Whether a commit from Git is built on it. That one stays as it is,
-   *   so this one cannot change
+   * @returns {Promise<boolean>} Whether it is a commit from Git with others built on it. Those stay
+   *   as they are, so this one cannot change
    */
   async isBuiltOn(changeId) {
     await this.load();
-    const commitId = this.byId.get(changeId) ?? this.graph.nodes.get(changeId)?.commitId;
+    const own = this.graph.nodes.get(changeId);
+    // One that was made here can change, as without this history.
+    if (own && own.importedCommit !== own.commitId) return false;
+    const commitId = own?.commitId ?? this.byId.get(changeId);
     if (!commitId) return false;
     // What was made here follows when its parent changes.
     const follows = (/** @type {any} */ change) => change.parents?.length > 0;
