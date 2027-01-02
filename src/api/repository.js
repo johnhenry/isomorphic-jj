@@ -12,7 +12,7 @@ import { RepositoryLock } from '../core/repository-lock.js';
 import { Turns } from '../core/turns.js';
 import { patientHttp } from '../utils/patient-http.js';
 import { RevsetEngine } from '../core/revset-engine.js';
-import { ConflictModel } from '../core/conflict-model.js';
+import { ConflictModel, ConflictType } from '../core/conflict-model.js';
 import {
   FileContents,
   MAX_INLINE_TOTAL,
@@ -2006,8 +2006,38 @@ export async function createJJ(options) {
   ];
 
   /**
-   * Record that a change kept its own file or directory where the change that it was
-   * replayed onto has the other one.
+   * replayFiles() for a change. A file where it has a conflict that waits for a decision is in
+   * `kept` after each edit below, also when that one can be merged.
+   *
+   * @param {string} changeId
+   * @param {{ fileSnapshot: Record<string, string>, executables: string[] }} own
+   * @param {{ fileSnapshot: Record<string, string>, executables: string[] }} was
+   * @param {{ fileSnapshot: Record<string, string>, executables: string[] }} now
+   * @returns {Promise<ReturnType<typeof replayFiles>>}
+   */
+  const replayChange = async (changeId, own, was, now) => {
+    const replayed = replayFiles(own, was, now);
+    await conflicts.load();
+    for (const conflict of openConflicts()) {
+      const { path: name } = conflict;
+      if (!isKept(conflict) || conflict.changeId !== changeId) continue;
+      if (entryOf(was.fileSnapshot, name) === entryOf(now.fileSnapshot, name)) continue;
+      if (replayed.both.some((other) => isAt(name, other))) continue;
+      if (!replayed.kept.includes(name)) replayed.kept.push(name);
+    }
+    return replayed;
+  };
+
+  /**
+   * @param {any} conflict
+   * @returns {boolean} Whether it is one where a change kept its version of a file, as both
+   *   sides changed it
+   */
+  const isKept = (conflict) => Boolean(conflict.files) && conflict.type !== ConflictType.PATH;
+
+  /**
+   * Record that a change kept its own files where the change that it was replayed onto has
+   * others.
    *
    * @param {string[]} both - Names
    * @param {{ id: string|undefined, files: Record<string, string> }} base
@@ -2019,9 +2049,28 @@ export async function createJJ(options) {
     if (both.length === 0) return [];
     await conflicts.load();
     conflictsBefore ??= snapshotConflicts();
-    const found = both.map((name) => conflicts.createPathConflict(name, base, own, other));
-    for (const conflict of found) {
+    const found = [];
+    for (const name of both) {
+      const before = openConflicts().find(
+        (conflict) => isKept(conflict) && conflict.changeId === own.id && conflict.path === name
+      );
+      // The version below changed again: the two sides are still compared with the first one.
+      const from = before ? { files: { [name]: before.sides.base } } : base;
+      const conflict = conflicts.createPathConflict(name, from, own, other);
+      if (before) {
+        conflicts.conflicts.delete(before.conflictId);
+        conflict.conflictId = before.conflictId;
+      }
+      // It is as it was before the first edit, or as in this change: nothing disagrees any more.
+      const { base: first, left, right } = conflict.sides;
+      if (isKept(conflict) && (right === first || right === left)) {
+        if (conflicts.fileConflicts.get(name) === conflict.conflictId)
+          conflicts.fileConflicts.delete(name);
+        await conflicts.save();
+        continue;
+      }
       await conflicts.addConflict(conflict);
+      found.push(conflict);
       console.warn(`${conflict.message}. See conflicts.list()`);
     }
     return found;
@@ -2191,7 +2240,7 @@ export async function createJJ(options) {
       }
       for (const { parentId, onto, was, now } of steps) {
         const own = { fileSnapshot, executables };
-        const replayed = replayFiles(own, was, now);
+        const replayed = await replayChange(changeId, own, was, now);
         ({ fileSnapshot, executables } = replayed);
         noteKept(changeId, replayed.kept);
         const gets = (/** @type {any} */ { path: name }) => {
@@ -2201,9 +2250,9 @@ export async function createJJ(options) {
         found.push(...(await storeConflicts((now.conflicts || []).filter(gets))));
         found.push(
           ...(await addReplayConflicts(
-            replayed.both,
+            [...replayed.both, ...replayed.kept],
             { id: parentId, files: was.fileSnapshot },
-            { id: changeId, files: own.fileSnapshot, executables: own.executables },
+            { id: changeId, files: fileSnapshot, executables },
             { id: onto[0], files: now.fileSnapshot, executables: now.executables }
           ))
         );
@@ -2676,6 +2725,24 @@ export async function createJJ(options) {
   };
 
   /**
+   * The change is gone: its local bookmarks go with it, or to another one, as in jj (issue #243).
+   *
+   * @param {string} changeId
+   * @param {string} [target] - The change that gets them
+   * @returns {Promise<string[]>} Their names
+   */
+  const takeBookmarks = async (changeId, target) => {
+    await bookmarks.load();
+    const names = [...bookmarks.local].filter(([, id]) => id === changeId).map(([name]) => name);
+    for (const name of names) {
+      if (target) bookmarks.local.set(name, target);
+      else bookmarks.local.delete(name);
+    }
+    if (names.length > 0) await bookmarks.save();
+    return names;
+  };
+
+  /**
    * For a command that changes several changes: all of them are written at once, and then the
    * conflicts. A stop, or an error, before that leaves everything as it was (issue #221).
    *
@@ -2907,7 +2974,8 @@ export async function createJJ(options) {
   /**
    * The conflicts that wait for a decision. One between a file and a directory has no markers to
    * take out. The change got the left side of it, so with exactly the right side somebody has
-   * decided. When the change goes back to the left side, or is not abandoned any more, the
+   * decided. Where both sides changed a file, any other content than the left side is a decision.
+   * When the change goes back to the left side, or is not abandoned any more, the
    * conflict is open again.
    *
    * @returns {any[]}
@@ -2918,6 +2986,7 @@ export async function createJJ(options) {
       const change = baseGraph.nodes.get(conflict.changeId);
       if (!change || change.abandoned) return false;
       const now = filesAt(change.fileSnapshot || {}, conflict.path);
+      if (isKept(conflict)) return now[conflict.path] === conflict.files.left[conflict.path];
       const other = conflict.files.right;
       const names = Object.keys({ ...now, ...other });
       return names.some((name) => entryOf(now, name) !== entryOf(other, name));
@@ -2996,6 +3065,21 @@ export async function createJJ(options) {
         change.executables = executablesWith(executables, name, []);
       } else change.fileSnapshot = { ...fileSnapshot, [name]: entry };
       await graph.updateChange(change);
+      const old = entryOf(fileSnapshot, name);
+      for (const above of openConflicts()) {
+        // One above kept its version, and compares it with the markers.
+        if (!isKept(above) || above.path !== name || above.changeId === changeId) continue;
+        if (above.files.right[name] !== old) continue;
+        if (above.files.left[name] === (entry ?? undefined)) {
+          conflicts.conflicts.delete(above.conflictId);
+          continue;
+        }
+        conflicts.conflicts.set(above.conflictId, {
+          ...above,
+          files: { ...above.files, right: entry === null ? {} : { [name]: entry } },
+          sides: { ...above.sides, right: entry },
+        });
+      }
     }
     if (!isOnDisk) {
       if (ids.has(wcId)) await workingCopy.setOwn({ ...workingCopy.own, [name]: entry });
@@ -3065,6 +3149,9 @@ export async function createJJ(options) {
     let files;
     /** @type {string[]} */
     let executables = [];
+    if (isKept(conflict) && resolution === undefined && strategy === 'union') {
+      resolution = await _resolveWithStrategy(conflict, strategy);
+    }
     if (resolution !== undefined) files = { [name]: await contents.encode(resolution) };
     else if (isOurs) ({ files, executables } = conflictSide(conflict, 'left'));
     else if (strategy === 'theirs') ({ files, executables } = conflictSide(conflict, 'right'));
@@ -4621,7 +4708,7 @@ export async function createJJ(options) {
         .map((conflict) => conflict.path);
       if (names.length > 0) {
         console.warn(
-          `Change ${changeId.slice(0, 8)} has an unresolved conflict between a file and a directory, and its Git commit has only one side: ${names.join(', ')}. conflicts.list() has both`
+          `Change ${changeId.slice(0, 8)} has an unresolved conflict, and its Git commit has only one side: ${names.join(', ')}. conflicts.list() has both`
         );
       }
       const marked = Object.keys(change.fileSnapshot || {}).filter((name) =>
@@ -4942,7 +5029,7 @@ export async function createJJ(options) {
         { strategy, suggestion: 'Use "ours" or "theirs"' }
       );
     };
-    if (conflict.files) refuse('one is a directory');
+    if (conflict.files && !isKept(conflict)) refuse('one is a directory');
     const { left, right } = conflict.sides;
     if (isGone(left) || isGone(right)) refuse('one side deleted the file');
     const isText = async (/** @type {any} */ side) => typeof (await sideValue(side)) === 'string';
@@ -8443,6 +8530,7 @@ export async function createJJ(options) {
           newChangeToCheckOut = await graph.getChange(currentWorkingCopyId);
         }
       });
+      const movedBookmarks = await takeBookmarks(source, destChangeId);
       if (isSquashingWorkingCopy) await workingCopy.setCurrentChange(newWorkingCopyId);
 
       // Record operation
@@ -8497,7 +8585,11 @@ export async function createJJ(options) {
         { cancelable: false }
       );
 
-      return { ...destChange, conflicts: await withChanges(detectedConflicts) };
+      return {
+        ...destChange,
+        ...(movedBookmarks.length > 0 && { movedBookmarks }),
+        conflicts: await withChanges(detectedConflicts),
+      };
     },
 
     /**
@@ -8526,8 +8618,9 @@ export async function createJJ(options) {
     /**
      * Abandon a change. What it did goes from the changes above it too, as in jj.
      *
-     * @param {Record<string, any>} [args] - `changeId`, and `restoreDescendants` to leave the
-     *   files of the changes above as they are
+     * @param {Record<string, any>} [args] - `changeId`, `restoreDescendants` to leave the
+     *   files of the changes above as they are, and `retainBookmarks` to move its bookmarks to
+     *   the parent instead of deleting them
      * @returns {Promise<Object>} The abandoned change object including changeId, description, and abandoned flag
      */
     async abandon(args = {}) {
@@ -8599,8 +8692,13 @@ export async function createJJ(options) {
         }
         await dropConflicts(ownConflicts);
       };
-      const apply = (/** @type {Record<string, any>} */ changeSnapshot) =>
-        atOnce(() => changeAll(changeSnapshot));
+      /** @type {string[]} */
+      let names = [];
+      const heir = args.retainBookmarks ? parents[0] : undefined;
+      const apply = async (/** @type {Record<string, any>} */ changeSnapshot) => {
+        await atOnce(() => changeAll(changeSnapshot));
+        names = await takeBookmarks(changeId, heir);
+      };
 
       // If @ is the change to abandon, it can't stay there — real jj moves @ to
       // a new empty change on the abandoned change's own parent(s) (issue #38).
@@ -8656,6 +8754,7 @@ export async function createJJ(options) {
       return {
         ...change,
         ...(newWorkingCopyChange && { newWorkingCopyChangeId: newWorkingCopyChange.changeId }),
+        ...(names.length > 0 && { [heir ? 'movedBookmarks' : 'deletedBookmarks']: names }),
         ...(detectedConflicts.length > 0 && { conflicts: await withChanges(detectedConflicts) }),
       };
     },
@@ -9540,13 +9639,13 @@ export async function createJJ(options) {
           if (!parent || !was) continue;
           const now = await modesOf(parent);
           const own = { fileSnapshot, executables };
-          const replayed = replayFiles(own, was, now);
+          const replayed = await replayChange(descendantId, own, was, now);
           ({ fileSnapshot, executables } = replayed);
           noteKept(descendantId, replayed.kept);
           await addReplayConflicts(
-            replayed.both,
+            [...replayed.both, ...replayed.kept],
             { id: parentId, files: was.fileSnapshot },
-            { id: descendantId, files: own.fileSnapshot, executables: own.executables },
+            { id: descendantId, files: fileSnapshot, executables },
             { id: parentId, files: now.fileSnapshot, executables: now.executables }
           );
         }
@@ -11065,15 +11164,7 @@ export async function createJJ(options) {
         conflictsBefore ??= snapshotConflicts();
         const conflictsSnapshotBefore = conflictsBefore;
 
-        let resolvedContent;
-
-        // v0.5: Support different resolution methods
-        if (conflict.files) {
-          await applyPathResolution(conflict, args, changeSnapshot);
-        } else if (args.resolution) {
-          // Manual resolution provided
-          resolvedContent = args.resolution;
-        } else if (args.driver) {
+        const runDriver = async () => {
           // Use merge driver
           const driver = mergeDrivers.get(args.driver);
           if (!driver) {
@@ -11095,7 +11186,21 @@ export async function createJJ(options) {
             throw new JJError('DRIVER_FAILED', `Driver could not resolve conflict`);
           }
 
-          resolvedContent = driverResult.content;
+          return driverResult.content;
+        };
+
+        let resolvedContent;
+
+        // v0.5: Support different resolution methods
+        if (conflict.files) {
+          const isByDriver = args.driver && !args.resolution && isKept(conflict);
+          const how = isByDriver ? { resolution: await runDriver() } : args;
+          await applyPathResolution(conflict, how, changeSnapshot);
+        } else if (args.resolution) {
+          // Manual resolution provided
+          resolvedContent = args.resolution;
+        } else if (args.driver) {
+          resolvedContent = await runDriver();
         } else if (args.strategy) {
           // Use resolution strategy
           resolvedContent = await _resolveWithStrategy(conflict, args.strategy);
@@ -11256,7 +11361,7 @@ export async function createJJ(options) {
           throw new JJError('CONFLICT_NOT_FOUND', `Conflict ${args.conflictId} not found`);
         }
 
-        if (conflict.files) {
+        if (conflict.files && !isKept(conflict)) {
           throw new JJError('INVALID_CONFLICT_TYPE', `${conflict.path} has no conflict markers`, {
             suggestion: 'One side is a directory: the files of both sides are in conflict.files',
           });
@@ -14359,7 +14464,7 @@ export async function createJJ(options) {
   // First the names for each change, then the others.
   /** @type {Record<string, string[][]>} */
   const knownNames = {
-    abandon: [alias, ['restoreDescendants']],
+    abandon: [alias, ['restoreDescendants', 'retainBookmarks']],
     absorb: [
       ['changeId', 'destination'],
       ['dryRun', 'paths'],

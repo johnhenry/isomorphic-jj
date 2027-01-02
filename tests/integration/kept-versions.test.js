@@ -44,7 +44,7 @@ it.each([
   await editA(name, data);
   expect((await jj.describe({ message: 'a' })).keptVersions).toEqual(inB(name));
   expect((await jj.graph.getChange(id.b)).fileSnapshot[name]).toEqual(before);
-  expect(await jj.conflicts.list()).toEqual([]);
+  expect(await jj.conflicts.list()).toMatchObject([{ path: name, changeId: id.b }]);
   // Once, when it happened.
   expect(await jj.describe({ message: 'a' })).not.toHaveProperty('keptVersions');
   expect(await jj.graph.getChange(id.a)).not.toHaveProperty('keptVersions');

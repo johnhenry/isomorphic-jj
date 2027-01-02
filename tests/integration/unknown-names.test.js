@@ -75,7 +75,7 @@ it.each([
 
 it('names the word, and what the method takes', async () => {
   await expect(jj.abandon({ id: one })).rejects.toThrow(
-    'abandon() does not know "id". It takes changeId, change, revision, restoreDescendants'
+    'abandon() does not know "id". It takes changeId, change, revision, restoreDescendants, retainBookmarks'
   );
   await expect(jj.amend({ msg: 'x' })).rejects.toThrow('amend() does not know "msg"');
   await expect(jj.undo({ steps: 2 })).rejects.toThrow('undo() does not know "steps"');

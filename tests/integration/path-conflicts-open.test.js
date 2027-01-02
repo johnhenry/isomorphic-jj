@@ -89,7 +89,7 @@ it('git.export() names the change and the path', async () => {
   await jj.bookmark.create({ name: 'work', changeId: id.two });
   await jj.git.export();
   const text = warn.mock.calls.map(([line]) => line).join('\n');
-  expect(text).toContain(`Change ${id.two.slice(0, 8)} has an unresolved conflict between a file`);
+  expect(text).toContain(`Change ${id.two.slice(0, 8)} has an unresolved conflict, and`);
   expect(text).toMatch(/only one side: d\. conflicts\.list\(\) has both/);
   warn.mockClear();
   putFile('d\n');

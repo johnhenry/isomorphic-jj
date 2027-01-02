@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Changed (breaking)
+
+- **A change that keeps its version of a file has a conflict**, as in `jj`. When a change gets other files
+  and one above it changed the same lines, deleted the file, or has one that is not text, `conflicts.list()`
+  names it, with `changeId` and both versions in `files`. Before, only `keptVersions` in the result did. *What
+  to do:* code that expects an empty list after such an edit has to resolve the conflict
+  ([#156](https://github.com/johnhenry/isomorphic-jj/issues/156)).
+- **`abandon()` deletes the bookmarks of the change, and `squash()` moves them to the target**, as in `jj`.
+  They stayed on the abandoned change. The result names them, in `deletedBookmarks` or `movedBookmarks`, and
+  one `undo()` brings them back. A deleted bookmark that was pushed stays on the remote. *What to do:* call
+  `abandon({ retainBookmarks: true })` to move them to the parent, and do not look up an abandoned change by
+  its bookmark ([#243](https://github.com/johnhenry/isomorphic-jj/issues/243)).
+- **The types no longer have `hooks`**, which never ran. *What to do:* listen to `change:updating` and
+  `change:updated` ([#235](https://github.com/johnhenry/isomorphic-jj/issues/235)).
+
 ## 2.6.0 — 2027-01-02 — A killed init(), squash() or abandon() leaves nothing half done
 
 ### Deprecated
