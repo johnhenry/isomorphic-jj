@@ -7,11 +7,14 @@
 - **`git.fetch()` without `refs` is about all branches of the remote, as in `jj`.** The result names all of
   them, and not only `HEAD`, and a branch that was deleted on the remote goes from `refs/remotes` too. It
   does not download more than before: 2.6 fetched all branches as well, without saying so.
+  Refs there that did not come from a branch stay, such as `origin/pr/7` of a pull request.
   *For the result of 2.6, and to keep deleted branches:* `git.fetch({ remote: 'origin', refs: ['HEAD'] })`
   ([#259](https://github.com/johnhenry/isomorphic-jj/issues/259)).
 - `git.fetch()` and `git.import()` move a bookmark that `bookmark.track()` was called for along with its
   remote, unless you moved it too. Before, `track()` only kept a note. It now also makes the local bookmark
-  when there is none. Other bookmarks stay where they are.
+  when there is none. Other bookmarks stay where they are. So does one whose branch in Git has a commit that
+  was made with Git and that `git.import()` has not seen: the result names it in `diverged`.
+- `git.export()` leaves a branch alone that got a commit with Git after `git.fetch()` moved its bookmark.
 - `git.remote.remove()` and `git.remote.rename()` take the `refs/remotes` of that remote along, as Git does.
 - `merge()` starts from the nearest common commit in the history in Git. `base` in the result is the ID of a
   commit when that is no change in `log()`.
@@ -22,9 +25,19 @@
   wherever a method or a revset takes a change. So `new({ parents: ['@', 'origin/main'] })` merges it,
   `rebase({ source: '@', destination: 'origin/main' })` goes on top of it, and `merge()` works too. Before,
   this took a local branch and `git.import()`, and `merge()` threw "No common ancestor found for merge".
-  `bookmark.list()` has them, with `remote` and `commitId`. `log()` shows the same changes as before.
+  `bookmark.list({ allRemotes: true })` has them, with `remote` and `commitId`. `log()` shows the same changes as before.
 - `undo()` and `redo()` of `git.fetch()`. They move the refs in Git too, except those that Git moved since:
   `restoredState.leftRefs` names these.
+
+### Fixed
+
+- `git.remote.rename()` checks the new name first. With one that cannot be a name, the old remote was gone.
+  It also throws `REMOTE_EXISTS` when there is a remote of that name with the same URL.
+- `git.fetch()` goes on when the remote has a branch `a` now in place of `a/b`, or the other way round.
+- A bookmark or a remote can have any name that Git allows. One called `__proto__` was lost.
+- `git.init()`, `git.clone()` and `git.import()` read the index of a Git pack once for a commit, and not
+  again for every file in it. In a repository with 50,000 commits and 200 files, `git.init()` took 28
+  seconds, and takes one now.
 
 ## 2.6.1 — 2027-01-02 — Who waits longest for a repository goes first
 

@@ -356,7 +356,7 @@ class JJError extends Error {
 - `INVALID_ARGUMENT` - Missing or invalid parameter, or a name that a method does not know where it would act on the working copy: `abandon({ id })`
 - `CHANGE_NOT_FOUND`, `FILE_NOT_FOUND`, `WORKSPACE_NOT_FOUND` - There is no such one
 - `NOT_FOUND` - Bookmark or Git remote not found
-- `BOOKMARK_EXISTS`, `ALREADY_INITIALIZED` - It exists already
+- `BOOKMARK_EXISTS`, `REMOTE_EXISTS`, `ALREADY_INITIALIZED` - It exists already
 - `INVALID_REVSET` - Not a valid revset
 - `GIT_HEAD_MOVED` - A commit was made with Git, see `git.import()`
 - `STORAGE_READ_FAILED` - Failed to read from storage
@@ -1482,10 +1482,10 @@ These methods throw helpful errors explaining that explicit file tracking is not
 
 ## Bookmark Operations
 
-### `jj.bookmark.list()`
-List all bookmarks.
+### `jj.bookmark.list(options)`
+List the local bookmarks. With `allRemotes: true`, also those of remotes, such as `origin/main`.
 
-**CLI equivalent**: `jj bookmark list`
+**CLI equivalent**: `jj bookmark list`, `jj bookmark list --all-remotes`
 
 **Returns**: `Promise<Bookmark[]>`
 ```typescript
@@ -1500,11 +1500,12 @@ List all bookmarks.
 
 **Example**:
 ```javascript
-// List all bookmarks
+// List the local bookmarks
 const bookmarks = await jj.bookmark.list();
 
 // Only those of a remote
-const remote = bookmarks.filter((bookmark) => bookmark.remote === 'origin');
+const all = await jj.bookmark.list({ allRemotes: true });
+const remote = all.filter((bookmark) => bookmark.remote === 'origin');
 ```
 
 ---
@@ -1635,7 +1636,7 @@ Manage remote bookmark tracking.
 
 **CLI equivalent**: `jj bookmark track`, `jj bookmark untrack`, `jj bookmark forget`
 
-`remote` is `'origin'` when it is left out. `track()` makes the local bookmark when there is none. From then on, `git.fetch()` and `git.import()` move it along with the remote, see `git.fetch()`.
+`remote` is `'origin'` when it is left out. `track()` makes the local bookmark when there is none. When Git has a branch of that name with other commits, `git.import()` makes it, at that branch. From then on, `git.fetch()` and `git.import()` move it along with the remote, see `git.fetch()`.
 
 **Example**:
 ```javascript
@@ -1930,9 +1931,11 @@ await jj.git.push({
 });
 ```
 
-**Remote bookmarks**: each branch that was fetched has a bookmark, `main@origin` as in `jj`, or `origin/main` as in Git. Both work wherever a method takes a change, and in revsets. A tag or a local bookmark of the same text comes first. When the name of a remote has a slash too, `a/b/c` can be two bookmarks: write `c@a/b`. `bookmark.list()` has them with `remote` and `commitId`. `git.init()`, `git.import()` and `git.push()` update them too, and `git.export()` makes no branches of them. `log()` shows such a commit without its name only when something here refers to it, such as a merge.
+**Remote bookmarks**: each branch that was fetched has a bookmark, `main@origin` as in `jj`, or `origin/main` as in Git. Both work wherever a method takes a change, and in revsets. A tag or a local bookmark of the same text comes first. When the name of a remote has a slash too, `a/b/c` can be two bookmarks: write `c@a/b`. `bookmark.list({ allRemotes: true })` has them, with `remote` and `commitId`. `git.init()`, `git.import()` and `git.push()` update them too, and `git.export()` makes no branches of them. `log()` shows such a commit without its name only when something here refers to it, such as a merge.
 
-**What a fetch does to your bookmarks**: nothing, except to those that track one, see `bookmark.track()`. Such a bookmark goes on with the branch of the remote, also when that was forced to another commit, and goes when the branch was deleted. When you moved it too, it stays, unless the remote only has more on top of it. The result names them: `created`, `moved`, `deleted`, and `diverged` for those that were moved on both sides. Deleted branches are in `prunedRefs`. Their commits stay.
+**What a fetch does to your bookmarks**: nothing, except to those that track one, see `bookmark.track()`. Such a bookmark goes on with the branch of the remote, also when that was forced to another commit, and goes when the branch was deleted. When you moved it too, it stays, unless the remote only has more on top of it. The result names them: `created`, `moved`, `deleted`, and `diverged` for those that were moved on both sides. Somebody can also have made a commit with Git on the local branch of that name. Until `git.import()` has seen it, the bookmark stays and is in `diverged` too, as `git.export()` would take that commit off the branch.
+
+**What is pruned**: branches that the remote has deleted, when the `fetch` setting of the remote covers them. They are in `prunedRefs`. Their commits stay. Something else under `refs/remotes/origin/` stays, such as `origin/pr/7` after `git fetch origin refs/pull/7/head:refs/remotes/origin/pr/7`, and so does what cannot be told: a branch that no fetch of isomorphic-jj has seen on the remote, and whose log in Git does not say where it came from. `git remote prune origin` takes all of them.
 
 **`refs`**: the result has only these branches then, and nothing is pruned. Everything else is fetched all the same, unless `singleBranch` is set.
 

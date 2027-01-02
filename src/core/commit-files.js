@@ -60,6 +60,9 @@ function withoutCarriageReturns(bytes) {
   return bytes.filter((byte) => byte !== 13);
 }
 
+/** In the `cache` of read(). */
+const BLOBS = Symbol('blobs');
+
 export class CommitFiles {
   /**
    * @param {object} parts
@@ -200,25 +203,35 @@ export class CommitFiles {
    * from its Git commit.
    *
    * @param {string} commitId
+   * @param {Record<string|symbol, any>} [cache] - The same one for several commits: what
+   *   they have in common is read once
    * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[], gitTree: string, gitParents: string[], importedParents: string[], importedCommit: string }>}
    */
-  async read(commitId) {
-    const { tree, parents, files } = await this.backend.readCommitFiles(commitId);
+  async read(commitId, cache = {}) {
+    /** @type {Map<string, { entry: string, size: number }>} */
+    const blobs = (cache[BLOBS] ??= new Map());
+    const { tree, parents, files } = await this.backend.readCommitFiles(commitId, cache);
     /** @type {Record<string, string>} */
     const fileSnapshot = {};
     const executables = [];
     let inlineSize = 0;
     for (const [filePath, { oid, mode }] of files) {
       if (mode === SUBMODULE) continue;
-      const { data } = await this.backend.getObject(oid);
       if (mode === '120000') {
+        const { data } = await this.backend.getObject(oid, cache);
         fileSnapshot[filePath] = linkEntry(utf8Decode(data));
         continue;
       }
-      fileSnapshot[filePath] = await this.contents.encode(data, {
-        inline: inlineSize < MAX_INLINE_TOTAL,
-      });
-      inlineSize += data.length;
+      const inline = inlineSize < MAX_INLINE_TOTAL;
+      const key = `${oid} ${inline}`;
+      let blob = blobs.get(key);
+      if (!blob) {
+        const { data } = await this.backend.getObject(oid, cache);
+        blob = { entry: await this.contents.encode(data, { inline }), size: data.length };
+        blobs.set(key, blob);
+      }
+      fileSnapshot[filePath] = blob.entry;
+      inlineSize += blob.size;
       if (mode === EXECUTABLE) executables.push(filePath);
     }
     return {

@@ -24,7 +24,7 @@ import { JJError } from '../utils/errors.js';
  * @typedef {object} ChangeGraph
  * @property {() => Promise<any>} load
  * @property {() => any[]} getAll
- * @property {(id: string) => Promise<any>} getChange
+ * @property {(id: string, cache?: object) => Promise<any>} getChange
  * @property {(id: string) => string[]} getParents
  * @property {(id: string) => string[]} getChildren
  */
@@ -1715,8 +1715,9 @@ export class RevsetEngine {
     await this.graph.load();
 
     const changes = [];
+    const cache = {};
     for (const changeId of changeIds) {
-      const change = await this.graph.getChange(changeId);
+      const change = await this.graph.getChange(changeId, cache);
       if (change) {
         changes.push(change);
       }
@@ -2067,9 +2068,10 @@ export class RevsetEngine {
     await this.graph.load();
 
     const parents = new Set();
+    const cache = {};
 
     for (const changeId of changeIds) {
-      const change = await this.graph.getChange(changeId);
+      const change = await this.graph.getChange(changeId, cache);
       if (change && change.parents) {
         for (const parent of change.parents) {
           parents.add(parent);

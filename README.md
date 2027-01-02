@@ -755,7 +755,7 @@ await jj.bookmark.set({ name: 'feature-x', target: status.workingCopy.changeId }
 await jj.git.export(); // makes the bookmark a Git branch
 await jj.remote.push({ remote: 'origin', refs: ['feature-x'] });
 
-// List bookmarks
+// List bookmarks. With { allRemotes: true }, also those such as origin/main
 const bookmarks = await jj.bookmark.list();
 ```
 

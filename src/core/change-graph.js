@@ -59,7 +59,7 @@ export class ChangeGraph {
     this.mustNotSave = null;
     /**
      * Reads a change that is not in the graph: a commit that a remote has a branch at.
-     * @type {(changeId: string) => Promise<any>}
+     * @type {(changeId: string, cache?: object) => Promise<any>}
      */
     this.findElsewhere = async () => null;
     /** What it found. log() does not show them, and they are not saved. @type {Map<string, any>} */
@@ -286,13 +286,14 @@ export class ChangeGraph {
    * Get a change by ID
    *
    * @param {string} changeId - Change ID
+   * @param {object} [cache] - The same one for several, as for CommitFiles.read()
    * @returns {Promise<Record<string, any>|null>} Change object or null if not found
    */
-  async getChange(changeId) {
+  async getChange(changeId, cache) {
     validateChangeId(changeId);
     const known = this.nodes.get(changeId) || this.elsewhere.get(changeId);
     if (known) return known;
-    const found = await this.findElsewhere(changeId);
+    const found = await this.findElsewhere(changeId, cache);
     if (!found) return null;
     if (this.elsewhere.size >= 256) this.elsewhere.clear();
     this.elsewhere.set(changeId, found);

@@ -838,6 +838,14 @@ export interface RemoteSetUrlArgs {
 }
 
 /**
+ * Bookmark list arguments
+ */
+export interface BookmarkListArgs {
+  /** Also those of remotes, such as `origin/main`. Default: false */
+  allRemotes?: boolean;
+}
+
+/**
  * Remote fetch arguments
  */
 export interface RemoteFetchArgs {
@@ -1650,7 +1658,7 @@ export interface JJ extends EventTarget {
 
   // Bookmarks
   bookmark: {
-    list(): Promise<Bookmark[]>;
+    list(args?: BookmarkListArgs): Promise<Bookmark[]>;
     set(args: BookmarkSetArgs): Promise<{ name: string; changeId: ChangeID }>;
     create(args: BookmarkCreateArgs): Promise<{ name: string; changeId: ChangeID }>;
     move(args: BookmarkMoveArgs): Promise<{ name: string; from: ChangeID; to: ChangeID }>;
@@ -1924,7 +1932,9 @@ export interface JJ extends EventTarget {
       revision?: ChangeID;
       target?: ChangeID;
     }): Promise<{ name: string; changeId: ChangeID; updated: boolean }>;
-    list(args?: { pattern?: string }): Promise<
+    list(args?: {
+      pattern?: string;
+    }): Promise<
       Array<{ name: string; changeId: ChangeID; tracking?: { remote: string; ref: string } }>
     >;
     delete(args: { name: string }): Promise<{ deleted: string }>;

@@ -64,7 +64,9 @@ const local = async () =>
   );
 const remote = async () =>
   Object.fromEntries(
-    (await jj.bookmark.list()).filter((b) => b.remote).map((b) => [b.name, b.commitId])
+    (await jj.bookmark.list({ allRemotes: true }))
+      .filter((b) => b.remote)
+      .map((b) => [b.name, b.commitId])
   );
 const commitOf = async (changeId) => (await jj.show({ change: changeId })).commitId;
 const read = (file) => fs.readFileSync(path.join(copy(), file), 'utf8');
@@ -284,6 +286,32 @@ describe('git.fetch()', () => {
   });
 });
 
+it('remote_branches() reads what the branches have in common once', async () => {
+  for (let i = 0; i < 20; i++) fs.writeFileSync(path.join(source(), `${i}.txt`), `${i}`);
+  const branches = ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'];
+  for (const name of branches) push(name, `of-${name}.txt`, name, 'main');
+  fetchWithGit();
+  run(copy(), 'repack', '-adq');
+  await jj.git.import();
+
+  let reads = 0;
+  const promises = Object.create(fs.promises, {
+    readFile: {
+      value: (file, ...rest) => {
+        if (String(file).endsWith('.idx')) reads++;
+        return fs.promises.readFile(file, ...rest);
+      },
+    },
+  });
+  const counted = await createJJ({ fs: { ...fs, promises }, dir: copy(), git });
+  await counted.log({ revset: 'b1@origin' });
+  const one = reads;
+  const all = await counted.log({ revset: 'remote_branches("origin/b*")' });
+  expect(all.map(({ description }) => description.slice(0, 2)).sort()).toEqual(branches);
+  expect(Object.keys(all[0].fileSnapshot)).toContain('19.txt');
+  expect(reads - one).toBeLessThanOrEqual(one);
+});
+
 describe('a bookmark that tracks one', () => {
   beforeEach(async () => {
     await jj.bookmark.track({ name: 'main', remote: 'origin' });
@@ -383,6 +411,134 @@ describe('a bookmark that tracks one', () => {
     expect(moved).toEqual(['main']);
     expect(await commitOf((await local()).main)).toBe(next);
     expect((await remote())['origin/main']).toBe(next);
+  });
+});
+
+describe('a commit made with Git on a branch whose bookmark tracks a remote', () => {
+  /** With Git, in the clone. */
+  const commit = (branch, file = 'mine.txt') => {
+    const back = run(copy(), 'symbolic-ref', '--short', 'HEAD');
+    if (branch !== back) run(copy(), 'switch', '-q', branch);
+    fs.writeFileSync(path.join(copy(), file), 'mine');
+    run(copy(), 'add', file);
+    run(copy(), 'commit', '-qm', 'with Git');
+    const made = run(copy(), 'rev-parse', 'HEAD');
+    if (branch !== back) run(copy(), 'switch', '-q', back);
+    return made;
+  };
+  const isOnBranch = (branch, commitId) =>
+    spawnSync('git', ['merge-base', '--is-ancestor', commitId, branch], { cwd: copy(), env })
+      .status === 0;
+  const tracked = async (...names) => {
+    for (const name of names) await jj.bookmark.track({ name, remote: 'origin' });
+  };
+  beforeEach(async () => {
+    push('other', 'o.txt', 'o', 'main');
+    await jj.git.fetch({ remote: 'origin' });
+    run(copy(), 'branch', '-q', 'other', 'origin/other');
+  });
+
+  it.each([
+    ['main', true],
+    ['main', false],
+    ['other', true],
+    ['other', false],
+  ])('stays on %s, git.import() before: %s', async (name, isImported) => {
+    if (isImported) await jj.git.import();
+    await tracked('main', 'other');
+    const mine = commit(name);
+    const theirs = push(name, 'b.txt', 'b');
+    const result = await jj.git.fetch({ remote: 'origin' });
+    expect(result.diverged).toEqual([name]);
+    expect(result).not.toHaveProperty('moved');
+    await jj.git.export();
+    expect(isOnBranch(name, mine)).toBe(true);
+    await jj.git.import();
+    expect(await commitOf((await local())[name])).toBe(mine);
+    expect(await named('all()')).toContain(mine);
+    expect(await named(`${name}@origin`)).toEqual([theirs]);
+    await jj.git.export();
+    expect(isOnBranch(name, mine)).toBe(true);
+    // And it can be merged.
+    await jj.new({ parents: [name, `${name}@origin`] });
+    expect([read('mine.txt'), read('b.txt')]).toEqual(['mine', 'b']);
+  });
+
+  it.each(['main', 'other'])('stays on %s when it comes after the fetch', async (name) => {
+    await jj.git.import();
+    await tracked('main', 'other');
+    push(name, 'b.txt', 'b');
+    expect((await jj.git.fetch({ remote: 'origin' })).moved).toEqual([name]);
+    const mine = commit(name);
+    const { left } = await jj.git.export();
+    expect(left).toMatchObject([{ ref: `refs/heads/${name}`, commitId: mine }]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('git.import()'));
+    expect(isOnBranch(name, mine)).toBe(true);
+    await jj.git.import();
+    expect(await commitOf((await local())[name])).toBe(mine);
+  });
+
+  it('stays when undo() took the bookmark back', async () => {
+    await tracked('other');
+    push('other', 'b.txt', 'b');
+    await jj.git.fetch({ remote: 'origin' });
+    const mine = commit('other');
+    await jj.undo();
+    await jj.git.export();
+    expect(isOnBranch('other', mine)).toBe(true);
+  });
+
+  it('stays when the remote deleted the branch', async () => {
+    await jj.git.import();
+    await tracked('main', 'other');
+    const mine = commit('other');
+    run(bare(), 'branch', '-D', 'other');
+    const result = await jj.git.fetch({ remote: 'origin' });
+    expect(result.diverged).toEqual(['other']);
+    expect(result).not.toHaveProperty('deleted');
+    expect((await jj.git.import()).imported).toContain('other');
+    expect(await commitOf((await local()).other)).toBe(mine);
+
+    // And when it comes after that.
+    push('third', 't.txt', 't', 'main');
+    await jj.git.fetch({ remote: 'origin' });
+    await tracked('third');
+    await jj.git.export();
+    run(bare(), 'branch', '-D', 'third');
+    expect((await jj.git.fetch({ remote: 'origin' })).deleted).toEqual(['third']);
+    const late = commit('third', 'late.txt');
+    await jj.git.import();
+    expect(await commitOf((await local()).third)).toBe(late);
+  });
+
+  it('stays when bookmark.track() comes after it', async () => {
+    const mine = commit('other');
+    await tracked('other');
+    expect(await local()).toEqual({});
+    await jj.git.export();
+    expect(isOnBranch('other', mine)).toBe(true);
+    await jj.git.import();
+    expect(await commitOf((await local()).other)).toBe(mine);
+  });
+
+  it('does not hinder branches that are only behind, or at work that was done here', async () => {
+    await tracked('main');
+    await jj.write({ path: 'here.txt', data: 'here' });
+    await jj.describe({ message: 'here' });
+    const next = push('main', 'b.txt', 'b');
+    expect((await jj.git.fetch({ remote: 'origin' })).moved).toEqual(['main']);
+    expect(await commitOf((await local()).main)).toBe(next);
+    push('other', 'b.txt', 'b');
+    const newest = push('other', 'b.txt', 'b2');
+    fetchWithGit();
+    await jj.git.import();
+    await jj.bookmark.delete({ name: 'other' });
+    await tracked('other');
+    expect(await commitOf((await local()).other)).toBe(newest);
+    await jj.git.import();
+    expect(await commitOf((await local()).other)).toBe(newest);
+    await jj.git.export();
+    expect(refs('refs/heads')['refs/heads/other']).toBe(newest);
   });
 });
 
@@ -581,10 +737,175 @@ describe('undo() of a fetch', () => {
   });
 });
 
+describe('a branch and a folder of the same name', () => {
+  const state = async () => [await remote(), refs()];
+  beforeEach(async () => {
+    push('a', 'a1.txt', '1', 'main');
+    await jj.git.fetch({ remote: 'origin' });
+  });
+  const swap = (from, to) => {
+    run(bare(), 'branch', '-D', from);
+    run(source(), 'switch', '-q', 'main');
+    run(source(), 'branch', '-D', from);
+    return push(to, 'a2.txt', '2', 'main');
+  };
+
+  it.each([false, true])('take turns, with packed refs: %s', async (isPacked) => {
+    const pack = () => isPacked && run(copy(), 'pack-refs', '--all');
+    const states = [await state()];
+    for (const [from, to] of [
+      ['a', 'a/b/c'],
+      ['a/b/c', 'a'],
+      ['a', 'a/b'],
+    ]) {
+      pack();
+      const tip = swap(from, to);
+      const { prunedRefs } = await jj.git.fetch({ remote: 'origin' });
+      expect(prunedRefs).toEqual([`refs/remotes/origin/${from}`]);
+      states.push(await state());
+      expect(states.at(-1)[0]).toEqual({
+        [`origin/${to}`]: tip,
+        'origin/main': expect.any(String),
+      });
+      expect(run(copy(), 'fsck', '--no-dangling')).toBe('');
+    }
+    pack();
+    for (const i of [2, 1, 0]) {
+      expect((await jj.undo()).restoredState).not.toHaveProperty('leftRefs');
+      expect(await state()).toEqual(states[i]);
+    }
+    for (const i of [1, 2, 3]) {
+      await jj.redo();
+      expect(await state()).toEqual(states[i]);
+    }
+  });
+
+  it('do so with `refs` too, and with an empty folder that somebody left', async () => {
+    swap('a', 'a/b');
+    await jj.git.fetch({ remote: 'origin', refs: ['a/b'] });
+    expect(Object.keys(refs())).toEqual(['refs/remotes/origin/a/b', 'refs/remotes/origin/main']);
+    fs.mkdirSync(path.join(copy(), '.git/refs/remotes/origin/x/y'), { recursive: true });
+    const tip = push('x', 'x.txt', 'x', 'main');
+    await jj.git.fetch({ remote: 'origin' });
+    expect((await remote())['origin/x']).toBe(tip);
+  });
+
+  it('do not stop undo() when Git made one since', async () => {
+    const before = (await remote())['origin/main'];
+    push('main', 'b.txt', 'b');
+    run(bare(), 'branch', '-D', 'a');
+    await jj.git.fetch({ remote: 'origin' });
+    run(copy(), 'update-ref', 'refs/remotes/origin/a/b', 'HEAD');
+    const { restoredState } = await jj.undo();
+    expect(restoredState.leftRefs).toEqual([{ ref: 'refs/remotes/origin/a', commitId: null }]);
+    expect(Object.keys(refs())).toEqual(['refs/remotes/origin/a/b', 'refs/remotes/origin/main']);
+    expect(refs()['refs/remotes/origin/main']).toBe(before);
+    await jj.undo(); // the one before it
+  });
+});
+
+describe('what git.fetch() prunes', () => {
+  it('is no ref that came from something else than a branch', async () => {
+    const tip = run(bare(), 'rev-parse', 'main');
+    run(bare(), 'update-ref', 'refs/pull/7/head', 'main');
+    run(copy(), 'fetch', '-q', bare(), 'refs/pull/7/head:refs/remotes/origin/pr/7');
+    run(copy(), 'update-ref', 'refs/remotes/origin/own', 'HEAD');
+    for (const branch of ['by-clone', 'by-git', 'by-us']) run(source(), 'branch', branch, 'main');
+    run(source(), 'push', '-q', bare(), 'by-git');
+    fetchWithGit();
+    run(source(), 'push', '-q', bare(), 'by-us');
+    await jj.git.fetch({ remote: 'origin' });
+    run(bare(), 'branch', '-D', 'by-git', 'by-us');
+    await jj.git.fetch({ remote: 'origin' });
+    const kept = { 'origin/main': tip, 'origin/own': tip, 'origin/pr/7': tip };
+    expect(await remote()).toEqual(kept);
+
+    // Also after a rename, which leaves the logs of Git behind.
+    await jj.git.remote.rename({ oldName: 'origin', newName: 'up' });
+    await jj.git.fetch({ remote: 'up' });
+    expect(Object.keys(await remote())).toEqual(['up/main', 'up/own', 'up/pr/7']);
+  });
+
+  it('is a branch that Git fetched and isomorphic-jj never saw on the remote', async () => {
+    push('by-git', 'c.txt', 'c', 'main');
+    fetchWithGit();
+    await jj.git.import();
+    run(bare(), 'branch', '-D', 'by-git');
+    const { prunedRefs } = await jj.git.fetch({ remote: 'origin' });
+    expect(prunedRefs).toEqual(['refs/remotes/origin/by-git']);
+  });
+
+  it('is nothing that the refspec of the remote leaves out', async () => {
+    push('fix', 'c.txt', 'c', 'main');
+    await jj.git.fetch({ remote: 'origin' });
+    run(copy(), 'config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+    const main = push('main', 'b.txt', 'b');
+    expect(await jj.git.fetch({ remote: 'origin' })).not.toHaveProperty('prunedRefs');
+    expect(Object.keys(refs())).toEqual(['refs/remotes/origin/fix', 'refs/remotes/origin/main']);
+    expect((await remote())['origin/main']).toBe(main);
+  });
+});
+
+describe('bookmark.list()', () => {
+  it('has those of remotes only with `allRemotes`, as in jj', async () => {
+    await jj.bookmark.track({ name: 'main', remote: 'origin' });
+    expect((await jj.bookmark.list()).map(({ name }) => name)).toEqual(['main']);
+    expect((await jj.bookmark.list({ allRemotes: true })).map(({ name }) => name)).toEqual([
+      'main',
+      'origin/main',
+    ]);
+    for (const { name } of await jj.bookmark.list()) await jj.bookmark.delete({ name });
+    expect(await jj.bookmark.list()).toEqual([]);
+  });
+});
+
+describe('a fetch that was killed', () => {
+  it('is caught up with by the next one, wherever it stopped', async () => {
+    await jj.bookmark.track({ name: 'main', remote: 'origin' });
+    push('gone', 'c.txt', 'c', 'main');
+    await jj.git.fetch({ remote: 'origin' });
+    await jj.bookmark.track({ name: 'gone', remote: 'origin' });
+    const next = push('main', 'b.txt', 'b');
+    run(bare(), 'branch', '-D', 'gone');
+    const start = path.join(base, 'start');
+    fs.cpSync(copy(), start, { recursive: true });
+
+    let isDone = false;
+    for (let steps = 0; !isDone; steps++) {
+      const dir = path.join(base, `killed-${steps}`);
+      fs.cpSync(start, dir, { recursive: true });
+      let left = steps;
+      const promises = Object.create(fs.promises);
+      for (const command of ['writeFile', 'rename', 'unlink']) {
+        promises[command] = async (...args) => {
+          const isMetadata = /store.(remote-)?bookmarks|git_refs|refs.remotes/.test(
+            args.slice(0, 2).join(' ')
+          );
+          if (isMetadata && left-- <= 0) throw Object.assign(new Error('killed'), { code: 'EIO' });
+          return fs.promises[command](...args);
+        };
+      }
+      const killed = await createJJ({ fs: { ...fs, promises }, dir, git, http });
+      isDone = await killed.git.fetch({ remote: 'origin' }).then(
+        () => true,
+        () => false
+      );
+      const after = await open(dir);
+      await after.git.fetch({ remote: 'origin' });
+      const list = await after.bookmark.list({ allRemotes: true });
+      expect(list.map(({ name }) => name)).toEqual(['main', 'origin/main']);
+      expect((await after.show({ change: 'main' })).commitId).toBe(next);
+      expect(list[1].commitId).toBe(next);
+      fs.rmSync(dir, { recursive: true });
+      expect(steps).toBeLessThan(40);
+    }
+  });
+});
+
 describe('git.remote', () => {
   it('takes the bookmarks along, and undo() brings them back', async () => {
     await jj.bookmark.track({ name: 'main', remote: 'origin' });
-    const before = [await remote(), refs(), await jj.bookmark.list()];
+    const before = [await remote(), refs(), await jj.bookmark.list({ allRemotes: true })];
     const tip = before[0]['origin/main'];
     await jj.git.remote.rename({ oldName: 'origin', newName: 'upstream' });
     expect(await remote()).toEqual({ 'upstream/main': tip });
@@ -594,13 +915,75 @@ describe('git.remote', () => {
     expect(await remote()).toEqual({ 'upstream/main': next });
     await jj.undo();
     await jj.undo();
-    expect([await remote(), refs(), await jj.bookmark.list()]).toEqual(before);
+    expect([await remote(), refs(), await jj.bookmark.list({ allRemotes: true })]).toEqual(before);
 
     await jj.git.remote.remove({ name: 'origin' });
     expect([await remote(), refs()]).toEqual([{}, {}]);
+    expect(run(copy(), 'fsck', '--no-dangling')).toBe('');
     expect(Object.keys(await local())).toEqual(['main']);
     await jj.undo();
-    expect([await remote(), refs(), await jj.bookmark.list()]).toEqual(before);
+    expect([await remote(), refs(), await jj.bookmark.list({ allRemotes: true })]).toEqual(before);
+  });
+
+  it('takes HEAD along, and undo() brings it back', async () => {
+    const head = (name) =>
+      spawnSync('git', ['symbolic-ref', '-q', `refs/remotes/${name}/HEAD`], { cwd: copy(), env })
+        .stdout.toString()
+        .trim();
+    const before = head('origin');
+    expect(before).toBe('refs/remotes/origin/main');
+    await jj.git.remote.rename({ oldName: 'origin', newName: 'team/up' });
+    expect([head('origin'), head('team/up')]).toEqual(['', 'refs/remotes/team/up/main']);
+    expect(run(copy(), 'fsck', '--no-dangling')).toBe('');
+    await jj.undo();
+    expect([head('origin'), head('team/up')]).toEqual([before, '']);
+    expect(run(copy(), 'fsck', '--no-dangling')).toBe('');
+    await jj.redo();
+    expect([head('origin'), head('team/up')]).toEqual(['', 'refs/remotes/team/up/main']);
+    await jj.git.remote.remove({ name: 'team/up' });
+    expect(head('team/up')).toBe('');
+    expect(run(copy(), 'fsck', '--no-dangling')).toBe('');
+  });
+
+  it('keeps the old one when the new name cannot be one', async () => {
+    await jj.git.remote.add({ name: 'taken', url });
+    const before = [await jj.git.remote.list(), await remote(), refs()];
+    for (const newName of ['a..b', 'with space', 'taken']) {
+      await expect(jj.git.remote.rename({ oldName: 'origin', newName })).rejects.toThrow();
+      expect([await jj.git.remote.list(), await remote(), refs()]).toEqual(before);
+    }
+  });
+
+  it('can have any name that Git allows', async () => {
+    const own = Object.getOwnPropertyNames(Object.prototype);
+    const main = (await remote())['origin/main'];
+    for (const name of ['__proto__', 'constructor']) {
+      await jj.git.remote.add({ name, url });
+      await jj.git.fetch({ remote: name });
+      expect(await named(`main@${name}`)).toEqual([main]);
+      await jj.git.fetch({ remote: name });
+      jj = await open();
+      expect(await named(`main@${name}`)).toEqual([main]);
+      await jj.undo();
+      await jj.undo();
+      expect(await remote()).toEqual({ 'origin/main': main });
+      await jj.redo();
+      expect(await named(`${name}/main`)).toEqual([main]);
+      const past = await jj.operations.at({ operation: (await jj.operations.list()).at(-1).id });
+      await expect(past.log({ revset: `main@${name}` })).rejects.toThrow('main@');
+      await jj.git.remote.remove({ name });
+    }
+    for (const name of ['__proto__', 'constructor']) {
+      push(name, 'p.txt', name, 'main');
+      await jj.git.fetch({ remote: 'origin' });
+      await jj.bookmark.track({ name, remote: 'origin' });
+      const next = push(name, 'p.txt', 'next');
+      expect((await jj.git.fetch({ remote: 'origin' })).moved).toEqual([name]);
+      expect(await named(name)).toEqual([next]);
+      await jj.git.export();
+      expect(refs('refs/heads')[`refs/heads/${name}`]).toBe(next);
+    }
+    expect(Object.getOwnPropertyNames(Object.prototype)).toEqual(own);
   });
 });
 
@@ -622,7 +1005,9 @@ const hasJj = spawnSync('jj', ['--version']).status === 0;
       .sort();
   const here = async () => {
     const all = [];
-    for (const { name, remote: from, changeId, commitId } of await jj.bookmark.list()) {
+    for (const { name, remote: from, changeId, commitId } of await jj.bookmark.list({
+      allRemotes: true,
+    })) {
       const bare = from ? name.slice(from.length + 1) : name;
       all.push(`${bare}@${from ?? ''} ${commitId ?? (await commitOf(changeId))}`);
     }

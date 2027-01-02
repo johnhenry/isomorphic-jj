@@ -13,8 +13,19 @@ export const REMOTE_BOOKMARKS_PATH = 'repo/store/remote-bookmarks.json';
 /**
  * Where a branch of a remote was at the last fetch, push or import.
  *
- * @typedef {{ changeId: string, commitId: string }} RemoteBookmark
+ * @typedef {{ changeId: string, commitId: string, isBranch?: boolean }} RemoteBookmark
+ *   `isBranch`: a fetch saw it on the remote. false when Git put something else there
  */
+
+/**
+ * @param {Record<string, any>|null|undefined} [data]
+ * @returns {Record<string, any>} A copy for names that somebody chose. `__proto__` is one of them
+ */
+export const withoutPrototype = (data) => {
+  const copy = Object.create(null);
+  for (const [name, value] of Object.entries(data || {})) copy[name] = value;
+  return copy;
+};
 
 export class BookmarkStore {
   /**
@@ -25,11 +36,13 @@ export class BookmarkStore {
     this.local = new Map();
     this.remote = new Map(); // remote → (bookmark → changeId)
     /** @type {Record<string, any>} */
-    this.tracking = {}; // bookmark → { remote, ref } tracking info (v0.35.0)
+    this.tracking = Object.create(null); // bookmark → { remote, ref } tracking info (v0.35.0)
     /** From Git: remote → (branch → where it is). @type {Map<string, Map<string, RemoteBookmark>>} */
     this.fetched = new Map();
+    /** By the IDs that one can have, see findFetched(). @type {Map<string, RemoteBookmark>|null} */
+    this.fetchedById = null;
     /** What setFetched() replaced since the last takeReplaced(). @type {Record<string, any>} */
-    this.replaced = {};
+    this.replaced = Object.create(null);
     /** The change of such a commit now. @type {(bookmark: RemoteBookmark) => string} */
     this.idOf = ({ changeId }) => changeId;
   }
@@ -45,14 +58,22 @@ export class BookmarkStore {
    */
   setFetched(remote, name, bookmark, ref) {
     const was = this.fetched.get(remote)?.get(name) ?? null;
-    if (ref !== undefined) {
-      const replaced = (this.replaced[remote] ??= Object.create(null));
-      replaced[name] ??= { was, ref };
-    }
+    this.fetchedById = null;
+    if (ref !== undefined) this.keepReplaced(remote, name, { was, ref });
     if (bookmark) {
       if (!this.fetched.has(remote)) this.fetched.set(remote, new Map());
       this.fetched.get(remote)?.set(name, bookmark);
     } else this.fetched.get(remote)?.delete(name);
+  }
+
+  /**
+   * @param {string} remote
+   * @param {string} name - A branch, or `HEAD`, which is no bookmark
+   * @param {{ was: RemoteBookmark|null, ref: string|null }} before - For undo()
+   */
+  keepReplaced(remote, name, before) {
+    const replaced = (this.replaced[remote] ??= Object.create(null));
+    replaced[name] ??= before;
   }
 
   async saveFetched() {
@@ -65,18 +86,37 @@ export class BookmarkStore {
   /** @returns {Record<string, Record<string, { was: RemoteBookmark|null, ref: string|null }>>} */
   takeReplaced() {
     const { replaced } = this;
-    this.replaced = {};
+    this.replaced = Object.create(null);
     return replaced;
   }
 
   async loadFetched() {
     const data = await this.storage.read(REMOTE_BOOKMARKS_PATH);
+    this.fetchedById = null;
     this.fetched = new Map(
       Object.entries(data?.remotes || {}).map(([remote, bookmarks]) => [
         remote,
         new Map(Object.entries(bookmarks)),
       ])
     );
+  }
+
+  /**
+   * @param {string} id - A change ID
+   * @param {(commitId: string) => string} otherIdOf - The other ID that idOf() can give
+   * @returns {RemoteBookmark|undefined} One at that change
+   */
+  findFetched(id, otherIdOf) {
+    if (!this.fetchedById) {
+      this.fetchedById = new Map();
+      for (const bookmarks of this.fetched.values()) {
+        for (const bookmark of bookmarks.values()) {
+          this.fetchedById.set(bookmark.changeId, bookmark);
+          this.fetchedById.set(otherIdOf(bookmark.commitId), bookmark);
+        }
+      }
+    }
+    return this.fetchedById.get(id);
   }
 
   /**
@@ -104,6 +144,7 @@ export class BookmarkStore {
     this.local.clear();
     this.remote.clear();
     this.fetched.clear();
+    this.fetchedById = null;
     if (await this.storage.read(REMOTE_BOOKMARKS_PATH)) await this.saveFetched();
 
     await this.storage.write('repo/store/bookmarks.json', {
@@ -139,7 +180,7 @@ export class BookmarkStore {
 
     this.local.clear();
     this.remote.clear();
-    this.tracking = data.tracked || {}; // Load tracking info (v0.35.0)
+    this.tracking = withoutPrototype(data.tracked); // Load tracking info (v0.35.0)
 
     // Load local bookmarks
     for (const [name, target] of Object.entries(data.local)) {
@@ -161,20 +202,10 @@ export class BookmarkStore {
    * Save bookmarks to storage
    */
   async save() {
-    /** @type {Record<string, any>} */
-    const local = {};
-    for (const [name, target] of this.local.entries()) {
-      local[name] = target;
-    }
-
-    /** @type {Record<string, any>} */
-    const remote = {};
-    for (const [remoteName, bookmarks] of this.remote.entries()) {
-      remote[remoteName] = {};
-      for (const [name, target] of bookmarks.entries()) {
-        remote[remoteName][name] = target;
-      }
-    }
+    const local = Object.fromEntries(this.local);
+    const remote = Object.fromEntries(
+      [...this.remote].map(([name, bookmarks]) => [name, Object.fromEntries(bookmarks)])
+    );
 
     await this.storage.write('repo/store/bookmarks.json', {
       version: 1,
