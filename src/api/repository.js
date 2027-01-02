@@ -833,7 +833,7 @@ export async function createJJ(options) {
     if (store.fetched.size === 0) await store.loadFetched();
     for (const branches of store.fetched.values()) {
       for (const bookmark of branches.values()) {
-        if (bookmark.changeId !== changeId) continue;
+        if (![bookmark.changeId, otherIdOf(bookmark.commitId)].includes(changeId)) continue;
         // Git can have deleted it, when the ref was moved.
         if (!(await commitFiles.isThere(bookmark.commitId))) return null;
         const change = { ...(await readGitCommit(bookmark.commitId)), changeId };
@@ -843,8 +843,22 @@ export async function createJJ(options) {
     }
     return null;
   };
+  /** The ID of a commit that a remote still has, when its change was given another one here. */
+  const otherIdOf = (/** @type {string} */ commitId) => commitId.slice(0, 32);
+  /**
+   * @param {{ nodes: Map<string, any> }} graph
+   * @returns {(bookmark: import('../core/bookmark-store.js').RemoteBookmark) => string}
+   */
+  const idsIn =
+    ({ nodes }) =>
+    ({ changeId, commitId }) => {
+      const known = baseGraph.findByCommitId(commitId);
+      if (known && nodes.get(known)?.commitId === commitId) return known;
+      const isOther = nodes.has(changeId) && nodes.get(changeId).commitId !== commitId;
+      return isOther ? otherIdOf(commitId) : changeId;
+    };
   baseGraph.findElsewhere = findInRemotes(bookmarks);
-  bookmarks.idOf = ({ changeId, commitId }) => baseGraph.findByCommitId(commitId) || changeId;
+  bookmarks.idOf = idsIn(baseGraph);
 
   /**
    * Helper to get user info for oplog operations
@@ -5068,10 +5082,7 @@ export async function createJJ(options) {
       })
     );
     past.findElsewhere = findInRemotes(pastBookmarks);
-    pastBookmarks.idOf = ({ changeId, commitId }) => {
-      const id = baseGraph.findByCommitId(commitId);
-      return id && past.nodes.has(id) ? id : changeId;
-    };
+    pastBookmarks.idOf = idsIn(past);
     const pastTags = new TagStore(fs, `${dir}/.jj`);
     const tagsThen = stateBefore[TAGS_PATH];
     if (tagsThen) {

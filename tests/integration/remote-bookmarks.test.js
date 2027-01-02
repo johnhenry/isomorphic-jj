@@ -231,6 +231,7 @@ describe('git.fetch()', () => {
     expect(await remote()).toEqual({ 'origin/main': main, 'origin/fix': fix });
     expect(await named('all()')).toEqual(before);
     expect(await named('fix@origin')).toEqual([fix]);
+    expect((await named('remote_branches("origin/*")')).sort()).toEqual([main, fix].sort());
     expect(await named('all()')).toEqual(before);
     expect((await jj.show({ change: 'fix@origin' })).description).toBe('fix: c.txt');
     expect(await jj.read({ path: 'c.txt', changeId: 'origin/fix', encoding: 'utf-8' })).toBe('c');
@@ -348,6 +349,24 @@ describe('a bookmark that tracks one', () => {
     expect(await local()).not.toHaveProperty('one');
     // The commit is still there.
     expect((await jj.show({ change: one })).description).toBe('one: b.txt');
+  });
+
+  it('was moved when the user changed its commit, and the remote still has the old one', async () => {
+    const tip = run(source(), 'rev-parse', 'main');
+    await jj.edit({ changeId: 'main' });
+    await jj.write({ path: 'a.txt', data: 'better' });
+    await jj.describe({ message: 'better' });
+    const { main } = await local();
+    expect(await commitOf(main)).not.toBe(tip);
+    expect(await named('main@origin')).toEqual([tip]);
+    expect((await jj.show({ change: 'main@origin' })).description).toBe('c3');
+    push('main', 'b.txt', 'b');
+    expect((await jj.git.fetch({ remote: 'origin' })).diverged).toEqual(['main']);
+    expect((await local()).main).toBe(main);
+    // Both are on top of the commit before it.
+    const { conflicts } = await jj.merge({ source: 'main@origin' });
+    expect(conflicts.map(({ path: file }) => file)).toEqual(['a.txt']);
+    expect(read('b.txt')).toBe('b');
   });
 
   it('stays deleted when the user deleted it', async () => {
