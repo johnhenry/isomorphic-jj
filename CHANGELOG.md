@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.6.1 — 2027-01-02 — Who waits longest for a repository goes first
 
 ### Fixed
 
