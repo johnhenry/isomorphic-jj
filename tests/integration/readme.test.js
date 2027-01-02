@@ -369,9 +369,12 @@ describe('README examples', () => {
     expect(count(cases)).toEqual(count(blocks));
   });
 
+  // Some make nine repositories, with more than 200 calls in total. That takes 12 to 29 s on a
+  // Windows runner, and twice it took more than the usual 30 s.
+  const LIMIT = 120000;
   for (const [heading, list] of Object.entries(cases)) {
     list.forEach((check, index) => {
-      test(`${heading} (${index + 1})`, () => check(blocks[heading][index]));
+      test(`${heading} (${index + 1})`, () => check(blocks[heading][index]), LIMIT);
     });
   }
 });

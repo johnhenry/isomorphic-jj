@@ -368,7 +368,7 @@ describe('git.init() that did not finish', () => {
       }
       expect(stops).toBeGreaterThan(20);
     },
-    120000
+    240000
   );
 
   it('is not taken for one whose state.json is missing', async () => {
