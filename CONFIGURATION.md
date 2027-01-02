@@ -183,7 +183,7 @@ Get a configuration value.
 **Parameters:**
 - `name` (string) - Config key in dot notation (e.g., `'user.name'`)
 
-**Returns:** The config value or `null` if not found
+**Returns:** The config value, or `undefined` when it is not set
 
 **Example:**
 
