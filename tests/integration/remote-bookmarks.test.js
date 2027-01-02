@@ -424,6 +424,8 @@ describe('a bookmark that tracks one', () => {
 });
 
 describe('the branch that is checked out', () => {
+  // No file is executable on disk there.
+  const onWindows = process.platform === 'win32';
   // Without the .gitignore that git.init() made.
   const status = () => run(copy(), 'status', '--porcelain', '--', '.', ':!.gitignore');
   const inNextCommit = () => {
@@ -441,13 +443,13 @@ describe('the branch that is checked out', () => {
     fs.writeFileSync(at('run.sh'), '#!/bin/sh');
     fs.writeFileSync(at('a.txt'), 'theirs\n');
     run(source(), 'add', '.');
-    run(source(), 'update-index', '--chmod=+x', 'run.sh');
+    if (!onWindows) run(source(), 'update-index', '--chmod=+x', 'run.sh');
     run(source(), 'rm', '-q', 'gone.txt');
     run(source(), 'commit', '-qm', 'theirs');
     run(source(), 'push', '-q', '-f', bare(), 'HEAD:main');
     return run(source(), 'rev-parse', 'HEAD');
   };
-  const all = ['100644 a.txt', '100644 g', '100755 run.sh', '100644 z.txt'];
+  const all = ['100644 a.txt', '100644 g', `${onWindows ? 100644 : 100755} run.sh`, '100644 z.txt'];
   const main = () => run(copy(), 'rev-parse', 'main');
   let was;
   beforeEach(async () => {
