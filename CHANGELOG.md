@@ -14,7 +14,8 @@
   remote, unless you moved it too. Before, `track()` only kept a note. It now also makes the local bookmark
   when there is none. Other bookmarks stay where they are. So does one whose branch in Git has a commit that
   was made with Git and that `git.import()` has not seen: the result names it in `diverged`.
-- `git.export()` leaves a branch alone that got a commit with Git after `git.fetch()` moved its bookmark.
+- `git.export()` leaves a branch alone that has commits which the remote never had, when `git.fetch()` moved
+  its bookmark. It names the branch in `left`, as before for other branches.
 - `git.remote.remove()` and `git.remote.rename()` take the `refs/remotes` of that remote along, as Git does.
 - `merge()` starts from the nearest common commit in the history in Git. `base` in the result is the ID of a
   commit when that is no change in `log()`.
@@ -34,6 +35,7 @@
 
 ### Fixed
 
+- After `undo()` of `git.import()`, `git.export()` took the commits off their branch that the import had found.
 - `git.remote.rename()` checks the new name first. With one that cannot be a name, the old remote was gone.
   It also throws `REMOTE_EXISTS` when there is a remote of that name with the same URL.
 - `git.fetch()` goes on when the remote has a branch `a` now in place of `a/b`, or the other way round.

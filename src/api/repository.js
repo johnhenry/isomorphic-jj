@@ -885,8 +885,39 @@ export async function createJJ(options) {
       (now && (await gitBackend.descendsFrom(now.commitId, passed)));
     if (!isKnown) return false;
     const passedTo = now ? bookmarks.idOf(now) : null;
-    branches[name] = { ...last, passed, passedTo, passedFrom: local };
+    // Nothing is lost there when the remote had it. It may have been so before an earlier fetch.
+    const isFree =
+      (last?.isFree && last.passed === passed) ||
+      Boolean(passed && was && (await isInHistory(was.commitId, passed)));
+    branches[name] = { ...last, passed, passedTo, passedFrom: local, isFree };
     return true;
+  };
+
+  /**
+   * @param {string} commitId
+   * @param {string} ancestor
+   * @returns {Promise<boolean>} Whether a commit has the other one in its history, or is the same
+   */
+  const isInHistory = async (commitId, ancestor) =>
+    commitId === ancestor || Boolean(await gitBackend.descendsFrom?.(commitId, ancestor));
+
+  /**
+   * After undo() took bookmarks back from commits that git.import() had found in Git:
+   * git.export() is not to take those off their branches, as the user did not move the bookmarks.
+   *
+   * @param {Map<string, string>} were - The local bookmarks before
+   */
+  const noteTakenBack = async (were) => {
+    const branches = await readSyncedBranches();
+    let isChanged = false;
+    for (const [name, last] of Object.entries(branches)) {
+      const now = bookmarks.local.get(name);
+      if (!now || now === were.get(name) || now === last.changeId) continue;
+      if (!last.isFound || (await wasMadeHere(last.commitId))) continue;
+      branches[name] = { ...last, passedFrom: now };
+      isChanged = true;
+    }
+    if (isChanged) await storage.write(GIT_REFS_PATH, branches);
   };
 
   /**
@@ -3711,7 +3742,9 @@ export async function createJJ(options) {
    */
   const applyGraphReversal = async (reversal) => {
     await putChanges(reversal.changeSnapshotToApply);
+    const were = new Map(bookmarks.local);
     await applyState(reversal.stateBefore);
+    await noteTakenBack(were);
 
     await conflicts.load();
     if (reversal.conflictsSnapshot !== undefined) {
@@ -8505,7 +8538,9 @@ export async function createJJ(options) {
         });
         await conflicts.load();
         const conflictsSnapshot = snapshotConflicts();
+        const were = new Map(bookmarks.local);
         await applyState(state);
+        await noteTakenBack(were);
         if (undoesConflicts) {
           const old = targetOp.conflictsSnapshot;
           conflicts.conflicts = new Map(Object.entries(old.conflicts || {}));
@@ -10765,7 +10800,7 @@ export async function createJJ(options) {
             await bookmarks.set(bookmarkName, change.changeId);
           }
           importedBookmarks.push(bookmarkName);
-          synced[bookmarkName] = { changeId: change.changeId, commitId: ref.oid };
+          synced[bookmarkName] = { changeId: change.changeId, commitId: ref.oid, isFound: true };
         }
 
         await bookmarks.save();
@@ -10855,7 +10890,10 @@ export async function createJJ(options) {
         const checkedOutAt = await gitBackend.currentBranch?.();
         const headBefore = await gitBackend.readRef?.('HEAD');
         const left = [];
+        /** @type {string[]} */
         const unexpected = [];
+        /** @type {string[]} */
+        const behind = [];
         for (const bookmark of allBookmarks) {
           const { name, changeId } = bookmark;
           const change = await graph.getChange(changeId);
@@ -10870,25 +10908,32 @@ export async function createJJ(options) {
           if ((last?.changeId === changeId || isPassed) && !forced.includes(name)) {
             // The branch that is checked out follows the working copy, the bookmark does not.
             const commitId = await gitBackend.readRef?.(refName);
+            // When the user did not move the bookmark, the branch goes forward only, or from where
+            // the remote had it. It can have commits that were made here too: the branch that is
+            // checked out follows the working copy.
             const isOwn =
               !commitId ||
-              [last.commitId, last.passed, change.commitId].includes(commitId) ||
+              commitId === change.commitId ||
+              (last.changeId === changeId && last.commitId === commitId) ||
               (await hadCommit(changeId, commitId)) ||
-              (isPassed && (await isOwnCommit(commitId)));
+              (last.passedTo === changeId && last.passed === commitId && last.isFree) ||
+              (isPassed && (await isInHistory(change.commitId, commitId)));
             if (!isOwn) {
               left.push({ ref: refName, commitId, bookmarkCommitId: change.commitId });
               const follows =
                 refName === checkedOutAt &&
                 (await graph.findChangeByCommitId(commitId)) &&
                 (await gitBackend.descendsFrom?.(commitId, change.commitId));
-              if (!follows) unexpected.push(name);
+              const isPast = last.passedTo === changeId && last.passed === commitId;
+              if (!follows) (isPast ? behind : unexpected).push(name);
               continue;
             }
           }
 
           // Update Git ref
           await gitBackend.updateRef(refName, change.commitId);
-          synced[name] = { changeId, commitId: change.commitId };
+          const isFound = last?.isFound && last.commitId === change.commitId;
+          synced[name] = { changeId, commitId: change.commitId, ...(isFound && { isFound }) };
           await storage.write(GIT_REFS_PATH, synced);
           exportedRefs.push(refName);
         }
@@ -10901,6 +10946,14 @@ export async function createJJ(options) {
             'git.export() left branches alone that have other commits than their bookmark, ' +
               `which was not moved: ${unexpected.join(', ')}. To take the bookmark there, call ` +
               'git.import(). To take the branch to the bookmark, call git.export({ force: [name] })'
+          );
+        }
+
+        if (behind.length > 0) {
+          console.warn(
+            'git.export() left branches alone that have commits which are not on the remote, ' +
+              `after git.fetch() moved their bookmark: ${behind.join(', ')}. Put your changes on ` +
+              'top with rebase(), or merge both with new({ parents }), and call bookmark.move()'
           );
         }
 
@@ -12802,12 +12855,15 @@ export async function createJJ(options) {
         await graph.load();
         const now = bookmarks.fetched.get(remote)?.get(args.name);
         const there = now && bookmarks.idOf(now);
+        let isLeft = false;
         if (there && !bookmarks.local.has(args.name) && (await graph.getChange(there))) {
           const branches = await readSyncedBranches();
           if (await passBranch(branches, args.name, { now })) {
             if (await baseGraph.adopt(there)) await baseGraph.save();
             bookmarks.local.set(args.name, there);
             await storage.write(GIT_REFS_PATH, branches);
+          } else {
+            isLeft = true;
           }
         }
         await bookmarks.save();
@@ -12826,7 +12882,16 @@ export async function createJJ(options) {
           },
         });
 
-        return { name: args.name, remote, tracking: true };
+        return {
+          name: args.name,
+          remote,
+          tracking: true,
+          ...(isLeft && {
+            suggestion:
+              `There is no local bookmark yet, as the branch ${args.name} in Git has other ` +
+              'commits. git.import() makes it there',
+          }),
+        };
       },
 
       /**
