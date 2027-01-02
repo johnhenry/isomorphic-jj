@@ -445,7 +445,7 @@ describe('when several wait', () => {
     expect(waited).toBeLessThan(12000);
   }, 120000);
 
-  it('the next one goes on soon after a process was killed, also when looking takes long', async () => {
+  it('goes on soon after a process was killed, also when looking takes long', async () => {
     const one = await createJJ({ fs: slow(), dir });
     const { child, done } = other(`
       fs.promises.rename = () => {
