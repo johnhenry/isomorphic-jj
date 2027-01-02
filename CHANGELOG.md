@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The error of `bookmark.create()` for a name that exists names `bookmark.move()`, and not `bookmark.set()`,
+  which throws too. README, API.md and the guides no longer describe what the methods do not do.
+
 ## 2.6.0 — 2027-01-02 — A killed init(), squash() or abandon() leaves nothing half done
 
 ### Deprecated

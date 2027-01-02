@@ -202,7 +202,7 @@ isomorphic-jj v1.0 now implements virtually all commonly-used JJ CLI commands:
 - **`next()` / `prev()`** - Navigate between parent/child revisions
 - **`duplicate()`** - Create copies of changes
 - **`restore()`** - Restore files from another revision
-- **`file.annotate()`** - Git-blame equivalent (line-by-line history)
+- **`file.annotate()`** - The change that the file comes from, for each line. Unlike `jj file annotate`, all lines get the same one: the nearest change that has the file
 - **`operations.show/diff/restore()`** - Advanced operation log features
 - **`remote.*`** - Convenience aliases for git operations (push, fetch, add)
 
@@ -325,15 +325,15 @@ await jj.undo();
 
 ### Understanding Working Copy vs Parent
 
-A common source of confusion: **the working copy and its parent are different changes**.
+The working copy is a change of its own, on top of its parent. `describe()` gives the working copy a description, and `new()` starts the next change on top of it.
 
 ```javascript
-// After init, you have a working copy change (with changeId)
+// The working copy is a change, with a changeId
 const status1 = await jj.status();
 console.log(status1.workingCopy.changeId);  // e.g., "abc123..."
-console.log(status1.workingCopy.description);  // "(no description set)"
+console.log(status1.workingCopy.description);  // "(root)" after init(), "(no description)" after new()
 
-// When you describe(), you're updating the PARENT change
+// describe() changes the description of the working copy
 await jj.describe({ message: 'Add feature' });
 
 // The working copy changeId is STILL the same!
@@ -351,17 +351,16 @@ console.log(status3.workingCopy.description);  // "Next change"
 
 **Key points:**
 - **Working copy IS a change** with its own `changeId` (always `@` in revsets)
-- **`describe()`** updates the parent's description, not the working copy's changeId
-- **`status()`** returns the working copy changeId (which may or may not have a description)
+- **`describe()`** changes the description of the working copy. Its `changeId` stays the same, and its parent does not change
+- **`status()`** returns the working copy, with its `changeId` and its description
 - **`new()`** creates a new working copy change and makes the previous one the parent
-- **Reading metadata immediately after write** shows working copy state, not parent state
 
 **Common pattern:**
 ```javascript
 // 1. Edit files
 await jj.write({ path: 'file.js', data: 'content' });
 
-// 2. Describe the change (updates parent)
+// 2. Describe the working copy
 await jj.describe({ message: 'Add file' });
 
 // 3. Create new working copy for next change
@@ -465,15 +464,11 @@ await jj.abandon({ changeId: experimental });  // Or specify explicit change
 await jj.unabandon({ changeId: experimental });
 
 // ✨ NEW in v1.0: rebase() - Proper JJ CLI semantics for history operations
-await jj.rebase({
-  changeId: feature,
-  newParent: updatedMain,
-  paths: ['file.js']  // Optional: only rebase specific files
-});
+// It moves the whole change, and ignores `paths`. To move some files only, split() the change first
+await jj.rebase({ changeId: feature, newParent: updatedMain });
 
 // DEPRECATED: move() for history operations (use rebase() instead)
 // move() still works but shows deprecation warning for history operations
-// move() will be file-only in v2.0
 await jj.move({ changeId: feature, newParent: updatedMain });  // Works but deprecated
 ```
 
@@ -494,7 +489,7 @@ await jj.log({ revset: 'author(alice)' });
 await jj.log({ revset: 'description(fix)' });
 
 // File-based queries
-await jj.log({ revset: 'file(*.js)' });           // commits touching JS files
+await jj.log({ revset: 'file(*.js)' });           // changes that have a JS file, also when they did not modify it
 await jj.log({ revset: 'mine()' });               // my commits
 
 // ✨ NEW in v1.0: Navigation functions
@@ -516,7 +511,7 @@ await jj.log({ revset: 'since(2025-01-01)' });    // since date
 await jj.log({ revset: 'between(2025-01-01, 2025-02-01)' }); // date range
 
 // ✨ NEW in v0.5: Graph analytics
-await jj.log({ revset: 'descendants(abc123)' });   // all descendants
+await jj.log({ revset: 'descendants(abc123)' });   // all descendants, without abc123 itself
 await jj.log({ revset: 'descendants(abc123, 2)' }); // max 2 levels deep
 await jj.log({ revset: 'common_ancestor(rev1, rev2)' }); // merge base
 await jj.log({ revset: 'range(base..tip)' });      // commits in range
@@ -524,7 +519,7 @@ await jj.log({ revset: 'diverge_point(rev1, rev2)' }); // where branches split
 await jj.log({ revset: 'connected(rev1 | rev2)' }); // both, and all changes between them
 
 // ✨ NEW in v0.5: Set operations
-await jj.log({ revset: 'last(7d) & file(*.js)' }); // recent JS changes
+await jj.log({ revset: 'last(7d) & file(*.js)' }); // recent changes that have a JS file
 await jj.log({ revset: 'mine() | author(bob)' });  // mine or Bob's
 await jj.log({ revset: 'all() ~ mine()' });        // everything except mine
 
@@ -602,7 +597,7 @@ the next command does that by itself, as in `jj`.
 cd my-repo
 git log --oneline          # See commits from JJ
 git show HEAD              # View latest change
-git branch -a              # See bookmarks as branches
+git branch -a              # See bookmarks as branches, after jj.git.export()
 git status                 # .jj directory is ignored
 ```
 
@@ -754,7 +749,8 @@ await jj.describe({ message: 'Anonymous change' });
 const status = await jj.status();
 
 // Bookmarks when pushing to remotes
-await jj.bookmark.set({ name: 'feature-x', target: status.workingCopy.changeId });
+await jj.bookmark.set({ name: 'feature-x', target: status.workingCopy.changeId }); // a new name; move() for an old one
+await jj.git.export(); // makes the bookmark a Git branch
 await jj.remote.push({ remote: 'origin', refs: ['feature-x'] });
 
 // List bookmarks
@@ -923,6 +919,7 @@ await jj.amend({ message: 'Address review comments' });
 
 // Push for review
 await jj.bookmark.set({ name: 'review/feature-x', target: changeId });
+await jj.git.export();
 await jj.remote.push({ remote: 'origin', refs: ['review/feature-x'] });
 ```
 
@@ -1058,7 +1055,6 @@ repo/
 
 ## Project Status
 
-**Current Version**: 2.0.0 (`@johnhenry/isomorphic-jj`; same library/API lineage as the old `isomorphic-jj`, which reached v1.8.0 before the rename — see the provenance note at the top of this file, and the CHANGELOG's `1.9.0` entry for how the scoped/unscoped version lineages were merged back together)
 **Test Coverage**: more than 2,900 tests
 **JJ CLI parity**: tracks Jujutsu through v0.45.1
 **Status**: Actively developed; broad JJ CLI semantic parity, used in the examples/apps in this repo and in [JJHub](#family). Not yet 1.0 in the API-stability sense (the version number is past 1.0 only because merging the scoped/unscoped lineages forced it above the unscoped side's prior ceiling, not because the API is frozen) — API surface can still shift; pin a version and read the CHANGELOG before upgrading.

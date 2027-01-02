@@ -491,6 +491,7 @@ export interface MoveChangeArgs {
   to?: ChangeID;
   /** Destination change ID (alias for newParent) */
   destination?: ChangeID;
+  /** Is ignored: the whole change moves */
   paths?: string[];
 }
 
@@ -628,6 +629,7 @@ export interface SplitArgs {
 export interface RebaseArgs {
   changeId: ChangeID;
   newParent: ChangeID;
+  /** Is ignored: the whole change moves. To move some files only, `split()` it first */
   paths?: string[];
 }
 
