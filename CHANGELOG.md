@@ -38,6 +38,8 @@
   It also throws `REMOTE_EXISTS` when there is a remote of that name with the same URL.
 - `git.fetch()` goes on when the remote has a branch `a` now in place of `a/b`, or the other way round.
 - A bookmark or a remote can have any name that Git allows. One called `__proto__` was lost.
+- Git packs a repository in the background after some commands. A method at that moment could throw
+  "Could not read packfile", as it found a pack that Git was still making.
 - `git.init()`, `git.clone()` and `git.import()` read the index of a Git pack once for a commit, and not
   again for every file in it. In a repository with 50,000 commits and 200 files, `git.init()` took 28
   seconds, and takes one now.

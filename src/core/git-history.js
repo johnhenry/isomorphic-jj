@@ -245,7 +245,8 @@ export class GitHistory {
       if (change?.commitId !== above || !follows(change)) return true;
     }
     return [...this.graph.nodes.values()].some(
-      (change) => !follows(change) && change.importedParents?.includes(commitId)
+      (change) =>
+        !change.abandoned && !follows(change) && change.importedParents?.includes(commitId)
     );
   }
 

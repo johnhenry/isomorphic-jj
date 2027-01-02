@@ -1977,6 +1977,11 @@ await jj.new({ parents: [change.changeId] });
 
 A commit from Git that others are built on can be read, and be a parent in `new()`, but not be changed: `describe()`, `edit()`, `abandon()` and the like throw `IMMUTABLE`. `duplicate()` makes a copy that can. In a shallow clone, the history ends where the clone does.
 
+Differences from `jj`, with the option too:
+
+- `jj` also keeps the commits of the main branch of the remote, of tags and of remote bookmarks that nothing tracks from being changed. Here, the newest commit of a branch can be changed.
+- Change IDs are the ones that `jj` gives these commits, except for the newest commit of a branch when it was imported without the option. That one has a random ID.
+
 With `createJJ({ followHead: true })` none of that is needed. The next major version will turn it on. When Git has moved `HEAD`, the next command first does what `jj` does:
 
 - It calls `git.import()`, and puts a new change on top of the commit that `HEAD` is at. That is an operation of its own, `follow Git HEAD to ...`.

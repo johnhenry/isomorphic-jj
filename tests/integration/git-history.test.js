@@ -113,6 +113,15 @@ it('changes the newest commit of a branch, as without the option', async () => {
   expect((await texts()).slice(1)).toEqual(['new three', 'two', 'one']);
 });
 
+it('changes an older commit when nothing is built on it any more', async () => {
+  const [{ changeId }] = await jj.log({ revset: 'description("two")' });
+  const [{ changeId: three }] = await jj.log({ revset: 'description("three")' });
+  await jj.abandon({ changeId: three });
+  await jj.describe({ change: changeId, message: 'new two' });
+  expect(await texts('::@')).toEqual(expect.arrayContaining(['new two', 'one']));
+  expect(await texts()).not.toContain('two');
+});
+
 describe('an older commit', () => {
   for (const [name, work] of Object.entries({
     'describe()': (change) => jj.describe({ change, message: 'x' }),
@@ -182,9 +191,6 @@ it('works in turns with a program that does not use the option', async () => {
   run(...user, 'merge', '-q', '--no-ff', '-m', 'merged', 'side');
   commit('four');
   await jj.git.import();
-  // The newest of a branch has an ID of its own, from git.init() and git.import().
-  const imported = ['HEAD', 'side', 'HEAD~2'].map((name) => run('rev-parse', name));
-  const idOf = (id, commitId) => (imported.includes(commitId) ? 'imported' : id);
   const theirs = fs.mkdtempSync(path.join(os.tmpdir(), 'git-history-jj-'));
   try {
     const real = (...args) =>
@@ -210,12 +216,12 @@ it('works in turns with a program that does not use the option', async () => {
         .split('\n')
         .filter(Boolean)
         .map((line) => line.replace(/0{40}/, '').split(' '))
-        .map(([id, commitId, parents]) => `${idOf(inHex(id), commitId)} ${commitId} ${parents}`);
+        .map(([id, ...rest]) => [inHex(id), ...rest].join(' '));
       const ours = await jj.log({ revset: revset.replace('exact:"two\n"', '"two"') });
       const commitOf = async (id) => (await jj.log({ revset: id }))[0].commitId;
       const actual = await Promise.all(
         ours.map(async ({ changeId, commitId, parents }) =>
-          [idOf(changeId, commitId), commitId, (await Promise.all(parents.map(commitOf))).join()].join(' ')
+          [changeId, commitId, (await Promise.all(parents.map(commitOf))).join()].join(' ')
         )
       );
       expect([revset, ...actual.sort()]).toEqual([revset, ...expected.sort()]);
@@ -223,4 +229,19 @@ it('works in turns with a program that does not use the option', async () => {
   } finally {
     fs.rmSync(theirs, { recursive: true, force: true });
   }
+});
+
+it('reads packs while Git makes another one', async () => {
+  run('repack', '-adq');
+  const packs = path.join(dir, '.git/objects/pack');
+  const idx = fs.readdirSync(packs).find((name) => name.endsWith('.idx'));
+  // As `git repack` has it until it is done. The pack gets its name first.
+  fs.copyFileSync(path.join(packs, idx), path.join(packs, `.tmp-1-${idx}`));
+  jj = await open();
+  expect((await texts()).slice(1)).toEqual(['three', 'two', 'one']);
+  commit('four');
+  await jj.git.import();
+  expect((await texts('description("four")')).length).toBe(1);
+  const [{ changeId }] = await jj.log({ revset: 'description("one")' });
+  expect(await jj.file.show({ changeId, path: 'one.txt' })).toBe('one');
 });

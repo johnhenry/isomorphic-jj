@@ -33,7 +33,7 @@ import { WorkspaceManager } from '../core/workspace-manager.js';
 import { BackgroundOps } from '../core/background-ops.js';
 import { UserConfig } from '../core/user-config.js';
 import { GitHistory } from '../core/git-history.js';
-import { foldersOf, IsomorphicGitBackend } from '../backend/isomorphic-git-backend.js';
+import { foldersOf, forGit, IsomorphicGitBackend } from '../backend/isomorphic-git-backend.js';
 import { utf8Decode } from '../utils/bytes.js';
 import { JJError } from '../utils/errors.js';
 import {
@@ -923,8 +923,12 @@ export async function createJJ(options) {
     let commitId = store.findFetched(changeId, otherIdOf)?.commitId;
     const below = commitId ? null : historyOf();
     if (below) {
-      if (!below.key) await below.load();
       commitId = below.byId.get(changeId);
+      if (!commitId) {
+        // Not read yet, or new since then.
+        await below.load();
+        commitId = below.byId.get(changeId);
+      }
     }
     if (!commitId) return null;
     const commit = await readGitCommit(commitId, cache).catch((error) => {
@@ -964,7 +968,12 @@ export async function createJJ(options) {
       idOf: idsIn(graph),
       read: (commitId, cache) => gitBackend.readCommitInfo(commitId, cache),
       tips: async () => {
-        const tips = [...graph.nodes.values()].flatMap((change) => change.importedParents || []);
+        // Those with parents here have these in place of the ones in Git.
+        const isLowest = (/** @type {any} */ change) =>
+          !change.abandoned && !(change.parents?.length > 0);
+        const tips = [...graph.nodes.values()]
+          .filter(isLowest)
+          .flatMap((change) => change.importedParents || []);
         for (const branches of store.fetched.values()) {
           for (const { commitId } of branches.values()) tips.push(commitId);
         }
@@ -4365,7 +4374,8 @@ export async function createJJ(options) {
    * @returns {Promise<any>} A change for a commit that was made with Git
    */
   const readGitCommit = async (commitId, cache) => ({
-    changeId: generateChangeId(),
+    // With its history, log() has shown it already.
+    changeId: history ? history.changeIdOf(commitId) : generateChangeId(),
     commitId,
     parents: [],
     tree: commitId,
@@ -4380,7 +4390,12 @@ export async function createJJ(options) {
    */
   const readMessage = async (commitId, cache = {}) => {
     const { default: isomorphicGit } = await import('isomorphic-git');
-    const { commit } = await isomorphicGit.readCommit({ fs, dir, cache, oid: commitId });
+    const { commit } = await isomorphicGit.readCommit({
+      fs: forGit(fs),
+      dir,
+      cache,
+      oid: commitId,
+    });
     const signature = (/** @type {any} */ { name, email, timestamp, timezoneOffset }) => ({
       name,
       email,
@@ -5720,7 +5735,7 @@ export async function createJJ(options) {
         try {
           const git = (await import('isomorphic-git')).default;
           const { blob } = await git.readBlob({
-            fs,
+            fs: forGit(fs),
             dir,
             oid: change.commitId,
             filepath: args.path,
@@ -5802,7 +5817,7 @@ export async function createJJ(options) {
         try {
           const git = (await import('isomorphic-git')).default;
           const { tree } = await git.readTree({
-            fs,
+            fs: forGit(fs),
             dir,
             oid: change.commitId,
           });
@@ -14752,7 +14767,7 @@ export async function createJJ(options) {
   /** @type {Record<string, string[]>} */
   const rewritten = {
     abandon: alias,
-    absorb: ['destination'],
+    absorb: ['changeId', 'destination'],
     converge: alias,
     describe: alias,
     edit: alias,

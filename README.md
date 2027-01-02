@@ -574,6 +574,8 @@ await jj.git.init({
 await jj.git.fetch({ remote: 'origin' });
 // What the remote has is `origin/main`, or `main@origin` as in jj. This is a `git pull`:
 // await jj.new({ parents: ['@', 'origin/main'], message: 'Merge main' });
+// log() has the newest commit of each branch. For all commits, as in jj:
+// createJJ({ fs, dir, git, http, gitHistory: true })
 
 // Push to Git remotes
 await jj.git.push({ remote: 'origin', refs: ['main'] });

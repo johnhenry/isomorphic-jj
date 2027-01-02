@@ -245,6 +245,10 @@ await jj.rebase({ source: '@', destination: 'origin/main' });
 `rebase()` moves one change and those above it: with several changes of your own, name the lowest one. For a
 merge commit, call `jj.new({ message, parents: ['@', 'origin/main'] })` in place of `rebase()`.
 
+`jj.log()` has your changes and the newest commit of each branch, and not the commits below those. With
+`createJJ({ fs, dir, git, http, gitHistory: true })` it has all of them, as `git.log()` does. Version 3.0
+will turn this on. Give `log()` a `limit` in a large repository.
+
 In a repository that you did not clone, call `jj.git.remote.add({ name: 'origin', url })` once.
 
 ### Undo Mistakes

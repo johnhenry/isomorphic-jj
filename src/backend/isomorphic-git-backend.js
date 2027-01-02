@@ -34,6 +34,28 @@ const FS_COMMANDS = ['readFile', 'writeFile', 'mkdir', 'rmdir', 'unlink', 'stat'
 FS_COMMANDS.push('readdir', 'readlink', 'symlink', 'rm', 'cp');
 
 /**
+ * @param {any} fs - Of the user
+ * @returns {any} The same one for isomorphic-git, without packs that Git is making. `git repack`,
+ *   which Git runs by itself after some commands, has them as `.tmp-<pid>-pack-<hash>.idx`, and
+ *   isomorphic-git would fail when one gets its name meanwhile. What is in them is elsewhere too
+ */
+export const forGit = (fs) => {
+  const { promises } = fs;
+  if (!promises) return fs;
+  /** @type {Record<string, any>} */
+  const bound = {};
+  for (const command of FS_COMMANDS) {
+    if (typeof promises[command] === 'function') bound[command] = promises[command].bind(promises);
+  }
+  bound.readdir = async (/** @type {string} */ folder, /** @type {any[]} */ ...rest) => {
+    const names = await promises.readdir(folder, ...rest);
+    if (!/[\\/]objects[\\/]pack$/.test(folder)) return names;
+    return names.filter((/** @type {any} */ name) => !String(name).startsWith('.tmp-'));
+  };
+  return { promises: bound };
+};
+
+/**
  * @param {string} name - Of a ref
  * @returns {string[]} `a` and `a/b` for `a/b/c`. None of them can be a ref at the same time
  */
@@ -127,7 +149,7 @@ export class IsomorphicGitBackend {
   async getObject(oid, cache = {}) {
     try {
       const { type, object } = await git.readObject({
-        fs: this.fs,
+        fs: forGit(this.fs),
         dir: this.dir,
         cache,
         oid,
@@ -159,7 +181,7 @@ export class IsomorphicGitBackend {
     if (await this.fs.promises.stat(file).catch(() => null)) return true;
     if (looseOnly) return false;
     try {
-      await git.readObject({ fs: this.fs, dir: this.dir, oid, format: 'content' });
+      await git.readObject({ fs: forGit(this.fs), dir: this.dir, oid, format: 'content' });
       return true;
     } catch (error) {
       if (error.code === 'NotFoundError') return false;
@@ -470,13 +492,7 @@ export class IsomorphicGitBackend {
     const folders = new Set([...own].flatMap(foldersOf));
     const written = new Set();
     const marker = `/.git/refs/remotes/${remote}/`;
-    /** @type {Record<string, any>} */
-    const watched = {};
-    for (const command of FS_COMMANDS) {
-      if (typeof promises[command] === 'function') {
-        watched[command] = promises[command].bind(promises);
-      }
-    }
+    const watched = forGit(this.fs).promises;
     watched.writeFile = async (/** @type {string} */ file, /** @type {any[]} */ ...rest) => {
       const at = String(file).indexOf(marker);
       const name = at < 0 ? 'HEAD' : file.slice(at + marker.length);
@@ -537,7 +553,7 @@ export class IsomorphicGitBackend {
 
       if (opts.tree) {
         return await git.writeCommit({
-          fs: this.fs,
+          fs: forGit(this.fs),
           dir: this.dir,
           commit: {
             message: opts.message,
@@ -550,7 +566,7 @@ export class IsomorphicGitBackend {
       }
 
       const commitSha = await git.commit({
-        fs: this.fs,
+        fs: forGit(this.fs),
         dir: this.dir,
         message: opts.message,
         author,
@@ -583,7 +599,7 @@ export class IsomorphicGitBackend {
       /** @type {Array<{path: string, oid: string, mode: number}>} */
       const flatEntries = (
         await git.walk({
-          fs: this.fs,
+          fs: forGit(this.fs),
           dir: this.dir,
           trees: [git.STAGE()],
           map: async (filepath, [stage]) => {
@@ -657,7 +673,8 @@ export class IsomorphicGitBackend {
    * @returns {Promise<{tree: string, parents: string[], files: Map<string, {oid: string, mode: string}>, message: string, author: any, committer: any}>}
    */
   async readCommitFiles(commitId, cache = {}) {
-    const { fs, dir } = this;
+    const { dir } = this;
+    const fs = forGit(this.fs);
     const { commit } = await git.readCommit({ fs, dir, cache, oid: commitId });
     /** @type {Map<string, {oid: string, mode: string}>} */
     const files = new Map();
@@ -682,7 +699,8 @@ export class IsomorphicGitBackend {
    *   shallow clone does not have
    */
   async readCommitInfo(commitId, cache = {}) {
-    const { fs, dir } = this;
+    const { dir } = this;
+    const fs = forGit(this.fs);
     const read = await git.readCommit({ fs, dir, cache, oid: commitId }).catch((error) => {
       if (error.code === 'NotFoundError') return null;
       throw error;
@@ -711,7 +729,8 @@ export class IsomorphicGitBackend {
    * @returns {Promise<boolean>} False also when the history is not there to tell
    */
   async descendsFrom(commitId, ancestor) {
-    const { fs, dir } = this;
+    const { dir } = this;
+    const fs = forGit(this.fs);
     return git.isDescendent({ fs, dir, oid: commitId, ancestor, depth: -1 }).catch(() => false);
   }
 
@@ -723,7 +742,8 @@ export class IsomorphicGitBackend {
    *   shallow clone does not have
    */
   async readHistory(commitId, cache = {}) {
-    const { fs, dir } = this;
+    const { dir } = this;
+    const fs = forGit(this.fs);
     let found = this.history.get(commitId);
     if (!found) {
       const read = await git.readCommit({ fs, dir, cache, oid: commitId }).catch(() => null);
@@ -1319,7 +1339,7 @@ export class IsomorphicGitBackend {
       for (const ref of refsToPush) {
         try {
           await git.push({
-            fs: this.fs,
+            fs: forGit(this.fs),
             http: this.http,
             dir: this.dir,
             remote: opts.remote,
