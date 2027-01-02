@@ -245,6 +245,236 @@ it('those that wait throw LOCKED when the other one does not give the lock back'
   expect((await jj.log()).map((change) => change.description).sort()).toEqual(['first', 'later']);
 }, 90000);
 
+describe('when several wait', () => {
+  const waiting = () => path.join(dir, '.jj/repo/waiting');
+  /** Another program has the lock until `done()`. */
+  const hold = () => {
+    let n = 0;
+    const file = put({ beat: n });
+    const timer = setInterval(() => fs.writeFileSync(file, JSON.stringify({ beat: ++n })), 500);
+    return () => {
+      clearInterval(timer);
+      fs.unlinkSync(file);
+    };
+  };
+  const place = (name, owner) => {
+    fs.mkdirSync(waiting(), { recursive: true });
+    fs.writeFileSync(path.join(waiting(), name), JSON.stringify(owner));
+  };
+
+  it('who came first gets the lock first (#249)', async () => {
+    const done = hold();
+    const order = [];
+    const all = [];
+    for (const name of ['1', '2', '3', '4', '5']) {
+      const one = await open();
+      one.addEventListener('change:updating', () => order.push(name));
+      all.push(one.describe({ message: name }));
+      await sleep(1300);
+    }
+    await sleep(4300); // The last of them has its place after five seconds
+    // Not long enough here for a place of its own.
+    const late = await open();
+    late.addEventListener('change:updating', () => order.push('late'));
+    all.push(late.describe({ message: 'late' }));
+    await sleep(300);
+    done();
+    await Promise.all(all);
+    expect(order).toEqual(['1', '2', '3', '4', '5', 'late']);
+    expect([locks(), fs.readdirSync(waiting())]).toEqual([[], []]);
+  }, 60000);
+
+  it('a busy instance lets the one go first that waits', async () => {
+    const one = await open();
+    const order = [];
+    one.addEventListener('change:updating', () => order.push('waits'));
+    jj.addEventListener('change:updating', () => order.push('busy'));
+    const done = hold();
+    const waits = one.describe({ message: 'waits' });
+    await sleep(5500);
+    const busy = Array.from({ length: 5 }, (_, n) => jj.describe({ message: `${n}` }));
+    done();
+    await Promise.all([waits, ...busy]);
+    expect(order).toEqual(['waits', ...Array(5).fill('busy')]);
+  }, 60000);
+
+  it('does not wait for a place whose process is gone', async () => {
+    const { child, done } = other('');
+    await done;
+    place('00000001-gone', { pid: child.pid, host: os.hostname(), sign: 1 });
+    place('00000002-unknown', { sign: 1 }); // another computer, or a browser
+    const start = Date.now();
+    await jj.describe({ message: 'x' });
+    expect(Date.now() - start).toBeLessThan(15000);
+    expect(fs.readdirSync(waiting())).toEqual([]);
+  }, 60000);
+
+  it('who waits behind somebody for a short time has no place', async () => {
+    const beats = setInterval(() => place('00000001-first', { sign: Date.now() }), 200);
+    const done = hold();
+    const made = jj.describe({ message: 'x' });
+    await sleep(2000);
+    const places = fs.readdirSync(waiting());
+    done();
+    clearInterval(beats);
+    await made;
+    expect(places).toEqual(['00000001-first']);
+  }, 60000);
+
+  // Each turn by the order costs time. Files are too slow elsewhere to compare that.
+  (process.platform === 'linux' ? it : it.skip)(
+    'many processes with short commands are about as fast as one',
+    async () => {
+      const work = (n) => `for (let i = 0; i < ${n}; i++) { await jj.new(); await jj.status(); }`;
+      const run = async (processes, n) => {
+        const start = Date.now();
+        const all = Array.from({ length: processes }, () => other(work(n)).done);
+        for (const one of await Promise.all(all)) expect(one).toEqual({ code: 0, output: '' });
+        return Date.now() - start;
+      };
+      const ratios = [];
+      // Once more when something else kept the computer busy
+      while (ratios.length < 3 && !(ratios.at(-1) < 3.5)) {
+        const alone = await run(1, 120);
+        ratios.push((await run(8, 15)) / alone);
+      }
+      expect(Math.min(...ratios)).toBeLessThan(3.5);
+    },
+    180000
+  );
+
+  // Of a process that is suspended, or of a browser tab that is closed.
+  it('never leaves a free lock for long to a place that gives no sign', async () => {
+    for (const lockTimeout of [0, 300, 1000, undefined]) {
+      place('00000001-quiet', { pid: process.pid, host: os.hostname(), sign: 1 });
+      const start = Date.now();
+      await (await createJJ({ fs, dir, lockTimeout })).describe({ message: 'x' });
+      expect(Date.now() - start).toBeLessThan(5000);
+      // The next one does not wait for it again. With less time, it cannot be told apart.
+      if (!(lockTimeout < 1000)) expect(fs.readdirSync(waiting())).toEqual([]);
+    }
+  }, 60000);
+
+  it('does not leave the lock to others when older versions take it all the time', async () => {
+    put({ beat: 0 });
+    const timer = setInterval(() => {
+      // Another one that never was in the line has the lock each time.
+      for (const name of locks()) fs.rmSync(path.join(dir, '.jj/repo/lock', name));
+      fs.writeFileSync(path.join(dir, '.jj/repo/lock', `old${Date.now()}`), '{}');
+    }, 400);
+    const beats = setInterval(() => place('00000001-first', { sign: Date.now() }), 200);
+    const made = jj.describe({ message: 'x' });
+    await sleep(2500);
+    clearInterval(timer);
+    for (const name of locks()) fs.rmSync(path.join(dir, '.jj/repo/lock', name));
+    const start = Date.now();
+    await made;
+    clearInterval(beats);
+    expect(Date.now() - start).toBeLessThan(900); // Less than it would leave it to the first
+  }, 60000);
+
+  it('waits only once for a place that cannot be deleted', async () => {
+    place('00000001-quiet', { sign: 1 });
+    let tries = 0;
+    const promises = Object.assign(Object.create(fs.promises), {
+      unlink: async (file) => {
+        if (!file.endsWith('-quiet')) return await fs.promises.unlink(file);
+        tries++;
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      },
+    });
+    const one = await createJJ({ fs: { ...fs, promises }, dir });
+    for (let n = 0; n < 3; n++) await one.describe({ message: `${n}` });
+    expect(tries).toBe(1);
+    expect(fs.readdirSync(waiting())).toEqual(['00000001-quiet']);
+  }, 60000);
+
+  it.each([
+    ['waiting', /\/waiting\//],
+    ['lock and waiting', /\/(waiting|lock)\//],
+  ])(
+    'does not wait for a place when %s cannot be written',
+    async (_, denied) => {
+      place('00000001-quiet', { sign: 1 });
+      const promises = Object.assign(Object.create(fs.promises));
+      for (const name of ['writeFile', 'unlink']) {
+        promises[name] = async (file, ...rest) => {
+          if (denied.test(String(file).replaceAll('\\', '/'))) {
+            throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+          }
+          return await fs.promises[name](file, ...rest);
+        };
+      }
+      const one = await createJJ({ fs: { ...fs, promises }, dir });
+      // How often a free lock was left to the place
+      const looks = jest.spyOn(fs.promises, 'readFile');
+      await one.log();
+      await one.status();
+      const count = looks.mock.calls.filter(([file]) => String(file).includes('-quiet')).length;
+      looks.mockRestore();
+      expect(count).toBeLessThanOrEqual(4);
+      const change = one.describe({ message: 'x' });
+      if (!denied.test('/lock/')) await change;
+      else await expect(change).rejects.toMatchObject({ code: 'STORAGE_WRITE_FAILED' });
+    },
+    60000
+  );
+
+  /** An fs where each look at the lock takes longer, as on a busy computer or a slow disk. */
+  const slow = () => {
+    const promises = Object.create(fs.promises);
+    promises.readdir = async (...args) => {
+      await sleep(80);
+      return await fs.promises.readdir(...args);
+    };
+    return { ...fs, promises };
+  };
+  const untilItHasAPlace = async () => {
+    while (!fs.existsSync(waiting()) || fs.readdirSync(waiting()).length === 0) await sleep(50);
+  };
+
+  it('throws LOCKED in time when looking takes long, also when it is the next one', async () => {
+    const one = await createJJ({ fs: slow(), dir, lockTimeout: 6500 });
+    const done = hold();
+    const start = Date.now();
+    const error = await one.describe({ message: 'x' }).catch((e) => e);
+    const waited = Date.now() - start;
+    done();
+    expect(error).toMatchObject({ code: 'LOCKED' });
+    expect(waited).toBeGreaterThan(5500);
+    expect(waited).toBeLessThan(12000);
+  }, 120000);
+
+  it('goes on soon after a process was killed, also when looking takes long', async () => {
+    const one = await createJJ({ fs: slow(), dir });
+    const { child, done } = other(`
+      fs.promises.rename = () => {
+        console.log('writes');
+        return new Promise((resolve) => setTimeout(resolve, 60000));
+      };
+      await jj.new({ message: 'never' });`);
+    await new Promise((resolve) => child.stdout.once('data', resolve));
+    const made = one.describe({ message: 'x' });
+    await untilItHasAPlace();
+    child.kill('SIGKILL');
+    await done;
+    const start = Date.now();
+    await made;
+    expect(Date.now() - start).toBeLessThan(10000);
+    expect(locks()).toEqual([]);
+  }, 120000);
+
+  it('waits without an order when no place can be made', async () => {
+    fs.writeFileSync(waiting(), 'a file');
+    const done = hold();
+    const made = jj.describe({ message: 'x' });
+    await sleep(5500);
+    done();
+    await made;
+    expect(locks()).toEqual([]);
+  }, 60000);
+});
+
 describe('when the filesystem fails', () => {
   /** An fs where `fails` gives the error code for a call on a file of the lock, or nothing. */
   const failing = (fails) => {

@@ -26,10 +26,17 @@
 - `undo()` and `redo()` of `git.fetch()`. They move the refs in Git too, except those that Git moved since:
   `restoredState.leftRefs` names these.
 
-## Unreleased
+## 2.6.1 — 2027-01-02 — Who waits longest for a repository goes first
 
 ### Fixed
 
+- When several processes wait for a repository, the one that waits longest goes first. Chance decided
+  that, so one could wait until its `lockTimeout` while others had several turns. This counts from five
+  seconds of waiting, and helps most when up to about 16 processes are busy all the time. Nobody leaves a
+  free repository to another one for more than a second, and versions before this one do not know the order
+  ([#249](https://github.com/johnhenry/isomorphic-jj/issues/249)).
+- `lockTimeout` counts the time that looking at the lock takes too. On a slow disk or a busy computer, a
+  method waited longer than that.
 - The error of `bookmark.create()` for a name that exists names `bookmark.move()`, and not `bookmark.set()`,
   which throws too. README, API.md and the guides no longer describe what the methods do not do.
 
