@@ -1675,7 +1675,13 @@ export interface JJ extends EventTarget {
     rename(
       args: BookmarkRenameArgs
     ): Promise<{ oldName: string; newName: string; changeId: ChangeID }>;
-    track(args: BookmarkTrackArgs): Promise<{ name: string; remote: string; tracking: boolean }>;
+    track(args: BookmarkTrackArgs): Promise<{
+      name: string;
+      remote: string;
+      tracking: boolean;
+      /** When no local bookmark was made, as Git has other commits on a branch of that name. */
+      suggestion?: string;
+    }>;
     untrack(
       args: BookmarkUntrackArgs
     ): Promise<{ name: string; tracking: boolean; wasTracking: boolean }>;
