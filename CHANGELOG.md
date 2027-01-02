@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+
+- When several processes wait for a repository, the one that waits longest goes first. Chance decided
+  that, so one could wait until its `lockTimeout` while others had several turns. This counts from five
+  seconds of waiting. Nobody leaves a free repository to another one for more than a second, and versions before
+  this one do not know the order
+  ([#249](https://github.com/johnhenry/isomorphic-jj/issues/249)).
+
+## 2.6.0 — 2027-01-02 — A killed init(), squash() or abandon() leaves nothing half done
+
 ### Deprecated
 
 - **The option `hooks` of `createJJ()`.** The types have `preCommit` and `postCommit`, but these never ran.
@@ -17,11 +27,13 @@
 - The file of the lock does not stay behind when both deleting it and looking at it are denied for a
   moment. The next method waited for up to 30 seconds then
   ([#230](https://github.com/johnhenry/isomorphic-jj/issues/230)).
-- When several processes wait for a repository, the one that waits longest goes first. Chance decided
-  that, so one could wait until its `lockTimeout` while others had several turns. This counts from five
-  seconds of waiting. Nobody leaves a free repository to another one for more than a second, and versions before
-  this one do not know the order
-  ([#249](https://github.com/johnhenry/isomorphic-jj/issues/249)).
+- `squash()` and `abandon()` change all changes at once. When the process was killed in between, the source
+  was abandoned, and the target did not have its files. After an error before they are written, such as in a
+  Git commit, everything is as before ([#221](https://github.com/johnhenry/isomorphic-jj/issues/221)).
+- When `init()` is killed, it does not leave half of `.git/HEAD`, `.git/config` or `.gitignore`. With half a
+  `.git/HEAD`, the next `init()` failed. The next one also keeps what `config.set()` wrote in between.
+- The type of `files` in a conflict between a file and a directory is an object of entries by path, as it
+  always was at run time. It was `string`.
 
 ## 2.5.1 — 2026-12-31 — One undo() takes back one operation, also with several processes
 

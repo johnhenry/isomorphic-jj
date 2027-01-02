@@ -75,9 +75,10 @@ export class IsomorphicGitBackend {
    */
   async init(opts = {}) {
     await this.checkRepository();
+    await assertOwnMetadata(this.fs, this.dir);
     try {
       await git.init({
-        fs: this.fs,
+        fs: this._wholeFilesFs(),
         dir: this.dir,
         defaultBranch: opts.defaultBranch || 'main',
       });
@@ -85,7 +86,7 @@ export class IsomorphicGitBackend {
       const { promises } = this.fs;
       const gitDir = await promises.stat(`${this.dir}/.git`);
       if (gitDir.isDirectory() && !(await promises.stat(`${this.dir}/.git/HEAD`).catch(() => null)))
-        await promises.writeFile(
+        await this._writeWhole(
           `${this.dir}/.git/HEAD`,
           `ref: refs/heads/${opts.defaultBranch || 'main'}\n`
         );
@@ -1366,7 +1367,51 @@ export class IsomorphicGitBackend {
     if (!hasJJ) {
       // Add .jj to .gitignore
       const newContent = content + (content && !content.endsWith('\n') ? '\n' : '') + '.jj/\n';
-      await this.fs.promises.writeFile(gitignorePath, newContent);
+      await this._writeWhole(gitignorePath, newContent, stats?.mode);
     }
+  }
+
+  /**
+   * Write a file outside of .jj so that a process that is killed does not leave half of it.
+   *
+   * @param {string} file
+   * @param {string|Uint8Array} content
+   * @param {number} [mode] - Of the file that is there
+   * @private
+   */
+  async _writeWhole(file, content, mode) {
+    const { promises } = this.fs;
+    // Not next to the file, where a leftover would become part of a change.
+    const temporary = `${this.dir}/.jj/init.tmp.${randomHex(16)}`;
+    try {
+      await mkdirp(this.fs, `${this.dir}/.jj`);
+      await promises.writeFile(temporary, content);
+      if (mode && promises.chmod) await promises.chmod(temporary, mode & 0o777);
+      await promises.rename(temporary, file);
+    } catch (error) {
+      await promises.unlink(temporary).catch(() => {});
+      if (['ENOSPC', 'EDQUOT', 'EIO', 'EROFS'].includes(error.code)) throw error;
+      // The directory can be on another disk, or read-only, and the file not.
+      await promises.writeFile(file, content);
+    }
+  }
+
+  /**
+   * For git.init(), which writes its two files in place.
+   *
+   * @returns {any} An fs whose writeFile() is _writeWhole()
+   * @private
+   */
+  _wholeFilesFs() {
+    /** @type {Record<string, any>} */
+    const promises = {};
+    const names = ['readFile', 'mkdir', 'rmdir', 'unlink', 'stat', 'lstat', 'readdir'];
+    for (const name of [...names, 'readlink', 'symlink', 'rm']) {
+      const method = this.fs.promises[name];
+      if (typeof method === 'function') promises[name] = method.bind(this.fs.promises);
+    }
+    promises.writeFile = (/** @type {string} */ file, /** @type {any} */ content) =>
+      this._writeWhole(file, content);
+    return { promises };
   }
 }
