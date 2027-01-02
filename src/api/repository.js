@@ -4591,7 +4591,10 @@ export async function createJJ(options) {
    * Not through `storage`, which remembers what it read: another process may have moved
    * HEAD. Without a file, no version that writes it has moved HEAD yet.
    *
-   * @returns {Promise<{ commit: string|null, gitCommit?: string }|null>}
+   * `exported` is where git.export() moved it since, and `indexAt` the commit that the Git index
+   * was made for.
+   *
+   * @returns {Promise<{ commit: string|null, gitCommit?: string, exported?: string, indexAt?: string }|null>}
    */
   const readHeadMark = () =>
     storage
@@ -4945,6 +4948,7 @@ export async function createJJ(options) {
     );
     let mark = await readHeadMark();
     if (mark?.gitCommit) mark.gitCommit = newest.get(mark.gitCommit) || mark.gitCommit;
+    const indexAt = mark?.exported === head ? mark?.indexAt : undefined;
     // edit(), new() or rebase() to somewhere else: that is where the branch has to go.
     const previous = (await oplog.list()).at(-1)?.view?.workingCopy;
     const isMove = checkedHead || (previous && previous !== checkedOut);
@@ -4975,7 +4979,7 @@ export async function createJJ(options) {
       console.warn(`The Git branch stays at ${foreign}, a commit that isomorphic-jj did not make`);
       return;
     }
-    const branch = await gitBackend.moveHead(commitId);
+    const branch = await gitBackend.moveHead(commitId, indexAt);
     const refs = branch ? await readSyncedBranches() : {};
     const last = refs[branch];
     if (last && baseGraph.nodes.get(last.changeId)?.commitId === commitId) {
@@ -10894,6 +10898,15 @@ export async function createJJ(options) {
         const unexpected = [];
         /** @type {string[]} */
         const behind = [];
+        /** @type {string[]} */
+        const checkedOut = [];
+        // Git's index and the files on disk do not go along with the branch. When the working copy
+        // is not on the commit, the next `git commit` would take back what is new there.
+        const isAway = async (/** @type {string} */ commitId) => {
+          if (!(await gitBackend.hasCheckout?.())) return false;
+          const change = baseGraph.nodes.get(workingCopy.getCurrentChangeId());
+          return Boolean(change) && !(await isOnTopOf(change, commitId));
+        };
         for (const bookmark of allBookmarks) {
           const { name, changeId } = bookmark;
           const change = await graph.getChange(changeId);
@@ -10928,6 +10941,12 @@ export async function createJJ(options) {
               if (!follows) (isPast ? behind : unexpected).push(name);
               continue;
             }
+            const isMoved = isPassed && commitId && commitId !== change.commitId;
+            if (isMoved && refName === checkedOutAt && (await isAway(change.commitId))) {
+              left.push({ ref: refName, commitId, bookmarkCommitId: change.commitId });
+              checkedOut.push(name);
+              continue;
+            }
           }
 
           // Update Git ref
@@ -10940,7 +10959,34 @@ export async function createJJ(options) {
         // So that `followHead` does not take it for the work of Git.
         const exported = await gitBackend.readRef?.('HEAD');
         const mark = exported !== headBefore && (await readHeadMark());
-        if (mark) await storage.write(GIT_HEAD_PATH, { ...mark, exported });
+        if (mark) {
+          const indexAt = (mark.exported === headBefore && mark.indexAt) || headBefore;
+          await storage.write(GIT_HEAD_PATH, { ...mark, exported, ...(indexAt && { indexAt }) });
+        }
+        const isSameTree = async () => {
+          const [was, now] = [headBefore, exported].map((id) => gitBackend.readCommitFiles(id));
+          return (await was).tree === (await now).tree;
+        };
+        if (
+          headBefore &&
+          exported !== headBefore &&
+          (await isAway(exported)) &&
+          !(await isSameTree())
+        )
+          console.warn(
+            `git.export() moved ${checkedOutAt?.slice('refs/heads/'.length)}, the branch that is ` +
+              'checked out, and the files on disk and the Git index are still those of another ' +
+              'commit. Call new({ parents }) with the bookmark before you commit with Git'
+          );
+        if (checkedOut.length > 0) {
+          const [name] = checkedOut;
+          console.warn(
+            `git.export() left ${name} alone, the branch that is checked out: git.fetch() moved its ` +
+              'bookmark, and the working copy is not there. Call ' +
+              `new({ parents: ['${name}'] }), or rebase() to put your changes on top, and then ` +
+              'git.export()'
+          );
+        }
         if (unexpected.length > 0) {
           console.warn(
             'git.export() left branches alone that have other commits than their bookmark, ' +

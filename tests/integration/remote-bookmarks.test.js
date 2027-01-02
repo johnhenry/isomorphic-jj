@@ -339,8 +339,9 @@ describe('a bookmark that tracks one', () => {
     // The branch in Git is where it was. git.import() does not take the bookmark back there.
     await jj.git.import();
     expect(await commitOf((await local()).main)).toBe(forced);
+    await jj.new({ parents: ['main'] });
     await jj.git.export();
-    expect(refs('refs/heads')).toMatchObject({ 'refs/heads/main': forced });
+    expect(run(copy(), 'rev-parse', 'main^')).toBe(forced);
     expect(Object.keys(refs('refs/heads'))).toEqual(['refs/heads/main']);
   });
 
@@ -419,6 +420,122 @@ describe('a bookmark that tracks one', () => {
     expect(moved).toEqual(['main']);
     expect(await commitOf((await local()).main)).toBe(next);
     expect((await remote())['origin/main']).toBe(next);
+  });
+});
+
+describe('the branch that is checked out', () => {
+  // Without the .gitignore that git.init() made.
+  const status = () => run(copy(), 'status', '--porcelain', '--', '.', ':!.gitignore');
+  const inNextCommit = () => {
+    fs.writeFileSync(path.join(copy(), 'z.txt'), 'z');
+    run(copy(), 'add', 'z.txt');
+    run(copy(), 'commit', '-qm', 'with Git');
+    return run(copy(), 'ls-tree', '-r', 'HEAD')
+      .split('\n')
+      .map((line) => line.replace(/ blob \w+\t/, ' '));
+  };
+  const change = (base = 'main') => {
+    run(source(), 'checkout', '-q', '--detach', base);
+    const at = (name) => path.join(source(), name);
+    fs.writeFileSync(at('g'), 'g');
+    fs.writeFileSync(at('run.sh'), '#!/bin/sh');
+    fs.writeFileSync(at('a.txt'), 'theirs\n');
+    run(source(), 'add', '.');
+    run(source(), 'update-index', '--chmod=+x', 'run.sh');
+    run(source(), 'rm', '-q', 'gone.txt');
+    run(source(), 'commit', '-qm', 'theirs');
+    run(source(), 'push', '-q', '-f', bare(), 'HEAD:main');
+    return run(source(), 'rev-parse', 'HEAD');
+  };
+  const all = ['100644 a.txt', '100644 g', '100755 run.sh', '100644 z.txt'];
+  const main = () => run(copy(), 'rev-parse', 'main');
+  let was;
+  beforeEach(async () => {
+    push('main', 'gone.txt', 'gone');
+    fs.rmSync(copy(), { recursive: true });
+    run(base, 'clone', '-q', bare(), 'copy');
+    run(copy(), 'remote', 'set-url', 'origin', url);
+    jj = await open();
+    await jj.git.init({ userName: 'Me', userEmail: 'me@example.com' });
+    await jj.git.import();
+    await jj.bookmark.track({ name: 'main', remote: 'origin' });
+    was = main();
+    warn.mockClear();
+  });
+
+  it('waits for new() after a fetch', async () => {
+    const theirs = change();
+    expect((await jj.git.fetch({ remote: 'origin' })).moved).toEqual(['main']);
+    expect((await jj.git.export()).left).toMatchObject([
+      { ref: 'refs/heads/main', commitId: was, bookmarkCommitId: theirs },
+    ]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("new({ parents: ['main'] })"));
+    expect([main(), status()]).toEqual([was, '']);
+
+    warn.mockClear();
+    await jj.new({ parents: ['main'] });
+    await jj.git.export();
+    expect(warn).not.toHaveBeenCalled();
+    expect([run(copy(), 'rev-parse', 'main^'), status()]).toEqual([theirs, '']);
+    await jj.write({ path: 'mine.txt', data: 'mine' });
+    await jj.describe({ message: 'mine' });
+    expect(run(copy(), 'show', '--name-only', '--format=')).toBe('mine.txt');
+    expect(status()).toBe('');
+    const files = inNextCommit();
+    expect(files).toEqual(expect.arrayContaining(all));
+    expect(files).not.toContain('100644 gone.txt');
+  });
+
+  it('waits for rebase() with work that changed the same file', async () => {
+    await jj.write({ path: 'a.txt', data: 'mine\n' });
+    await jj.describe({ message: 'mine' });
+    change();
+    await jj.git.fetch({ remote: 'origin' });
+    expect((await jj.git.export()).left).toHaveLength(1);
+    expect(status()).toBe('');
+    await jj.rebase({ source: '@', destination: 'main' });
+    await jj.git.export();
+    expect(status()).toBe('');
+    expect(run(copy(), 'show', 'main:a.txt')).toMatch(/mine[^]*theirs|theirs[^]*mine/);
+    expect(inNextCommit()).toEqual(expect.arrayContaining(all));
+  });
+
+  it.each(['move', 'force'])('goes where the user says with %s, with a warning', async (how) => {
+    const theirs = change();
+    if (how === 'move') {
+      await jj.bookmark.untrack({ name: 'main' });
+      await jj.git.fetch({ remote: 'origin' });
+      await jj.bookmark.move({ name: 'main', to: 'origin/main' });
+      await jj.git.export();
+    } else {
+      await jj.git.fetch({ remote: 'origin' });
+      await jj.git.export({ force: 'main' });
+    }
+    expect(main()).toBe(theirs);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Call new({ parents })'));
+    expect(status()).toContain('D  g');
+    // The way that GIT_HEAD_MOVED names.
+    await jj.write({ path: 'mine.txt', data: 'mine' });
+    await expect(jj.describe({ message: 'mine' })).rejects.toMatchObject({
+      code: 'GIT_HEAD_MOVED',
+    });
+    await jj.git.import();
+    await jj.new({ parents: ['main'] });
+    expect(status()).not.toMatch(/ (g|run.sh|a.txt|gone.txt)$/m);
+    expect(run(copy(), 'diff', '--cached', '--name-only')).toBe('');
+    const files = inNextCommit();
+    expect(files).toEqual(expect.arrayContaining(all));
+    expect(files).not.toContain('100644 gone.txt');
+  });
+
+  it.each(['core.bare', 'no index'])('goes along without files: %s', async (kind) => {
+    const theirs = change();
+    if (kind === 'core.bare') run(copy(), 'config', 'core.bare', 'true');
+    else fs.unlinkSync(path.join(copy(), '.git/index'));
+    await jj.git.fetch({ remote: 'origin' });
+    expect(await jj.git.export()).not.toHaveProperty('left');
+    expect(main()).toBe(theirs);
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 
