@@ -914,15 +914,17 @@ export async function createJJ(options) {
 
   /**
    * @param {BookmarkStore} store
+   * @param {() => GitHistory|null} historyOf - Of the same graph
    * @returns {(changeId: string, cache?: object) => Promise<any>} For ChangeGraph.findElsewhere()
    */
-  const findInRemotes = (store) => async (changeId, cache) => {
+  const findInRemotes = (store, historyOf) => async (changeId, cache) => {
     if (!gitBackend?.readCommitFiles) return null;
     if (store.fetched.size === 0) await store.loadFetched();
     let commitId = store.findFetched(changeId, otherIdOf)?.commitId;
-    if (!commitId && history) {
-      if (!history.key) await history.load();
-      commitId = history.byId.get(changeId);
+    const below = commitId ? null : historyOf();
+    if (below) {
+      if (!below.key) await below.load();
+      commitId = below.byId.get(changeId);
     }
     if (!commitId) return null;
     const commit = await readGitCommit(commitId, cache).catch((error) => {
@@ -972,7 +974,17 @@ export async function createJJ(options) {
   };
   /** @type {GitHistory|null} */
   let history = null;
-  baseGraph.findElsewhere = findInRemotes(bookmarks);
+  /**
+   * @param {GitHistory|null} below
+   * @param {any} graph
+   * @param {(change: any) => Promise<boolean>} isEmpty - For a change that has its files
+   * @returns {(change: any) => Promise<boolean>} For RevsetEngine
+   */
+  const isEmptyIn = (below, graph, isEmpty) => async (change) => {
+    if (!below?.byId.has(change.changeId)) return await isEmpty(change);
+    return (await below.isEmpty(change)) ?? (await isEmpty(await graph.getChange(change.changeId)));
+  };
+  baseGraph.findElsewhere = findInRemotes(bookmarks, () => history);
   bookmarks.idOf = idsIn(baseGraph);
 
   /**
@@ -5104,11 +5116,7 @@ export async function createJJ(options) {
   history = historyBelow(baseGraph, bookmarks);
   const seenGraph = history ? history.below(graph) : graph;
   const revset = new RevsetEngine(seenGraph, workingCopy, userConfig, bookmarks, tags, oplog);
-  revset.isEmptyChange = async (change) => {
-    if (!history?.byId.has(change.changeId)) return await isEmptyChange(change);
-    const isEmpty = await history.isEmpty(change);
-    return isEmpty ?? (await isEmptyChange(await graph.getChange(change.changeId)));
-  };
+  revset.isEmptyChange = isEmptyIn(history, graph, isEmptyChange);
 
   /**
    * What log() returns.
@@ -5207,7 +5215,8 @@ export async function createJJ(options) {
         read: async (/** @type {string} */ name) => then[name] || (await storage.read(name)),
       })
     );
-    past.findElsewhere = findInRemotes(pastBookmarks);
+    const pastHistory = historyBelow(past, pastBookmarks);
+    past.findElsewhere = findInRemotes(pastBookmarks, () => pastHistory);
     pastBookmarks.idOf = idsIn(past);
     const pastTags = new TagStore(fs, `${dir}/.jj`);
     const tagsThen = stateBefore[TAGS_PATH];
@@ -5218,7 +5227,7 @@ export async function createJJ(options) {
       };
     }
     const engine = new RevsetEngine(
-      past,
+      pastHistory ? pastHistory.below(past) : past,
       /** @type {any} */ ({ getCurrentChangeId: () => targetOp.view?.workingCopy }),
       userConfig,
       pastBookmarks,
@@ -5226,7 +5235,7 @@ export async function createJJ(options) {
       /** @type {any} */ ({ getHeadOperation: async () => targetOp })
     );
     const records = Object.fromEntries(past.nodes);
-    engine.isEmptyChange = (/** @type {any} */ change) => isEmptyChange(change, records);
+    engine.isEmptyChange = isEmptyIn(pastHistory, past, (change) => isEmptyChange(change, records));
     return engine;
   };
 
@@ -7223,7 +7232,7 @@ export async function createJJ(options) {
       }
 
       // Get additional context
-      const children = await graph.getChildren(change.changeId);
+      const children = seenGraph.getChildren(change.changeId);
       await oplog.load();
       await bookmarks.load();
 
@@ -7244,6 +7253,7 @@ export async function createJJ(options) {
 
       return {
         ...change,
+        ...(history && { parents: seenGraph.getParents(change.changeId) }),
         children,
         bookmarks: changeBookmarks,
         operations: relatedOps.map((op) => ({
@@ -14738,9 +14748,44 @@ export async function createJJ(options) {
   const readsDisk = ['diff.to', 'file.search.changeId', 'file.search.change'];
   readsDisk.push('listFiles.changeId', 'read.changeId', 'readStream.changeId');
 
-  const nameOne = async (/** @type {any} */ given, /** @type {boolean} */ isReading) => {
+  // Which of them it changes, or puts something in the place of.
+  /** @type {Record<string, string[]>} */
+  const rewritten = {
+    abandon: alias,
+    absorb: ['destination'],
+    converge: alias,
+    describe: alias,
+    edit: alias,
+    metaedit: alias,
+    moveChange: ['changeId', 'from', 'source'],
+    new: ['insertAfter', 'insertBefore'],
+    parallelize: ['changes'],
+    restore: ['to'],
+    sign: alias,
+    simplifyParents: ['revision'],
+    split: [...alias, 'target'],
+    squash: ['source', 'from', 'dest', 'into', 'to'],
+    unsign: alias,
+  };
+  /** With `gitHistory`, throw for a commit that others in Git are built on. */
+  const assertMutable = async (/** @type {any} */ changeId) => {
+    if (!history || !(await history.isBuiltOn(changeId))) return;
+    throw new JJError('IMMUTABLE', `Commits from Git are built on ${changeId}, so it stays`, {
+      changeId,
+      suggestion: 'Use new() to work on top of it, or duplicate() to have a copy to change',
+    });
+  };
+
+  const nameOne = async (
+    /** @type {any} */ given,
+    /** @type {boolean} */ isReading,
+    /** @type {boolean} */ isRewritten
+  ) => {
     if (typeof given !== 'string' || given === '') return given;
-    if (/^[0-9a-f]{32}$/.test(given) && baseGraph.nodes.has(given)) return given;
+    if (/^[0-9a-f]{32}$/.test(given) && baseGraph.nodes.has(given)) {
+      if (isRewritten && !isReading) await assertMutable(given);
+      return given;
+    }
     if (!/^[0-9a-f]{32}$/.test(given)) await workingCopy.load();
     await graph.load();
     const id = await resolveOneChange(given).catch((error) => {
@@ -14748,6 +14793,7 @@ export async function createJJ(options) {
       if (error.code === 'INVALID_REVSET' && !error.context?.matches) return given;
       throw error;
     });
+    if (isRewritten && !isReading) await assertMutable(id);
     // Where a remote has a branch: what the method does can refer to it from now on.
     const isNew = !isReading && /^[0-9a-f]{32}$/.test(id) && (await baseGraph.adopt(id));
     if (isNew) await baseGraph.save();
@@ -14764,11 +14810,15 @@ export async function createJJ(options) {
       const isReading = reading.has(name) || args.dryRun === true;
       for (const at of keys) {
         if (args[at] === undefined) continue;
+        const isRewritten = Boolean(rewritten[name]?.includes(at));
         if (args[at] === '@' && readsDisk.includes(`${name}.${at}`)) delete args[at];
-        else if (!Array.isArray(args[at])) args[at] = await nameOne(args[at], isReading);
+        else if (!Array.isArray(args[at]))
+          args[at] = await nameOne(args[at], isReading, isRewritten);
         else {
           args[at] = [...args[at]];
-          for (const i of args[at].keys()) args[at][i] = await nameOne(args[at][i], isReading);
+          for (const i of args[at].keys()) {
+            args[at][i] = await nameOne(args[at][i], isReading, isRewritten);
+          }
         }
       }
       return method.call(this, args, ...rest);

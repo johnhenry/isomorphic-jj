@@ -119,6 +119,7 @@ export class GitHistory {
 
   /** @param {Array<[string, PastCommit]>} found */
   async writeFiles(found) {
+    /** @type {number[]} */
     const files = this.files || [];
     const isFull = files.length === 0 || files[files.length - 1] >= FULL;
     const index = isFull ? files.length : files.length - 1;
@@ -160,14 +161,16 @@ export class GitHistory {
    * @returns {any} A change without `fileSnapshot`
    */
   changeOf(commitId) {
-    const { id, parents, ...commit } = /** @type {PastCommit} */ (this.commits.get(commitId));
+    const commit = /** @type {any} */ ({ ...this.commits.get(commitId) });
+    delete commit.id;
+    const parents = commit.parents.filter((/** @type {string} */ parent) =>
+      this.reachable.has(parent)
+    );
     return {
+      ...commit,
       changeId: this.changeIdOf(commitId),
       commitId,
-      parents: parents
-        .filter((parent) => this.reachable.has(parent))
-        .map((parent) => this.changeIdOf(parent)),
-      ...commit,
+      parents: parents.map((/** @type {string} */ parent) => this.changeIdOf(parent)),
     };
   }
 
@@ -220,6 +223,26 @@ export class GitHistory {
       isPast: (/** @type {string} */ id) => this.byId.has(id),
       nodes,
     };
+  }
+
+  /**
+   * @param {string} changeId
+   * @returns {Promise<boolean>} Whether a commit from Git is built on it. That one stays as it is,
+   *   so this one cannot change
+   */
+  async isBuiltOn(changeId) {
+    await this.load();
+    const commitId = this.byId.get(changeId) ?? this.graph.nodes.get(changeId)?.commitId;
+    if (!commitId) return false;
+    // What was made here follows when its parent changes.
+    const follows = (/** @type {any} */ change) => change.parents?.length > 0;
+    for (const above of this.reachable.get(commitId) || []) {
+      const change = this.graph.nodes.get(this.changeIdOf(above));
+      if (change?.commitId !== above || !follows(change)) return true;
+    }
+    return [...this.graph.nodes.values()].some(
+      (change) => !follows(change) && change.importedParents?.includes(commitId)
+    );
   }
 
   /**
