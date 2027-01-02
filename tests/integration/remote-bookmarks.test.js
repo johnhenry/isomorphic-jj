@@ -288,6 +288,7 @@ describe('git.fetch()', () => {
 
 it('remote_branches() reads what the branches have in common once', async () => {
   for (let i = 0; i < 20; i++) fs.writeFileSync(path.join(source(), `${i}.txt`), `${i}`);
+  push('main', 'b.txt', 'b');
   const branches = ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'];
   for (const name of branches) push(name, `of-${name}.txt`, name, 'main');
   fetchWithGit();
@@ -308,7 +309,7 @@ it('remote_branches() reads what the branches have in common once', async () => 
   const one = reads;
   const all = await counted.log({ revset: 'remote_branches("origin/b*")' });
   expect(all.map(({ description }) => description.slice(0, 2)).sort()).toEqual(branches);
-  expect(Object.keys(all[0].fileSnapshot)).toContain('19.txt');
+  for (const { fileSnapshot } of all) expect(Object.keys(fileSnapshot)).toHaveLength(23);
   expect(reads - one).toBeLessThanOrEqual(one);
 });
 
