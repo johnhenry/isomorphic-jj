@@ -184,6 +184,7 @@ it.each([
       const operations = await jj.operations.list();
       const names = operations.map(({ description }) => description);
       expect([writes, names]).toEqual([writes, [expect.stringMatching(/^initialize/)]]);
+      expect(fs.existsSync(path.join(place, '.jj/repo/init.json'))).toBe(false);
       // With Git, the commit that the earlier one made can be there too.
       const before = await jj.log();
       expect(before.length).toBeLessThanOrEqual(options.git ? 2 : 1);
@@ -206,3 +207,76 @@ it.each([
   },
   120000
 );
+
+it('init() keeps what config.set() wrote after one that was stopped', async () => {
+  const promises = Object.assign(Object.create(fs.promises), {
+    rename: async (from, to) => {
+      if (to.endsWith('graph.json')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      return await fs.promises.rename(from, to);
+    },
+  });
+  const stopped = await createJJ({ fs: { ...fs, promises }, dir });
+  await expect(stopped.init(user)).rejects.toMatchObject({ code: 'STORAGE_WRITE_FAILED' });
+  await (await createJJ({ fs, dir })).config.set({ name: 'ui.color', value: 'never' });
+  await (await createJJ({ fs, dir })).config.set({ name: 'user.name', value: 'Other' });
+  const jj = await createJJ({ fs, dir });
+  await jj.init({ userEmail: 'new@example.com' });
+  const read = async (name) => await jj.config.get({ name });
+  expect([await read('ui.color'), await read('user.name'), await read('user.email')]).toEqual([
+    'never',
+    'Other',
+    'new@example.com',
+  ]);
+});
+
+it('init() never leaves half of .git/HEAD, .git/config or .gitignore', async () => {
+  const own = 'node_modules\n*.log';
+  const names = ['.git/HEAD', '.git/config', '.gitignore'];
+  const writes = [];
+  // Each of them gets half of its text, and the process is gone.
+  for (const name of names) {
+    const place = path.join(dir, path.basename(name));
+    fs.mkdirSync(place);
+    fs.writeFileSync(path.join(place, '.gitignore'), own);
+    if (process.platform !== 'win32') fs.chmodSync(path.join(place, '.gitignore'), 0o600);
+    let isGone = false;
+    const promises = {};
+    for (const [key, method] of Object.entries(fs.promises)) {
+      if (typeof method !== 'function') continue;
+      promises[key] = async (...args) => {
+        if (isGone) throw Object.assign(new Error('EROFS: gone'), { code: 'EROFS' });
+        const [file, data] = args;
+        const isLast = key === 'rename' && data.replaceAll('\\', '/').endsWith(`/${name}`);
+        if (key === 'writeFile' && file.replaceAll('\\', '/').endsWith(`/${name}`)) {
+          if (!file.includes('.jj')) {
+            isGone = true;
+            writes.push(name);
+            return await fs.promises.writeFile(file, String(data).slice(0, 9));
+          }
+        }
+        if (isLast) {
+          isGone = true;
+          throw Object.assign(new Error('EROFS: gone'), { code: 'EROFS' });
+        }
+        return await method.apply(fs.promises, args);
+      };
+    }
+    const open = (given) => createJJ({ fs: given, dir: place, git });
+    const said = jest.spyOn(console, 'log').mockImplementation(() => {});
+    await open({ ...fs, promises })
+      .then((jj) => jj.init(user))
+      .catch(() => {});
+    said.mockRestore();
+    expect(isGone).toBe(true);
+    fs.rmSync(path.join(place, '.jj/repo/lock'), { recursive: true, force: true });
+    await (await open(fs)).init(user);
+    const text = (file) => fs.readFileSync(path.join(place, file), 'utf8');
+    expect(text('.git/HEAD')).toBe('ref: refs/heads/main\n');
+    expect(text('.git/config')).toMatch(/^\[core\]\n[^]*ignorecase = true\n$/);
+    expect(text('.gitignore')).toBe(`${own}\n.jj/\n`);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(path.join(place, '.gitignore')).mode & 0o777).toBe(0o600);
+    }
+  }
+  expect(writes).toEqual([]);
+});

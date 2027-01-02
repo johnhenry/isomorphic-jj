@@ -2676,6 +2676,16 @@ export async function createJJ(options) {
   };
 
   /**
+   * For a command that changes several changes: all of them are written at once, and then the
+   * conflicts. A stop, or an error, before that leaves everything as it was (issue #221).
+   *
+   * @template T
+   * @param {() => Promise<T>} write
+   * @returns {Promise<T>}
+   */
+  const atOnce = (write) => conflicts.together(() => baseGraph.together(write));
+
+  /**
    * After a change was abandoned: take those of its conflicts off the list that no other
    * change has.
    *
@@ -4162,6 +4172,8 @@ export async function createJJ(options) {
         }
         // init() itself makes one change, and one for the commit it finds.
         if (!operations?.trim() && count <= 2) return;
+        // It was killed when everything else was done.
+        if (isStarted && hasState && operations?.trim()) await finishInit();
       }
       if (!hasState) {
         throw new JJError('ALREADY_INITIALIZED', `The repository in ${dir} is damaged`, {
@@ -8319,115 +8331,119 @@ export async function createJJ(options) {
         ...(await conflictsIn(destChangeId)),
       ].filter((conflict) => !conflict.files);
 
-      // Mark source as abandoned
-      sourceChange.abandoned = true;
-      await graph.updateChange(sourceChange);
-
-      // Merge source's file content into dest (issue #30: squash() used to
-      // only combine descriptions, leaving dest's tree untouched). Compute
-      // what source itself actually changed relative to ITS OWN parent
-      // (its "diff") and fold just that onto dest, rather than overwriting
-      // dest's whole snapshot with source's — a path source never touched
-      // (inherited unchanged from that parent) must not clobber a
-      // dest-specific version of the same path.
-      // Both can have changed a file: that is a three-way merge. A dest above the
-      // source has its files already.
-      const sourceParents = await parentsOf(sourceChange);
-      const [sourceParentId] = sourceParents;
-      const sourceBase = sourceChange.parents?.length > 0 ? madeFrom(sourceChange) : sourceParents;
-      await conflicts.load();
-      const conflictsSnapshot = snapshotConflicts();
-      /** @type {any[]} */
-      let detectedConflicts = [];
-      if (!graph.getAncestors(destChangeId).includes(source)) {
-        const from = await modesOf(sourceChange);
-        const into = await modesOf(destChange);
-        const base = await mergeParents(sourceBase);
-        destChange.executables = replayExecutables(from, base, into);
-        const merged = await mergeFiles(
-          { id: sourceParentId, files: base.fileSnapshot },
-          { id: destChangeId, files: into.fileSnapshot, executables: into.executables },
-          { id: source, files: from.fileSnapshot, executables: from.executables }
-        );
-        destChange.fileSnapshot = merged.files;
-        destChange.executables = merged.conflicts.reduce(keptExecutables, destChange.executables);
-        detectedConflicts = merged.conflicts;
-      }
-
-      // Update description of dest to indicate squash (middleware will sync to Git)
-      if (args.message) destChange.description = args.message;
-      else destChange.description += `\n\n(squashed from ${source.slice(0, 8)})`;
-      await graph.updateChange(destChange);
-      // The source is gone: the changes above it go onto its parents, as in abandon().
-      const destBefore = changeSnapshot[destChangeId];
-      await reparentChildrenOnto(source, sourceParents, changeSnapshot, true);
-      changeSnapshot[destChangeId] = destBefore;
-      const above = await rebaseChangesAbove(changeSnapshot, [source, destChangeId], {
-        ...(sourceParentId && { [source]: sourceParents }),
-      });
-      detectedConflicts.push(...above);
-      // A conflict between a file and a directory goes with the files.
-      const moved = conflicts
-        .listConflicts({ resolved: false })
-        .filter((/** @type {any} */ { files, changeId }) => files && changeId === source);
-      for (const conflict of moved) conflict.changeId = destChangeId;
-      if (moved.length > 0) await conflicts.save();
-      await dropConflicts(ownConflicts);
-
       let newWorkingCopyId = currentWorkingCopyId;
       /** @type {any} */
       let newChangeToCheckOut = null;
+      /** @type {any} */
+      let conflictsSnapshot;
+      /** @type {any[]} */
+      let detectedConflicts = [];
+      await atOnce(async () => {
+        // Mark source as abandoned
+        sourceChange.abandoned = true;
+        await graph.updateChange(sourceChange);
 
-      // If squashing the working copy, create a new empty working copy on top of dest
-      if (isSquashingWorkingCopy) {
-        const user = /** @type {any} */ (userConfig.getUser());
-        const newChangeId = generateChangeId();
-        const newChange = {
-          changeId: newChangeId,
-          commitId: '0000000000000000000000000000000000000000',
-          parents: [destChangeId],
-          tree: '0000000000000000000000000000000000000000',
-          author: {
-            name: user.name,
-            email: user.email,
-            timestamp: new Date().toISOString(),
-          },
-          committer: {
-            name: user.name,
-            email: user.email,
-            timestamp: new Date().toISOString(),
-          },
-          description: '(no description set)',
-          timestamp: new Date().toISOString(),
-          // Start from the DESTINATION's tree (which now includes source's
-          // folded-in changes, set above), not an empty object — matches
-          // real `jj squash`, where the new working-copy change looks
-          // identical to its new parent until you touch something. Issue
-          // #39: this used to hard-code `{}`, so status()/snapshot() saw
-          // every on-disk file as untracked/new until something re-wrote
-          // it and triggered a fresh auto-snapshot.
-          fileSnapshot: { ...destChange.fileSnapshot },
-          // Marks this as an internal, synthetic artifact rather than
-          // something the user actually created — issue #43(2): if this
-          // squash is later undone, this change becomes unreferenced, and
-          // by then `destChange` may have been reverted to pre-squash
-          // content, making this change look "non-empty" relative to its
-          // (now-reverted) parent even though it never held any real user
-          // content of its own. The revset engine's orphan-visibility
-          // filter (_computeHiddenOrphans) treats `autoCreated` as
-          // sufficient on its own (given it's also unreferenced and
-          // undescribed) rather than re-diffing against a parent that may
-          // no longer resemble what this change was actually created from.
-          autoCreated: true,
-        };
+        // Merge source's file content into dest (issue #30: squash() used to
+        // only combine descriptions, leaving dest's tree untouched). Compute
+        // what source itself actually changed relative to ITS OWN parent
+        // (its "diff") and fold just that onto dest, rather than overwriting
+        // dest's whole snapshot with source's — a path source never touched
+        // (inherited unchanged from that parent) must not clobber a
+        // dest-specific version of the same path.
+        // Both can have changed a file: that is a three-way merge. A dest above the
+        // source has its files already.
+        const sourceParents = await parentsOf(sourceChange);
+        const [sourceParentId] = sourceParents;
+        const sourceBase =
+          sourceChange.parents?.length > 0 ? madeFrom(sourceChange) : sourceParents;
+        await conflicts.load();
+        conflictsSnapshot = snapshotConflicts();
+        if (!graph.getAncestors(destChangeId).includes(source)) {
+          const from = await modesOf(sourceChange);
+          const into = await modesOf(destChange);
+          const base = await mergeParents(sourceBase);
+          destChange.executables = replayExecutables(from, base, into);
+          const merged = await mergeFiles(
+            { id: sourceParentId, files: base.fileSnapshot },
+            { id: destChangeId, files: into.fileSnapshot, executables: into.executables },
+            { id: source, files: from.fileSnapshot, executables: from.executables }
+          );
+          destChange.fileSnapshot = merged.files;
+          destChange.executables = merged.conflicts.reduce(keptExecutables, destChange.executables);
+          detectedConflicts = merged.conflicts;
+        }
 
-        await graph.addChange(newChange); // Middleware will sync to Git
-        newChangeToCheckOut = newChange;
-        await workingCopy.setCurrentChange(newChangeId);
-        newWorkingCopyId = newChangeId;
-      } else if (currentWorkingCopyId in changeSnapshot) {
-        newChangeToCheckOut = await graph.getChange(currentWorkingCopyId);
-      }
+        // Update description of dest to indicate squash (middleware will sync to Git)
+        if (args.message) destChange.description = args.message;
+        else destChange.description += `\n\n(squashed from ${source.slice(0, 8)})`;
+        await graph.updateChange(destChange);
+        // The source is gone: the changes above it go onto its parents, as in abandon().
+        const destBefore = changeSnapshot[destChangeId];
+        await reparentChildrenOnto(source, sourceParents, changeSnapshot, true);
+        changeSnapshot[destChangeId] = destBefore;
+        const above = await rebaseChangesAbove(changeSnapshot, [source, destChangeId], {
+          ...(sourceParentId && { [source]: sourceParents }),
+        });
+        detectedConflicts.push(...above);
+        // A conflict between a file and a directory goes with the files.
+        const moved = conflicts
+          .listConflicts({ resolved: false })
+          .filter((/** @type {any} */ { files, changeId }) => files && changeId === source);
+        for (const conflict of moved) conflict.changeId = destChangeId;
+        if (moved.length > 0) await conflicts.save();
+        await dropConflicts(ownConflicts);
+
+        // If squashing the working copy, create a new empty working copy on top of dest
+        if (isSquashingWorkingCopy) {
+          const user = /** @type {any} */ (userConfig.getUser());
+          const newChangeId = generateChangeId();
+          const newChange = {
+            changeId: newChangeId,
+            commitId: '0000000000000000000000000000000000000000',
+            parents: [destChangeId],
+            tree: '0000000000000000000000000000000000000000',
+            author: {
+              name: user.name,
+              email: user.email,
+              timestamp: new Date().toISOString(),
+            },
+            committer: {
+              name: user.name,
+              email: user.email,
+              timestamp: new Date().toISOString(),
+            },
+            description: '(no description set)',
+            timestamp: new Date().toISOString(),
+            // Start from the DESTINATION's tree (which now includes source's
+            // folded-in changes, set above), not an empty object — matches
+            // real `jj squash`, where the new working-copy change looks
+            // identical to its new parent until you touch something. Issue
+            // #39: this used to hard-code `{}`, so status()/snapshot() saw
+            // every on-disk file as untracked/new until something re-wrote
+            // it and triggered a fresh auto-snapshot.
+            fileSnapshot: { ...destChange.fileSnapshot },
+            // Marks this as an internal, synthetic artifact rather than
+            // something the user actually created — issue #43(2): if this
+            // squash is later undone, this change becomes unreferenced, and
+            // by then `destChange` may have been reverted to pre-squash
+            // content, making this change look "non-empty" relative to its
+            // (now-reverted) parent even though it never held any real user
+            // content of its own. The revset engine's orphan-visibility
+            // filter (_computeHiddenOrphans) treats `autoCreated` as
+            // sufficient on its own (given it's also unreferenced and
+            // undescribed) rather than re-diffing against a parent that may
+            // no longer resemble what this change was actually created from.
+            autoCreated: true,
+          };
+
+          await graph.addChange(newChange); // Middleware will sync to Git
+          newChangeToCheckOut = newChange;
+          newWorkingCopyId = newChangeId;
+        } else if (currentWorkingCopyId in changeSnapshot) {
+          newChangeToCheckOut = await graph.getChange(currentWorkingCopyId);
+        }
+      });
+      if (isSquashingWorkingCopy) await workingCopy.setCurrentChange(newWorkingCopyId);
 
       // Record operation
       await oplog.recordOperation({
@@ -8559,7 +8575,7 @@ export async function createJJ(options) {
       const description = `abandon change ${changeId.slice(0, 8)}`;
       /** @type {any[]} */
       const detectedConflicts = [];
-      const apply = async (/** @type {Record<string, any>} */ changeSnapshot) => {
+      const changeAll = async (/** @type {Record<string, any>} */ changeSnapshot) => {
         // Snapshot BEFORE mutating so undo()/redo()/operations.restore() can
         // reverse the abandon (un-abandon this change, un-reparent children)
         // — see issue #29.
@@ -8583,6 +8599,8 @@ export async function createJJ(options) {
         }
         await dropConflicts(ownConflicts);
       };
+      const apply = (/** @type {Record<string, any>} */ changeSnapshot) =>
+        atOnce(() => changeAll(changeSnapshot));
 
       // If @ is the change to abandon, it can't stay there — real jj moves @ to
       // a new empty change on the abandoned change's own parent(s) (issue #38).
@@ -10223,7 +10241,13 @@ export async function createJJ(options) {
         // Make a repository of it, on top of the commit that is checked out
         try {
           // A backend that was passed in belongs to this directory.
-          const clone = await createJJ({ ...options, git, backend: 'git', dir: fullCloneDir });
+          const clone = await createJJ({
+            ...options,
+            .../** @type {any} */ ({ hooks: undefined }), // It has warned already
+            git,
+            backend: 'git',
+            dir: fullCloneDir,
+          });
           await clone.git.init({ userName: user?.name, userEmail: user?.email });
         } catch (error) {
           throw new JJError(

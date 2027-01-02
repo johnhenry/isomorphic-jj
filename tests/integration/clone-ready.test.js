@@ -5,6 +5,7 @@ import fs from 'fs';
 import nodeHttp from 'http';
 import os from 'os';
 import path from 'path';
+import { jest } from '@jest/globals';
 import git from 'isomorphic-git';
 import http from 'isomorphic-git/http/node';
 import { IsomorphicGitBackend } from '../../src/backend/isomorphic-git-backend.js';
@@ -253,4 +254,13 @@ describe('a clone made by an earlier version', () => {
     await expect(jj.git.init()).rejects.toMatchObject({ code: 'ALREADY_INITIALIZED' });
     expect(fs.existsSync(stateFile())).toBe(false);
   });
+});
+
+it('warns only once about the option `hooks`, which never runs', async () => {
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const jj = await open({ hooks: {} });
+  await jj.git.clone({ url, dir: 'copy' });
+  const said = warn.mock.calls.filter(([text]) => String(text).includes('`hooks`'));
+  warn.mockRestore();
+  expect(said).toHaveLength(1);
 });
