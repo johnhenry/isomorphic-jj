@@ -57,6 +57,7 @@ Create a new JJ repository instance. This is the primary entry point for all iso
   onProgress?: (event) => void;  // Optional: Progress callback for git clone/fetch/push
   autoSnapshot?: boolean;   // Optional: Look for changed files on disk before each command (default: true)
   followHead?: boolean;     // Optional: Go on from commits made with Git (default: false, see git.import())
+  gitHistory?: boolean;     // Optional: log() and revsets have all commits in Git (default: false, see git.import())
   lockTimeout?: number;     // Optional: How long to wait for another process, in ms, before `LOCKED` (default: 60000)
 }
 ```
@@ -1971,6 +1972,10 @@ await jj.new({ parents: [change.changeId] });
 ```
 
 `git.import()` alone is not enough: the working copy has to be on top of the commit. Instead of `new()`, `rebase({ changeId, newParent })` puts your change on it. `edit()` on an imported commit changes that commit: the next command that records a change to its files makes it again, with the same message, author and dates, as `git commit --amend` does. `undo()` of `new()` or `rebase()` protects the commit again.
+
+**All commits of the Git history**: `git.init()` and `git.import()` make a change of the newest commit of each branch only, and `log()` ends there. With `createJJ({ gitHistory: true })`, `log()`, `show()` and revsets have the commits below those too, and what was fetched from remotes, as in `jj`. So `log()` of a repository with 50,000 commits returns 50,000 entries: give it a `limit` or a revset. Version 3.0 will turn this on.
+
+A commit from Git that others are built on can be read, and be a parent in `new()`, but not be changed: `describe()`, `edit()`, `abandon()` and the like throw `IMMUTABLE`. `duplicate()` makes a copy that can. In a shallow clone, the history ends where the clone does.
 
 With `createJJ({ followHead: true })` none of that is needed. The next major version will turn it on. When Git has moved `HEAD`, the next command first does what `jj` does:
 

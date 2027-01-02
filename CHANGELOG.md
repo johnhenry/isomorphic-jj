@@ -26,6 +26,9 @@
   `rebase({ source: '@', destination: 'origin/main' })` goes on top of it, and `merge()` works too. Before,
   this took a local branch and `git.import()`, and `merge()` threw "No common ancestor found for merge".
   `bookmark.list({ allRemotes: true })` has them, with `remote` and `commitId`. `log()` shows the same changes as before.
+- `createJJ({ gitHistory: true })`: `log()`, `show()` and revsets have all commits of the Git history, as in
+  `jj`, and not only the newest of each branch. Those that others in Git are built on throw `IMMUTABLE` when
+  something would change them. It is off by default, and 3.0 will turn it on.
 - `undo()` and `redo()` of `git.fetch()`. They move the refs in Git too, except those that Git moved since:
   `restoredState.leftRefs` names these.
 
