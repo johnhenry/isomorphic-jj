@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import nodeHttp from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import git from 'isomorphic-git';
 import http from 'isomorphic-git/http/node';
 import { createJJ } from '../../src/index.js';
@@ -465,7 +466,15 @@ describe('what comes after a fetch', () => {
   it('says when a shallow clone has no common commit', async () => {
     push('main', 'b.txt', 'b');
     const shallow = path.join(base, 'shallow');
-    run(base, 'clone', '-q', '--depth=1', '--no-single-branch', `file://${bare()}`, 'shallow');
+    run(
+      base,
+      'clone',
+      '-q',
+      '--depth=1',
+      '--no-single-branch',
+      pathToFileURL(bare()).href,
+      'shallow'
+    );
     run(shallow, 'remote', 'set-url', 'origin', url);
     jj = await open(shallow);
     await jj.git.init({ userName: 'Me', userEmail: 'me@example.com' });

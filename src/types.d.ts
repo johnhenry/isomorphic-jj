@@ -1610,6 +1610,8 @@ export interface JJ extends EventTarget {
       description: string;
       /** Files left as they are, because the operation could not read them. */
       notRestored?: string[];
+      /** Refs of remotes that Git moved since, and that stay where they are. */
+      leftRefs?: Array<{ ref: string; commitId: string | null }>;
     }>;
     revert(args: OperationRevertArgs): Promise<{
       reverted: OperationID;
@@ -1922,9 +1924,7 @@ export interface JJ extends EventTarget {
       revision?: ChangeID;
       target?: ChangeID;
     }): Promise<{ name: string; changeId: ChangeID; updated: boolean }>;
-    list(args?: {
-      pattern?: string;
-    }): Promise<
+    list(args?: { pattern?: string }): Promise<
       Array<{ name: string; changeId: ChangeID; tracking?: { remote: string; ref: string } }>
     >;
     delete(args: { name: string }): Promise<{ deleted: string }>;
