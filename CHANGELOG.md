@@ -17,6 +17,8 @@
 - **The types no longer have `hooks`**, which never ran. *What to do:* listen to `change:updating` and
   `change:updated` ([#235](https://github.com/johnhenry/isomorphic-jj/issues/235)).
 
+## 2.6.0 — 2027-01-02 — A killed init(), squash() or abandon() leaves nothing half done
+
 ### Deprecated
 
 - **The option `hooks` of `createJJ()`.** The types have `preCommit` and `postCommit`, but these never ran.
@@ -33,8 +35,8 @@
   moment. The next method waited for up to 30 seconds then
   ([#230](https://github.com/johnhenry/isomorphic-jj/issues/230)).
 - `squash()` and `abandon()` change all changes at once. When the process was killed in between, the source
-  was abandoned, and the target did not have its files. After an error, such as a Git commit that could not
-  be written, everything is as before ([#221](https://github.com/johnhenry/isomorphic-jj/issues/221)).
+  was abandoned, and the target did not have its files. After an error before they are written, such as in a
+  Git commit, everything is as before ([#221](https://github.com/johnhenry/isomorphic-jj/issues/221)).
 - When `init()` is killed, it does not leave half of `.git/HEAD`, `.git/config` or `.gitignore`. With half a
   `.git/HEAD`, the next `init()` failed. The next one also keeps what `config.set()` wrote in between.
 - The type of `files` in a conflict between a file and a directory is an object of entries by path, as it
