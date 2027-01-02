@@ -539,7 +539,7 @@ console.log(`Total: ${stats.changes.total}, Mine: ${stats.changes.mine}`);
 const ops = await jj.obslog({ limit: 20 });
 
 // Undo last operation: history, files, bookmarks, tags, workspaces, sparse
-// patterns or Git remotes. git.fetch/push/clone/export, workspace.remove and
+// patterns, Git remotes and their bookmarks. git.push/clone/export, workspace.remove and
 // operations.abandon cannot be undone: undo() then throws CANNOT_UNDO.
 await jj.undo();
 // Files come back byte for byte, whatever their size or type. When the content is
@@ -572,6 +572,11 @@ await jj.git.init({
 
 // Fetch from Git remotes
 await jj.git.fetch({ remote: 'origin' });
+// What the remote has is `origin/main`, or `main@origin` as in jj. This is a `git pull`:
+// await jj.new({ parents: ['@', 'origin/main'], message: 'Merge main' });
+// After bookmark.track({ name: 'main', remote: 'origin' }), the fetch moves your `main` too.
+// Go there before git.export(), or put your work on top with rebase():
+// await jj.new({ parents: ['main'] });
 
 // Push to Git remotes
 await jj.git.push({ remote: 'origin', refs: ['main'] });
@@ -753,7 +758,7 @@ await jj.bookmark.set({ name: 'feature-x', target: status.workingCopy.changeId }
 await jj.git.export(); // makes the bookmark a Git branch
 await jj.remote.push({ remote: 'origin', refs: ['feature-x'] });
 
-// List bookmarks
+// List bookmarks. With { allRemotes: true }, also those such as origin/main
 const bookmarks = await jj.bookmark.list();
 ```
 

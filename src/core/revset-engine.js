@@ -24,7 +24,7 @@ import { JJError } from '../utils/errors.js';
  * @typedef {object} ChangeGraph
  * @property {() => Promise<any>} load
  * @property {() => any[]} getAll
- * @property {(id: string) => Promise<any>} getChange
+ * @property {(id: string, cache?: object) => Promise<any>} getChange
  * @property {(id: string) => string[]} getParents
  * @property {(id: string) => string[]} getChildren
  */
@@ -118,14 +118,35 @@ const SYMBOL_STOP_CHARS = new Set([
  * dispatches on the now-unambiguous function name.
  *
  * @param {string} source
- * @returns {Array<{type: string, value?: string}>}
+ * @returns {Array<{type: string, value?: string, remote?: string}>}
  */
 function tokenize(source) {
+  /** @type {Array<any>} */
   const tokens = [];
   let i = 0;
   const n = source.length;
   const isRange = (/** @type {number} */ at) =>
     source.startsWith('..', at) || source.startsWith('::', at);
+
+  // `main@origin`: without a space on either side.
+  const readRemote = () => {
+    const from = i + 1;
+    if (source[i] !== '@' || from >= n || isStop(from)) return;
+    const quote = ['"', "'"].includes(source[from]) ? source[from] : null;
+    const end = quote ? source.indexOf(quote, from + 1) + 1 : endOfName(from);
+    if (end === 0) return;
+    const [start, stop] = quote ? [from + 1, end - 1] : [from, end];
+    tokens[tokens.length - 1].remote = source.slice(start, stop);
+    i = end;
+  };
+  // A `-` or `+` between two parts of a name belongs to it, as in jj: `a-b`, but not `a-`.
+  const isStop = (/** @type {number} */ at) =>
+    at >= n || SYMBOL_STOP_CHARS.has(source[at]) || isRange(at);
+  const endOfName = (/** @type {number} */ from) => {
+    let at = from;
+    while (!isStop(at) || (at > from && '-+'.includes(source[at]) && !isStop(at + 1))) at++;
+    return at;
+  };
 
   while (i < n) {
     const ch = source[i];
@@ -196,18 +217,13 @@ function tokenize(source) {
       }
       tokens.push({ type: 'SYMBOL', value });
       i = j + 1;
+      readRemote();
       continue;
     }
 
     // Bare symbol (identifier, hex change id, glob pattern, etc.) — consume until a
     // structural character.
-    // A `-` or `+` between two parts of a name belongs to it, as in jj: `a-b`, but not `a-`.
-    const isStop = (/** @type {number} */ at) =>
-      at >= n || SYMBOL_STOP_CHARS.has(source[at]) || isRange(at);
-    const isInName = (/** @type {number} */ at) =>
-      !isStop(at) || ('-+'.includes(source[at]) && at > i && !isStop(at + 1));
-    let j = i;
-    while (j < n && isInName(j)) j++;
+    const j = endOfName(i);
     if (j === i) {
       throw new JJError('INVALID_REVSET', `Unexpected character '${ch}' in revset expression`, {
         expression: source,
@@ -226,6 +242,7 @@ function tokenize(source) {
     } else {
       tokens.push({ type: 'SYMBOL', value: name });
       i = j;
+      readRemote();
     }
   }
 
@@ -247,7 +264,7 @@ function tokenize(source) {
 
 class RevsetParser {
   /**
-   * @param {Array<{type: string, value?: string, name?: string, argsRaw?: string}>} tokens
+   * @param {Array<{type: string, value?: string, remote?: string, name?: string, argsRaw?: string}>} tokens
    * @param {string} source - Original source (for error messages)
    */
   constructor(tokens, source) {
@@ -368,7 +385,7 @@ class RevsetParser {
       this.next();
       const value = /** @type {string} */ (tok.value);
       const { dir, depth } = this.parseSuffixDepth();
-      return { type: 'symbol', value, dir, depth };
+      return { type: 'symbol', value, remote: tok.remote, dir, depth };
     }
 
     this.fail(`Invalid revset expression: ${this.source}`);
@@ -448,7 +465,7 @@ export class RevsetEngine {
    * @returns {string}
    */
   _suggestion() {
-    return 'Use @, @-, @+, the name of a tag or a bookmark, bookmark(name), all(), builtin_log(), none(), root(), visible_heads(), ancestors(revset[, depth]), author(name), author_name(x), author_email(x), committer(x), committer_name(x), committer_email(x), subject(pattern), description(text), change_id(prefix), commit_id(prefix), empty(), mine(), merge(), merges(), forks(), signed(), divergent(), file(pattern), roots(revset), heads(revset), parents(revset), children(revset), first_parent(revset), first_ancestors(revset), fork_point(revset), merge_point(revset), exactly(revset, n), present(revset), coalesce(a, b, ...), latest(revset, [count]), tags([pattern]), remote_tags([pattern]), bookmarks([pattern]), last(N[dh]), since(date), between(start, end), descendants(rev[, depth]), common_ancestor(rev1, rev2), range(base..tip), diverge_point(rev1, rev2), connected(revset), operators (x-, x+), ranges (x..y, x::y, each side may be left out), set operations (& | ~), "a quoted name", or a direct change ID (git_refs()/git_head() still work but are deprecated — jj removed them in v0.43; use bookmarks()/tags()/@ instead)';
+    return 'Use @, @-, @+, the name of a tag or a bookmark, main@origin, bookmark(name), all(), builtin_log(), none(), root(), visible_heads(), ancestors(revset[, depth]), author(name), author_name(x), author_email(x), committer(x), committer_name(x), committer_email(x), subject(pattern), description(text), change_id(prefix), commit_id(prefix), empty(), mine(), merge(), merges(), forks(), signed(), divergent(), file(pattern), roots(revset), heads(revset), parents(revset), children(revset), first_parent(revset), first_ancestors(revset), fork_point(revset), merge_point(revset), exactly(revset, n), present(revset), coalesce(a, b, ...), latest(revset, [count]), tags([pattern]), remote_tags([pattern]), bookmarks([pattern]), last(N[dh]), since(date), between(start, end), descendants(rev[, depth]), common_ancestor(rev1, rev2), range(base..tip), diverge_point(rev1, rev2), connected(revset), operators (x-, x+), ranges (x..y, x::y, each side may be left out), set operations (& | ~), "a quoted name", or a direct change ID (git_refs()/git_head() still work but are deprecated — jj removed them in v0.43; use bookmarks()/tags()/@ instead)';
   }
 
   /**
@@ -487,13 +504,18 @@ export class RevsetEngine {
         return await this.applySuffix([workingCopyId], node.dir, node.depth);
       }
       case 'symbol': {
-        if (!/^[0-9a-f]{32}$/.test(node.value)) {
-          const named = await this.findOne(node.value);
+        if (node.remote !== undefined || !/^[0-9a-f]{32}$/.test(node.value)) {
+          const named = await this.findOne(node.value, node.remote);
           if (named) return await this.applySuffix([named], node.dir, node.depth);
-          throw new JJError('INVALID_REVSET', `Invalid revset expression: ${node.value}`, {
-            expression: node.value,
-            suggestion: this._suggestion(),
-          });
+          const expression = [node.value, node.remote].filter((part) => part !== undefined);
+          throw new JJError(
+            'INVALID_REVSET',
+            `Invalid revset expression: ${expression.join('@')}`,
+            {
+              expression: expression.join('@'),
+              suggestion: this._suggestion(),
+            }
+          );
         }
         if (node.depth > 0) {
           // Suffixed change-id form never validated existence of the base id
@@ -522,9 +544,15 @@ export class RevsetEngine {
    * What a name without a function around it stands for, in the order of jj.
    *
    * @param {string} name - A tag, a bookmark, or the beginning of a change or commit ID
+   * @param {string} [remote] - Then `name` is a branch there
    * @returns {Promise<string[]>} Change IDs, several for the beginning of more than one
    */
-  async findNamed(name) {
+  async findNamed(name, remote) {
+    if (remote !== undefined) {
+      await this.graph.load();
+      await this.bookmarkStore?.load();
+      return this.bookmarkStore?.findRemote?.(name, remote) || [];
+    }
     if (/^[0-9a-f]{32}$/.test(name)) return [name];
     const tagged = (await this.tagStore?.list())?.find(
       (/** @type {any} */ tag) => tag.name === name
@@ -533,6 +561,11 @@ export class RevsetEngine {
     await this.bookmarkStore?.load();
     const bookmarked = await this.bookmarkStore?.get(name);
     if (bookmarked) return [bookmarked];
+    if (name.includes('/')) {
+      await this.graph.load();
+      const there = this.bookmarkStore?.findRemote?.(name) || [];
+      if (there.length > 0) return there;
+    }
     if (!/^[0-9a-f]{1,40}$/.test(name)) return [];
     const ids = await this.filterByIdPrefix(name, 'changeId');
     return [...new Set(ids.length > 0 ? ids : await this.filterByIdPrefix(name, 'commitId'))];
@@ -540,10 +573,18 @@ export class RevsetEngine {
 
   /**
    * @param {string} name
+   * @param {string} [remote]
    * @returns {Promise<string|undefined>} The one change of that name
    */
-  async findOne(name) {
-    const named = await this.findNamed(name);
+  async findOne(name, remote) {
+    const named = await this.findNamed(name, remote);
+    if (named.length > 1 && name.includes('/')) {
+      throw new JJError('AMBIGUOUS_ID', `"${name}" is a bookmark of ${named.length} remotes`, {
+        expression: name,
+        matches: named,
+        suggestion: 'Write the remote after the name, as in main@origin',
+      });
+    }
     if (named.length > 1) {
       throw new JJError(
         'AMBIGUOUS_ID',
@@ -1214,7 +1255,10 @@ export class RevsetEngine {
 
     const roots = new Set([this.workingCopy.getCurrentChangeId()]);
     await this.bookmarkStore.load();
-    for (const bookmark of await this.bookmarkStore.list()) roots.add(bookmark.changeId);
+    // Where a remote has a branch does not bring a change back that undo() took away.
+    for (const { changeId, commitId } of await this.bookmarkStore.list()) {
+      if (!commitId) roots.add(changeId);
+    }
     for (const tag of await this.tagStore.list()) roots.add(tag.changeId);
     const reachable = new Set();
     for (const rootId of roots) {
@@ -1234,6 +1278,7 @@ export class RevsetEngine {
    */
   async _computeUnreferencedOrphans(allChanges) {
     const trackedHeads = new Set();
+    const there = new Set(allChanges.map((change) => change.changeId));
     try {
       const wcId = this.workingCopy && this.workingCopy.getCurrentChangeId();
       if (wcId) trackedHeads.add(wcId);
@@ -1243,6 +1288,8 @@ export class RevsetEngine {
     if (this.bookmarkStore) {
       await this.bookmarkStore.load();
       for (const bookmark of await this.bookmarkStore.list()) {
+        // A remote can have thousands, and most of their commits are no changes here.
+        if (bookmark.commitId && !there.has(bookmark.changeId)) continue;
         if (bookmark && bookmark.changeId) trackedHeads.add(bookmark.changeId);
       }
     }
@@ -1668,8 +1715,9 @@ export class RevsetEngine {
     await this.graph.load();
 
     const changes = [];
+    const cache = {};
     for (const changeId of changeIds) {
-      const change = await this.graph.getChange(changeId);
+      const change = await this.graph.getChange(changeId, cache);
       if (change) {
         changes.push(change);
       }
@@ -2020,9 +2068,10 @@ export class RevsetEngine {
     await this.graph.load();
 
     const parents = new Set();
+    const cache = {};
 
     for (const changeId of changeIds) {
-      const change = await this.graph.getChange(changeId);
+      const change = await this.graph.getChange(changeId, cache);
       if (change && change.parents) {
         for (const parent of change.parents) {
           parents.add(parent);

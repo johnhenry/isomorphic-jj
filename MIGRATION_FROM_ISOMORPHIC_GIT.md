@@ -237,20 +237,17 @@ await jj.git.push({
   onAuth: () => ({ username, password })
 });
 
-// Pull = fetch, import, and put your change on top (conflicts don't block!)
-await jj.git.fetch({ remote: 'origin', refs: ['main'] });
-await git.branch({
-  fs, dir: directory, ref: 'upstream', object: 'refs/remotes/origin/main', force: true
-});
-await jj.git.import(); // the branch `upstream` is a bookmark now
-await jj.rebase({ source: '@', destination: 'upstream' });
+// Pull = fetch, and put your change on top (conflicts don't block!)
+await jj.git.fetch({ remote: 'origin' });
+await jj.rebase({ source: '@', destination: 'origin/main' });
 ```
 
-`git.fetch()` makes no bookmark for `origin/main`, and `git.import()` reads only local branches. That is why
-the example makes a local branch, `upstream`. `rebase()` moves one change and those above it: with several
-changes of your own, name the lowest one. For a merge commit, call
-`jj.new({ message, parents: ['@', 'upstream'] })` in place of `rebase()`. `merge()` does not work here: an
-imported commit has no parents in `log()`, so it finds no common ancestor.
+`rebase()` moves one change and those above it: with several changes of your own, name the lowest one. For a
+merge commit, call `jj.new({ message, parents: ['@', 'origin/main'] })` in place of `rebase()`.
+
+After `jj.bookmark.track({ name: 'main', remote: 'origin' })`, the fetch moves your bookmark `main` too. Call
+`rebase()`, or `jj.new({ parents: ['main'] })` without work of your own, before `jj.git.export()`: that moves
+no files on disk, and leaves the checked-out branch alone until the working copy is there.
 
 In a repository that you did not clone, call `jj.git.remote.add({ name: 'origin', url })` once.
 
@@ -284,7 +281,8 @@ console.log(ops); // The last 10 operations
 await jj.redo();
 ```
 
-What left the repository cannot be undone: after `git.fetch()` or `git.push()`, `undo()` throws `CANNOT_UNDO`.
+What left the repository cannot be undone: after `git.push()`, `undo()` throws `CANNOT_UNDO`. After
+`git.fetch()`, it takes the bookmarks of the remote back.
 
 ---
 

@@ -33,6 +33,22 @@ export function generateChangeId() {
 }
 
 /**
+ * A change ID for a commit from Git, the same one in every clone. `jj` takes this one too for a
+ * commit that names none itself: the last 16 bytes of its ID, with the bits in reverse order.
+ *
+ * @param {string} commitId
+ * @returns {string} 32-character lowercase hex string
+ */
+export function changeIdOfCommit(commitId) {
+  const bits = [...commitId.slice(8)].map((digit) => parseInt(digit, 16).toString(2));
+  const reversed = bits.map((four) => [...four.padStart(4, '0')].reverse().join(''));
+  return reversed
+    .reverse()
+    .map((four) => parseInt(four, 2).toString(16))
+    .join('');
+}
+
+/**
  * Generate an operation ID from operation content
  *
  * Uses SHA-256 hash of operation content for integrity verification.

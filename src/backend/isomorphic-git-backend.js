@@ -18,6 +18,8 @@ import { mkdirp } from '../utils/mkdirp.js';
 import { utf8Decode } from '../utils/bytes.js';
 
 const DOTS_MARK = '\u0001';
+/** In the `cache` of readCommitFiles(). */
+const TREES = Symbol('trees');
 
 /**
  * isIgnored() throws for a name such as `...`, which is an ordinary one. With a mark at its
@@ -26,6 +28,19 @@ const DOTS_MARK = '\u0001';
  * @param {string} text - A path, or the text of a file with rules
  */
 const markDots = (text) => text.replace(/(^|[/!])(\.{3,})(?=\/|[ \t\r]*$)/gm, `$1$2${DOTS_MARK}`);
+
+/** What isomorphic-git calls of a file system. */
+const FS_COMMANDS = ['readFile', 'writeFile', 'mkdir', 'rmdir', 'unlink', 'stat', 'lstat'];
+FS_COMMANDS.push('readdir', 'readlink', 'symlink', 'rm', 'cp');
+
+/**
+ * @param {string} name - Of a ref
+ * @returns {string[]} `a` and `a/b` for `a/b/c`. None of them can be a ref at the same time
+ */
+export const foldersOf = (name) => {
+  const parts = name.split('/');
+  return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join('/'));
+};
 
 /**
  * Backend adapter for isomorphic-git
@@ -224,12 +239,12 @@ export class IsomorphicGitBackend {
         }
       } else {
         // Create or update ref
-        await git.writeRef({
-          fs: this.fs,
-          dir: this.dir,
-          ref: name,
-          value: oid,
-          force: true,
+        const { fs, dir } = this;
+        const write = () => git.writeRef({ fs, dir, ref: name, value: oid, force: true });
+        await write().catch(async (error) => {
+          // `a` after `a/b` went: Git leaves the folder sometimes, and takes it away here too.
+          if (!(await this.removeEmpty(`${dir}/.git/${name}`))) throw error;
+          await write();
         });
       }
     } catch (error) {
@@ -289,6 +304,197 @@ export class IsomorphicGitBackend {
         originalError: error,
       });
     }
+  }
+
+  /**
+   * The branches of a remote, as Git has them here. Reads `packed-refs` once, as there can be
+   * thousands.
+   *
+   * @param {string} remote
+   * @returns {Promise<Map<string, string>>} Commit by the name of the branch, without `HEAD`
+   */
+  async remoteBranches(remote) {
+    const { fs, dir } = this;
+    const prefix = `refs/remotes/${remote}`;
+    const nested = await this.remotesIn(remote);
+    const names = (await git.listRefs({ fs, dir, filepath: prefix })).filter(
+      (/** @type {string} */ name) => !nested.some((other) => name.startsWith(`${other}/`))
+    );
+    const read = (/** @type {string} */ name) =>
+      fs.promises.readFile(`${dir}/.git/${name}`, 'utf8').catch(() => '');
+    const packed = new Map(
+      [...String(await read('packed-refs')).matchAll(/^([0-9a-f]{40}) (\S+)\r?$/gm)].map(
+        ([, oid, name]) => [name, oid]
+      )
+    );
+    const found = new Map();
+    for (const name of names) {
+      const loose = String(await read(`${prefix}/${name}`)).trim();
+      // Another one than a commit ID is `HEAD`, which names the default branch.
+      const oid = loose || packed.get(`${prefix}/${name}`);
+      if (oid && /^[0-9a-f]{40}$/.test(oid) && name !== 'HEAD') found.set(name, oid);
+    }
+    return found;
+  }
+
+  /**
+   * @param {string} remote
+   * @returns {Promise<string[]>} What comes after `a/` of remotes such as `a/b`, for the remote
+   *   `a`: their branches are in the same directory as its own
+   */
+  async remotesIn(remote) {
+    const remotes = await git.listRemotes({ fs: this.fs, dir: this.dir });
+    return remotes
+      .filter((/** @type {any} */ other) => other.remote.startsWith(`${remote}/`))
+      .map((/** @type {any} */ other) => other.remote.slice(remote.length + 1));
+  }
+
+  /** @returns {Promise<string>} The remote of the branch that is checked out, or `origin` */
+  async defaultRemote() {
+    const { fs, dir } = this;
+    const branch = await git.currentBranch({ fs, dir }).catch(() => undefined);
+    const own = branch && (await git.getConfig({ fs, dir, path: `branch.${branch}.remote` }));
+    return own || 'origin';
+  }
+
+  /** @param {string} name - Also one in `packed-refs`. Folders that are empty then go too */
+  async deleteRef(name) {
+    const { fs, dir } = this;
+    await git.deleteRef({ fs, dir, ref: name });
+    const parts = name.split('/');
+    for (parts.pop(); parts.length > 3; parts.pop()) {
+      const isGone = await fs.promises.rmdir(`${dir}/.git/${parts.join('/')}`).then(
+        () => true,
+        () => false
+      );
+      if (!isGone) return;
+    }
+  }
+
+  /**
+   * @param {string} folder
+   * @returns {Promise<boolean>} Whether it was a folder with nothing but empty ones in it, and went
+   */
+  async removeEmpty(folder) {
+    const { promises } = this.fs;
+    try {
+      if (!(await lstat(this.fs, folder)).isDirectory()) return false;
+      for (const name of await promises.readdir(folder)) {
+        if (!(await this.removeEmpty(`${folder}/${name}`))) return false;
+      }
+      await promises.rmdir(folder);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * @param {string} remote
+   * @returns {Promise<string|null>} What `refs/remotes/<remote>/HEAD` says: `ref: ` and the ref of
+   *   the default branch, or a commit ID
+   */
+  async remoteHead(remote) {
+    const file = `${this.dir}/.git/refs/remotes/${remote}/HEAD`;
+    const text = await this.fs.promises.readFile(file, 'utf8').catch(() => '');
+    return String(text).trim() || null;
+  }
+
+  /**
+   * @param {string} remote
+   * @param {string|null} head - As from remoteHead(). One that names no ref is not written, and
+   *   one of that kind goes: `git fsck` takes it for an error
+   */
+  async setRemoteHead(remote, head) {
+    const name = `refs/remotes/${remote}/HEAD`;
+    const target = head?.startsWith('ref: ') ? head.slice(5) : null;
+    if (!head || (target && !(await this.readRef(target)))) {
+      if (await this.remoteHead(remote)) await this.deleteRef(name);
+    } else if (target) {
+      const { fs, dir } = this;
+      await git.writeRef({ fs, dir, ref: name, value: target, symbolic: true, force: true });
+    } else await this.updateRef(name, head);
+  }
+
+  /**
+   * Whether `git fetch --prune` may take it: a refspec of the remote puts branches there, and it
+   * came from one. Something else can be there too, such as `origin/pr/7` after
+   * `git fetch origin refs/pull/7/head:refs/remotes/origin/pr/7`.
+   *
+   * @param {string} remote
+   * @param {string} name
+   * @returns {Promise<boolean>} Also false when that cannot be told
+   */
+  async isFetchedBranch(remote, name) {
+    const { fs, dir } = this;
+    const log = await fs.promises
+      .readFile(`${dir}/.git/logs/refs/remotes/${remote}/${name}`, 'utf8')
+      .catch(() => null);
+    // `git clone` and isomorphic-git write no log, and they fetch only branches there.
+    return log === null || /: storing head$|\tupdate by push$/m.test(String(log));
+  }
+
+  /**
+   * @param {string} remote
+   * @returns {Promise<(name: string) => boolean>} Whether `fetch` in the configuration puts a
+   *   branch of the remote there
+   */
+  async coversBranch(remote) {
+    const { fs, dir } = this;
+    const specs = await git.getConfigAll({ fs, dir, path: `remote.${remote}.fetch` });
+    const targets = specs
+      .map((/** @type {string} */ spec) => spec.replace(/^\+/, '').split(':'))
+      .filter(([from, to]) => from.startsWith('refs/heads/') && to)
+      .map(([, to]) => to.split('*'));
+    return (name) => {
+      const ref = `refs/remotes/${remote}/${name}`;
+      return targets.some(([start, end]) =>
+        end === undefined
+          ? ref === start
+          : ref.length >= start.length + end.length && ref.startsWith(start) && ref.endsWith(end)
+      );
+    };
+  }
+
+  /**
+   * The file system for a fetch. It sees what the fetch writes, which is all that the remote has,
+   * and takes away what is in the way: the folder `a/` of a deleted branch `a/b` when there is a
+   * branch `a` now, or the other way round. isomorphic-git would stop there, with a part written.
+   *
+   * @param {string} remote
+   * @returns {Promise<{ fs: any, written: Set<string> }>}
+   */
+  async watchRefs(remote) {
+    const { promises } = this.fs;
+    const own = new Set((await this.remoteBranches(remote)).keys());
+    const folders = new Set([...own].flatMap(foldersOf));
+    const written = new Set();
+    const marker = `/.git/refs/remotes/${remote}/`;
+    /** @type {Record<string, any>} */
+    const watched = {};
+    for (const command of FS_COMMANDS) {
+      if (typeof promises[command] === 'function') {
+        watched[command] = promises[command].bind(promises);
+      }
+    }
+    watched.writeFile = async (/** @type {string} */ file, /** @type {any[]} */ ...rest) => {
+      const at = String(file).indexOf(marker);
+      const name = at < 0 ? 'HEAD' : file.slice(at + marker.length);
+      if (name !== 'HEAD' && !written.has(name)) {
+        written.add(name);
+        const inTheWay = foldersOf(name).filter((folder) => own.has(folder));
+        if (folders.has(name)) {
+          inTheWay.push(...[...own].filter((other) => other.startsWith(`${name}/`)));
+        }
+        for (const other of inTheWay) {
+          await this.deleteRef(`refs/remotes/${remote}/${other}`);
+          own.delete(other);
+        }
+        await this.removeEmpty(file);
+      }
+      return promises.writeFile(file, ...rest);
+    };
+    return { fs: { promises: watched }, written };
   }
 
   /**
@@ -447,7 +653,7 @@ export class IsomorphicGitBackend {
    * Read a commit and list every file in its tree.
    *
    * @param {string} commitId
-   * @param {object} [cache] - As for getObject()
+   * @param {Record<string|symbol, any>} [cache] - As for getObject()
    * @returns {Promise<{tree: string, parents: string[], files: Map<string, {oid: string, mode: string}>, message: string, author: any, committer: any}>}
    */
   async readCommitFiles(commitId, cache = {}) {
@@ -455,9 +661,11 @@ export class IsomorphicGitBackend {
     const { commit } = await git.readCommit({ fs, dir, cache, oid: commitId });
     /** @type {Map<string, {oid: string, mode: string}>} */
     const files = new Map();
+    /** Commits after each other have most of their trees in common. @type {Map<string, any[]>} */
+    const trees = (cache[TREES] ??= new Map());
     const read = async (/** @type {string} */ oid, /** @type {string} */ prefix) => {
-      const { tree } = await git.readTree({ fs, dir, cache, oid });
-      for (const entry of tree) {
+      if (!trees.has(oid)) trees.set(oid, (await git.readTree({ fs, dir, cache, oid })).tree);
+      for (const entry of /** @type {any[]} */ (trees.get(oid))) {
         if (entry.type === 'tree') await read(entry.oid, `${prefix}${entry.path}/`);
         else files.set(prefix + entry.path, { oid: entry.oid, mode: entry.mode });
       }
@@ -502,9 +710,10 @@ export class IsomorphicGitBackend {
    * to the new one. Any other entry stays, whatever the user has staged there.
    *
    * @param {string} commitId
+   * @param {string} [indexAt] - The commit of the index, when only the branch was moved since
    * @returns {Promise<string|undefined>} The name of the branch that moved
    */
-  async moveHead(commitId) {
+  async moveHead(commitId, indexAt) {
     const { fs, dir } = this;
     const before = await git.resolveRef({ fs, dir, ref: 'HEAD' }).catch(() => null);
     if (before === commitId) return undefined;
@@ -517,6 +726,15 @@ export class IsomorphicGitBackend {
       // Without an index, Git takes every file for deleted: make all of it again.
       const isKept = before && (await this.checkIndex()) && (await this.hasObject(before));
       const old = isKept ? (await this.readCommitFiles(before)).files : new Map();
+      if (isKept && indexAt && (await this.hasObject(indexAt))) {
+        const { files: inIndex } = await this.readCommitFiles(indexAt);
+        for (const filepath of new Set([...old.keys(), ...inIndex.keys()])) {
+          const { oid, mode } = old.get(filepath) || {};
+          const other = inIndex.get(filepath);
+          // Not the same in both: set it again below.
+          if (other?.oid !== oid || other?.mode !== mode) old.set(filepath, { oid: '', mode: '' });
+        }
+      }
       const { files } = await this.readCommitFiles(commitId);
       const cache = {};
       for (const filepath of old.keys()) {
@@ -540,6 +758,13 @@ export class IsomorphicGitBackend {
       console.warn(`Could not update the Git index: ${error.message}`);
     }
     return branch?.slice('refs/heads/'.length);
+  }
+
+  /** @returns {Promise<boolean>} Whether Git has files on disk here, and an index for them */
+  async hasCheckout() {
+    const { fs, dir } = this;
+    if (String(await git.getConfig({ fs, dir, path: 'core.bare' })) === 'true') return false;
+    return Boolean(await fs.promises.stat(`${dir}/.git/index`).catch(() => null));
   }
 
   /** @returns {Promise<string|undefined>} Such as `refs/heads/main`, or none */
@@ -907,7 +1132,8 @@ export class IsomorphicGitBackend {
    *
    * @param {Object} opts - Fetch options
    * @param {string} opts.remote - Remote name or URL
-   * @param {string[]} [opts.refs] - Ref specs to fetch
+   * @param {string[]} [opts.refs] - Ref specs to fetch. Without it all branches, and those that
+   *   the remote has deleted go
    * @param {number} [opts.depth] - Create a shallow clone with history truncated to depth (v0.4)
    * @param {boolean} [opts.relative] - Depth measured from current shallow depth (v0.4)
    * @param {boolean} [opts.singleBranch] - Only fetch single branch (v0.4)
@@ -915,7 +1141,10 @@ export class IsomorphicGitBackend {
    * @param {string} [opts.corsProxy] - CORS proxy URL
    * @param {any} [opts.onProgress] - Progress callback
    * @param {any} [opts.onAuth] - Authentication callback
-   * @returns {Promise<{fetchedRefs: Array<any>, updatedRefs: Array<any>}>} Fetch result
+   * @param {Set<string>} [opts.seen] - Gets the names of the branches that the remote has
+   * @param {(name: string) => boolean|undefined} [opts.isBranch] - Whether the remote had a branch
+   *   of that name, when that is known
+   * @returns {Promise<{fetchedRefs: Array<any>, updatedRefs: Array<any>, prunedRefs?: string[]}>} Fetch result
    */
   async fetch(opts) {
     if (!this.http) {
@@ -930,11 +1159,21 @@ export class IsomorphicGitBackend {
       const fetchedRefs = [];
       const updatedRefs = [];
 
+      if (!opts.refs && !opts.singleBranch) {
+        const pruned = await this.fetchBranches(opts);
+        for (const [name, oid] of await this.remoteBranches(opts.remote)) {
+          fetchedRefs.push({ name: `refs/remotes/${opts.remote}/${name}`, oid });
+        }
+        updatedRefs.push(...fetchedRefs.map(({ name }) => name));
+        return { fetchedRefs, updatedRefs, ...(pruned.length > 0 && { prunedRefs: pruned }) };
+      }
+
       // Fetch each ref spec (isomorphic-git fetches one at a time)
       const refsToFetch = opts.refs || ['HEAD'];
+      const { fs, written } = await this.watchRefs(opts.remote);
       for (const ref of refsToFetch) {
         await git.fetch({
-          fs: this.fs,
+          fs,
           http: this.http,
           dir: this.dir,
           remote: opts.remote,
@@ -957,6 +1196,7 @@ export class IsomorphicGitBackend {
         }
       }
 
+      for (const name of written) opts.seen?.add(name);
       return { fetchedRefs, updatedRefs };
     } catch (error) {
       if (error.code === 'HttpError' || error.code === 'NetworkError') {
@@ -976,6 +1216,60 @@ export class IsomorphicGitBackend {
         originalError: error,
       });
     }
+  }
+
+  /**
+   * Fetch all branches. Those that the remote has deleted go here too.
+   *
+   * @param {any} opts - As for fetch()
+   * @returns {Promise<string[]>} The refs that went
+   */
+  async fetchBranches(opts) {
+    const { http, dir } = this;
+    const { remote, corsProxy, onAuth } = opts;
+    const before = await this.remoteBranches(remote);
+    const { fs, written } = await this.watchRefs(remote);
+    let isEmpty;
+    try {
+      const { fetchHead } = await git.fetch({
+        fs,
+        http,
+        dir,
+        remote,
+        remoteRef: 'HEAD',
+        depth: opts.depth,
+        relative: opts.relative,
+        tags: opts.noTags === true ? false : undefined,
+        corsProxy,
+        onProgress: opts.onProgress,
+        onAuth,
+      });
+      isEmpty = fetchHead === null;
+    } catch (error) {
+      if (error.code === 'NotFoundError') {
+        error.message +=
+          ' The default branch of the remote does not exist, and isomorphic-git cannot fetch ' +
+          'without it. Choose another default branch on the remote';
+      }
+      throw error;
+    }
+    for (const name of written) opts.seen?.add(name);
+    // Not with its own `prune`: that takes all that is not on the remote.
+    if (isEmpty || written.size > 0) {
+      const isCovered = await this.coversBranch(remote);
+      // Those that were in the way went already.
+      for (const name of (await this.remoteBranches(remote)).keys()) {
+        if (!before.has(name) || written.has(name) || !isCovered(name)) continue;
+        const isBranch = opts.isBranch?.(name) ?? (await this.isFetchedBranch(remote, name));
+        if (isBranch) await this.deleteRef(`refs/remotes/${remote}/${name}`);
+      }
+    }
+    const now = await this.remoteBranches(remote);
+    const pruned = [...before.keys()].filter((name) => !now.has(name));
+    if (pruned.length > 0) await this.setRemoteHead(remote, await this.remoteHead(remote));
+    // A shallow clone can have got the history that it lacked.
+    this.history.clear();
+    return pruned.map((name) => `refs/remotes/${remote}/${name}`);
   }
 
   /**

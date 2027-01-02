@@ -176,6 +176,8 @@ export interface Bookmark {
   changeId: ChangeID;
   /** `null` for a local one */
   remote: string | null;
+  /** Of one from a remote: the commit that the branch is at there */
+  commitId?: string;
   tracking?: { remote: string; ref: string };
 }
 
@@ -836,10 +838,23 @@ export interface RemoteSetUrlArgs {
 }
 
 /**
+ * Bookmark list arguments
+ */
+export interface BookmarkListArgs {
+  /** Also those of remotes, such as `origin/main`. Default: false */
+  allRemotes?: boolean;
+}
+
+/**
  * Remote fetch arguments
  */
 export interface RemoteFetchArgs {
+  /** Default: the remote of the branch that is checked out, or `origin` */
   remote?: string;
+  /**
+   * Branches to name in the result. Without it, all are fetched, and those that the remote has
+   * deleted go here too
+   */
   refs?: string[];
   depth?: number;
   singleBranch?: boolean;
@@ -1119,6 +1134,8 @@ export interface UndoResult {
     fileCount: number;
     /** Files left as they are, because the operation could not read them. */
     notRestored?: string[];
+    /** Refs of remotes that Git moved since, and that stay where they are. */
+    leftRefs?: Array<{ ref: string; commitId: string | null }>;
   };
 }
 
@@ -1232,12 +1249,25 @@ export interface NavigationResult {
 }
 
 /**
+ * What happened to the bookmarks that track one of a remote. Only what there is.
+ */
+export interface FollowedBookmarks {
+  created?: string[];
+  moved?: string[];
+  deleted?: string[];
+  /** Moved or deleted on the remote, and moved here too: they stay where they are */
+  diverged?: string[];
+}
+
+/**
  * What a fetch returns. A backend of your own can return something else.
  */
-export interface FetchResult {
+export interface FetchResult extends FollowedBookmarks {
   fetchedRefs: Array<{ name: string; oid: string }>;
   /** Their names */
   updatedRefs: string[];
+  /** Refs of branches that the remote has deleted. They went here too */
+  prunedRefs?: string[];
 }
 
 /**
@@ -1546,8 +1576,8 @@ export interface JJ extends EventTarget {
   // Operations
   /**
    * Revert the last operation; called again, the one before it. Throws
-   * `CANNOT_UNDO` for an operation that cannot be reverted: `git.fetch`, `push`,
-   * `clone` and `export`, `workspace.remove`, `operations.abandon`, the one that
+   * `CANNOT_UNDO` for an operation that cannot be reverted: `git.push`, `clone`
+   * and `export`, `workspace.remove`, `operations.abandon`, the one that
    * created the repository, and operations recorded by 1.15.0 or earlier that
    * did not save the state they replaced.
    */
@@ -1561,6 +1591,8 @@ export interface JJ extends EventTarget {
       fileCount: number;
       /** Files left as they are, because the operation could not read them. */
       notRestored?: string[];
+      /** Refs of remotes that Git moved since, and that stay where they are. */
+      leftRefs?: Array<{ ref: string; commitId: string | null }>;
     };
   }>;
   operations: {
@@ -1586,6 +1618,8 @@ export interface JJ extends EventTarget {
       description: string;
       /** Files left as they are, because the operation could not read them. */
       notRestored?: string[];
+      /** Refs of remotes that Git moved since, and that stay where they are. */
+      leftRefs?: Array<{ ref: string; commitId: string | null }>;
     }>;
     revert(args: OperationRevertArgs): Promise<{
       reverted: OperationID;
@@ -1624,7 +1658,7 @@ export interface JJ extends EventTarget {
 
   // Bookmarks
   bookmark: {
-    list(): Promise<Bookmark[]>;
+    list(args?: BookmarkListArgs): Promise<Bookmark[]>;
     set(args: BookmarkSetArgs): Promise<{ name: string; changeId: ChangeID }>;
     create(args: BookmarkCreateArgs): Promise<{ name: string; changeId: ChangeID }>;
     move(args: BookmarkMoveArgs): Promise<{ name: string; from: ChangeID; to: ChangeID }>;
@@ -1641,7 +1675,13 @@ export interface JJ extends EventTarget {
     rename(
       args: BookmarkRenameArgs
     ): Promise<{ oldName: string; newName: string; changeId: ChangeID }>;
-    track(args: BookmarkTrackArgs): Promise<{ name: string; remote: string; tracking: boolean }>;
+    track(args: BookmarkTrackArgs): Promise<{
+      name: string;
+      remote: string;
+      tracking: boolean;
+      /** When no local bookmark was made, as Git has other commits on a branch of that name. */
+      suggestion?: string;
+    }>;
     untrack(
       args: BookmarkUntrackArgs
     ): Promise<{ name: string; tracking: boolean; wasTracking: boolean }>;
@@ -1669,7 +1709,7 @@ export interface JJ extends EventTarget {
     fetch(args?: RemoteFetchArgs): Promise<FetchResult>;
     push(args?: RemotePushArgs): Promise<PushResult>;
     /** Also needed to go on after `GIT_HEAD_MOVED`: a commit was made with Git. */
-    import(): Promise<{ imported: string[] }>;
+    import(): Promise<{ imported: string[] } & FollowedBookmarks>;
     export(args?: GitExportArgs): Promise<{
       exported: string[];
       /** Branches with other commits than their bookmark, which was not moved: not changed */
@@ -1898,7 +1938,9 @@ export interface JJ extends EventTarget {
       revision?: ChangeID;
       target?: ChangeID;
     }): Promise<{ name: string; changeId: ChangeID; updated: boolean }>;
-    list(args?: { pattern?: string }): Promise<
+    list(args?: {
+      pattern?: string;
+    }): Promise<
       Array<{ name: string; changeId: ChangeID; tracking?: { remote: string; ref: string } }>
     >;
     delete(args: { name: string }): Promise<{ deleted: string }>;

@@ -57,6 +57,13 @@ export class ChangeGraph {
     this.isUpgraded = false;
     /** What save() throws until the next load(). @type {Error|null} */
     this.mustNotSave = null;
+    /**
+     * Reads a change that is not in the graph: a commit that a remote has a branch at.
+     * @type {(changeId: string, cache?: object) => Promise<any>}
+     */
+    this.findElsewhere = async () => null;
+    /** What it found. log() does not show them, and they are not saved. @type {Map<string, any>} */
+    this.elsewhere = new Map();
     /** While together() runs: nothing is written or read. */
     this.isHeld = false;
   }
@@ -279,11 +286,35 @@ export class ChangeGraph {
    * Get a change by ID
    *
    * @param {string} changeId - Change ID
+   * @param {object} [cache] - The same one for several, as for CommitFiles.read()
    * @returns {Promise<Record<string, any>|null>} Change object or null if not found
    */
-  async getChange(changeId) {
+  async getChange(changeId, cache) {
     validateChangeId(changeId);
-    return this.nodes.get(changeId) || null;
+    const known = this.nodes.get(changeId) || this.elsewhere.get(changeId);
+    if (known) return known;
+    const found = await this.findElsewhere(changeId, cache);
+    if (!found) return null;
+    if (this.elsewhere.size >= 256) this.elsewhere.clear();
+    this.elsewhere.set(changeId, found);
+    return found;
+  }
+
+  /**
+   * Make a change from elsewhere one of the graph, as something is about to refer to it. It is
+   * saved with the next one.
+   *
+   * @param {string} changeId
+   * @returns {Promise<boolean>} Whether it was not in the graph
+   */
+  async adopt(changeId) {
+    if (this.nodes.has(changeId)) return false;
+    const change = await this.getChange(changeId);
+    if (!change) return false;
+    this.elsewhere.delete(changeId);
+    this.nodes.set(changeId, change);
+    this.commitIndex.set(change.commitId, changeId);
+    return true;
   }
 
   /**
