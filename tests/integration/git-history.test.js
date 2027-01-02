@@ -152,7 +152,6 @@ it('ends where a shallow clone does', async () => {
     expect(all.slice(1).map(({ description }) => description)).toEqual(['three', 'two']);
     expect(all.at(-1).parents).toEqual([]);
     run('fetch', '-q', '--unshallow');
-    jj = await open();
     expect((await texts()).slice(1)).toEqual(['three', 'two', 'one']);
   } finally {
     fs.rmSync(from, { recursive: true, force: true });

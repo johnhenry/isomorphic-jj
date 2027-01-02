@@ -52,7 +52,14 @@ export class GitHistory {
     if (!this.files) await this.readFiles();
     const tips = [...new Set(await this.tips())].sort();
     const key = tips.join();
-    if (key !== this.key) {
+    let isDone = key === this.key;
+    // A fetch can have brought more of a shallow clone.
+    for (const commitId of this.missing) {
+      if (!(await this.read(commitId, {}))) continue;
+      this.missing.delete(commitId);
+      isDone = false;
+    }
+    if (!isDone) {
       await this.walk(tips);
       this.key = key;
     }
@@ -62,12 +69,6 @@ export class GitHistory {
       if (this.graph.nodes.get(id)?.commitId !== commitId) this.byId.set(id, commitId);
     }
     this.nodesAbove = null;
-  }
-
-  /** After a fetch, a shallow clone can have more. */
-  forgetMissing() {
-    this.missing.clear();
-    this.key = '';
   }
 
   async readFiles() {
