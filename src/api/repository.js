@@ -8503,7 +8503,8 @@ export async function createJJ(options) {
     /**
      * Rebase a change to a new parent (matches `jj rebase`)
      *
-     * This is the proper JJ CLI semantic for moving changes in history.
+     * This is the proper JJ CLI semantic for moving changes in history. The whole change moves:
+     * `paths` is ignored. To move some of its files only, split() the change first.
      *
      * @param {Record<string, any>} args - Arguments
      * @returns {Promise<Object>} Updated change object
@@ -8511,13 +8512,6 @@ export async function createJJ(options) {
      * @example
      * // Rebase a feature change onto updated main
      * await jj.rebase({ changeId: 'abc123', newParent: 'def456' });
-     *
-     * // Rebase only specific file changes
-     * await jj.rebase({
-     *   changeId: 'abc123',
-     *   newParent: 'def456',
-     *   paths: ['src/feature.js']
-     * });
      */
     async rebase(args) {
       return await this.moveChange(args);
@@ -12130,8 +12124,7 @@ export async function createJJ(options) {
         const existingBookmark = await bookmarks.get(args.name);
         if (existingBookmark) {
           throw new JJError('BOOKMARK_EXISTS', `Bookmark ${args.name} already exists`, {
-            suggestion:
-              'Use bookmark.set() to update an existing bookmark, or bookmark.move() to move it',
+            suggestion: 'Use bookmark.move() to move it',
           });
         }
 

@@ -66,15 +66,16 @@ try {
 
   console.log('\ntime-based and misc:');
   await show(jj, 'last(2)');
-  // NOTE: duration forms — last(7d), last(24h), since(date) — filter on
-  // committer timestamps, which changes only carry when a git backend
-  // creates real commits. In storage-only mode they match nothing.
-  await show(jj, 'last(7d)', 'needs committer timestamps (git backend)');
+  // Duration forms — last(7d), last(24h), since(date) — filter on committer
+  // timestamps. They work with and without a git backend.
+  await show(jj, 'last(7d)', 'the changes of the last 7 days');
   await show(jj, 'builtin_log()', 'jj v0.44 alias for the default log set');
 
   // Sanity checks so this example fails loudly if revsets regress.
   const uiOnly = await jj.log({ revset: 'file("*.jsx")' });
   if (uiOnly.length === 0) throw new Error('file glob matched nothing');
+  const recent = await jj.log({ revset: 'last(7d)' });
+  if (recent.length === 0) throw new Error('last(7d) matched nothing');
   const diff = await jj.log({ revset: 'all() ~ description(core)' });
   if (diff.length === 0) throw new Error('difference operator returned nothing');
   const nested = await jj.log({ revset: 'roots(ancestors(@))' });
