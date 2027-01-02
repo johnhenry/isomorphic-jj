@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.7.0 — Unreleased — What was fetched can be merged
+## 2.7.0 — 2027-01-02 — What was fetched can be merged
 
 ### Changed
 
