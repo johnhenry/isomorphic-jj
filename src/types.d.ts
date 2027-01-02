@@ -426,6 +426,11 @@ export interface CreateJJOptions {
    * default to `true`.
    */
   followHead?: boolean;
+  /**
+   * `log()` and revsets have all commits of the Git history, as in `jj`, and not only what was
+   * imported as a change. Default: false. The next major version turns it on
+   */
+  gitHistory?: boolean;
 }
 
 /**

@@ -28,6 +28,9 @@
   `rebase({ source: '@', destination: 'origin/main' })` goes on top of it, and `merge()` works too. Before,
   this took a local branch and `git.import()`, and `merge()` threw "No common ancestor found for merge".
   `bookmark.list({ allRemotes: true })` has them, with `remote` and `commitId`. `log()` shows the same changes as before.
+- `createJJ({ gitHistory: true })`: `log()`, `show()` and revsets have all commits of the Git history, as in
+  `jj`, and not only the newest of each branch. Those that others in Git are built on throw `IMMUTABLE` when
+  something would change them. It is off by default, and 3.0 will turn it on.
 - `undo()` and `redo()` of `git.fetch()`. They move the refs in Git too, except those that Git moved since:
   `restoredState.leftRefs` names these.
 
@@ -41,6 +44,8 @@
   It also throws `REMOTE_EXISTS` when there is a remote of that name with the same URL.
 - `git.fetch()` goes on when the remote has a branch `a` now in place of `a/b`, or the other way round.
 - A bookmark or a remote can have any name that Git allows. One called `__proto__` was lost.
+- Git packs a repository in the background after some commands. A method at that moment could throw
+  "Could not read packfile", as it found a pack that Git was still making.
 - `git.init()`, `git.clone()` and `git.import()` read the index of a Git pack once for a commit, and not
   again for every file in it. In a repository with 50,000 commits and 200 files, `git.init()` took 28
   seconds, and takes one now.

@@ -249,6 +249,10 @@ After `jj.bookmark.track({ name: 'main', remote: 'origin' })`, the fetch moves y
 `rebase()`, or `jj.new({ parents: ['main'] })` without work of your own, before `jj.git.export()`: that moves
 no files on disk, and leaves the checked-out branch alone until the working copy is there.
 
+`jj.log()` has your changes and the newest commit of each branch, and not the commits below those. With
+`createJJ({ fs, dir, git, http, gitHistory: true })` it has all of them, as `git.log()` does. Version 3.0
+will turn this on. Give `log()` a `limit` in a large repository.
+
 In a repository that you did not clone, call `jj.git.remote.add({ name: 'origin', url })` once.
 
 ### Undo Mistakes

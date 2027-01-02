@@ -577,6 +577,8 @@ await jj.git.fetch({ remote: 'origin' });
 // After bookmark.track({ name: 'main', remote: 'origin' }), the fetch moves your `main` too.
 // Go there before git.export(), or put your work on top with rebase():
 // await jj.new({ parents: ['main'] });
+// log() has the newest commit of each branch. For all commits, as in jj:
+// createJJ({ fs, dir, git, http, gitHistory: true })
 
 // Push to Git remotes
 await jj.git.push({ remote: 'origin', refs: ['main'] });

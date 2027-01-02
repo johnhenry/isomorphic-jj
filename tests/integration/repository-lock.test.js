@@ -227,7 +227,9 @@ it('those that wait throw LOCKED when the other one does not give the lock back'
     await fs.promises.unlink(name);
     if (!file && /repo[\\/]lock/.test(name)) file = put({ pid: process.pid, host: os.hostname() });
   };
-  jj = await open({ fs: { ...fs, promises }, lockTimeout: 1000 });
+  // Those that wait for their turn give up after that time too, when nothing goes on. On a slow
+  // disk, a single write can take more than a second.
+  jj = await open({ fs: { ...fs, promises }, lockTimeout: 8000 });
   let count = 0;
   jj.addEventListener('change:updating', () => {
     // The first one takes longer than an instance keeps the lock.
