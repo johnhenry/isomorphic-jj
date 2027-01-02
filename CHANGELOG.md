@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.6.0 — 2027-01-02 — A killed init(), squash() or abandon() leaves nothing half done
 
 ### Deprecated
 
