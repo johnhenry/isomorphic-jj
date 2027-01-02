@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `git.init()`, `git.clone()` and `git.import()` read the index of a Git pack once for a commit, and not
+  again for every file in it. In a repository with 50,000 commits and 200 files, `git.init()` took 28
+  seconds, and takes one now.
+
 ## 2.6.1 — 2027-01-02 — Who waits longest for a repository goes first
 
 ### Fixed

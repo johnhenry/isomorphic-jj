@@ -105,13 +105,16 @@ export class IsomorphicGitBackend {
    * Read Git object from storage
    *
    * @param {string} oid - Git object SHA-1 hash (40-char hex)
+   * @param {object} [cache] - The same one for many objects. Without it, the index of a pack is
+   *   read again for each
    * @returns {Promise<{type: string, data: any}>} Git object
    */
-  async getObject(oid) {
+  async getObject(oid, cache = {}) {
     try {
       const { type, object } = await git.readObject({
         fs: this.fs,
         dir: this.dir,
+        cache,
         oid,
       });
       return { type, data: object };
@@ -444,15 +447,16 @@ export class IsomorphicGitBackend {
    * Read a commit and list every file in its tree.
    *
    * @param {string} commitId
+   * @param {object} [cache] - As for getObject()
    * @returns {Promise<{tree: string, parents: string[], files: Map<string, {oid: string, mode: string}>, message: string, author: any, committer: any}>}
    */
-  async readCommitFiles(commitId) {
+  async readCommitFiles(commitId, cache = {}) {
     const { fs, dir } = this;
-    const { commit } = await git.readCommit({ fs, dir, oid: commitId });
+    const { commit } = await git.readCommit({ fs, dir, cache, oid: commitId });
     /** @type {Map<string, {oid: string, mode: string}>} */
     const files = new Map();
     const read = async (/** @type {string} */ oid, /** @type {string} */ prefix) => {
-      const { tree } = await git.readTree({ fs, dir, oid });
+      const { tree } = await git.readTree({ fs, dir, cache, oid });
       for (const entry of tree) {
         if (entry.type === 'tree') await read(entry.oid, `${prefix}${entry.path}/`);
         else files.set(prefix + entry.path, { oid: entry.oid, mode: entry.mode });

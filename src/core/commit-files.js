@@ -203,14 +203,15 @@ export class CommitFiles {
    * @returns {Promise<{ fileSnapshot: Record<string, string>, executables: string[], gitTree: string, gitParents: string[], importedParents: string[], importedCommit: string }>}
    */
   async read(commitId) {
-    const { tree, parents, files } = await this.backend.readCommitFiles(commitId);
+    const cache = {};
+    const { tree, parents, files } = await this.backend.readCommitFiles(commitId, cache);
     /** @type {Record<string, string>} */
     const fileSnapshot = {};
     const executables = [];
     let inlineSize = 0;
     for (const [filePath, { oid, mode }] of files) {
       if (mode === SUBMODULE) continue;
-      const { data } = await this.backend.getObject(oid);
+      const { data } = await this.backend.getObject(oid, cache);
       if (mode === '120000') {
         fileSnapshot[filePath] = linkEntry(utf8Decode(data));
         continue;
