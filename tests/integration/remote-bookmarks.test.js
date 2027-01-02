@@ -519,9 +519,83 @@ describe('a commit made with Git on a branch whose bookmark tracks a remote', ()
     expect(await commitOf((await local()).third)).toBe(late);
   });
 
+  it.each(['nothing', 'new()', 'rebase()'])('made here stays on main, then %s', async (then) => {
+    await jj.git.import();
+    await tracked('main');
+    await jj.new({ message: 'mywork' });
+    await jj.write({ path: 'mine.txt', data: 'mine' });
+    await jj.describe({ message: 'mywork' });
+    const theirs = push('main', 'g.txt', 'g');
+    expect((await jj.git.fetch({ remote: 'origin' })).moved).toEqual(['main']);
+    if (then === 'new()') await jj.new({ parents: ['@', 'origin/main'], message: 'both' });
+    if (then === 'rebase()') await jj.rebase({ source: '@', destination: 'origin/main' });
+    const mine = run(copy(), 'rev-parse', 'HEAD');
+    warn.mockClear();
+    const { left } = await jj.git.export();
+    expect(run(copy(), 'rev-parse', 'main')).toBe(mine);
+    expect(left).toMatchObject([{ ref: 'refs/heads/main', commitId: mine }]);
+    // Once it has both, nothing is wrong.
+    if (then === 'nothing') {
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('rebase()'));
+    } else expect(warn).not.toHaveBeenCalled();
+    expect(run(copy(), 'status', '--porcelain')).not.toContain('g.txt');
+    await jj.describe({ message: 'goes on' });
+
+    if (then === 'nothing') await jj.rebase({ source: '@', destination: 'origin/main' });
+    await jj.bookmark.move({ name: 'main', to: '@' });
+    await jj.git.export();
+    for (const file of ['g.txt', 'mine.txt'])
+      expect(run(copy(), 'show', `main:${file}`)).toBeTruthy();
+    expect(isOnBranch('main', theirs)).toBe(true);
+  });
+
+  it('made here stays on a branch that is not checked out', async () => {
+    await jj.git.import();
+    await tracked('other');
+    await jj.new({ parents: ['other'], message: 'mywork' });
+    await jj.write({ path: 'mine.txt', data: 'mine' });
+    const { changeId } = await jj.describe({ message: 'mywork' });
+    const mine = await commitOf(changeId);
+    run(copy(), 'update-ref', 'refs/heads/other', mine);
+    push('other', 'g.txt', 'g');
+    expect((await jj.git.fetch({ remote: 'origin' })).moved).toEqual(['other']);
+    expect((await jj.git.export()).left).toContainEqual(
+      expect.objectContaining({ ref: 'refs/heads/other', commitId: mine })
+    );
+    expect(isOnBranch('other', mine)).toBe(true);
+  });
+
+  it('is not needed to follow a remote that was forced twice', async () => {
+    await jj.git.import();
+    await tracked('other');
+    for (const file of ['x.txt', 'y.txt']) {
+      run(source(), 'checkout', '-q', '--detach', 'main');
+      const forced = push('other', file, 'x', 'HEAD');
+      await jj.git.fetch({ remote: 'origin' });
+      if (file === 'x.txt') continue;
+      expect(await jj.git.export()).not.toHaveProperty('left');
+      expect(run(copy(), 'rev-parse', 'other')).toBe(forced);
+    }
+  });
+
+  it('stays after undo() of git.import()', async () => {
+    await jj.git.import();
+    const before = (await local()).other;
+    const mine = commit('other');
+    await jj.git.import();
+    await jj.undo();
+    expect((await local()).other).toBe(before);
+    expect((await jj.git.export()).left).toMatchObject([{ commitId: mine }]);
+    expect(isOnBranch('other', mine)).toBe(true);
+    // The user can still say so.
+    await jj.git.export({ force: 'other' });
+    expect(isOnBranch('other', mine)).toBe(false);
+  });
+
   it('stays when bookmark.track() comes after it', async () => {
     const mine = commit('other');
-    await tracked('other');
+    const result = await jj.bookmark.track({ name: 'other', remote: 'origin' });
+    expect(result.suggestion).toContain('git.import()');
     expect(await local()).toEqual({});
     await jj.git.export();
     expect(isOnBranch('other', mine)).toBe(true);
