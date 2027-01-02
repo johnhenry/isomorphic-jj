@@ -1,8 +1,5 @@
 # isomorphic-jj API Reference
 
-**Version**: 1.0+
-**Last Updated**: 2025-11-02
-
 Complete API reference for isomorphic-jj, a pure JavaScript implementation of Jujutsu VCS. This document describes all available methods and their corresponding JJ CLI commands.
 
 ---
@@ -33,7 +30,8 @@ import fs from 'fs';
 const jj = await createJJ({ fs, dir: '/path/to/repo' });
 
 // Browser
-import { fs } from '@isomorphic-git/lightning-fs';
+import { createBrowserFS } from '@johnhenry/isomorphic-jj/browser';
+const fs = await createBrowserFS({ name: 'my-repos' });
 const jj = await createJJ({ fs, dir: '/repo' });
 ```
 
@@ -59,6 +57,7 @@ Create a new JJ repository instance. This is the primary entry point for all iso
   onProgress?: (event) => void;  // Optional: Progress callback for git clone/fetch/push
   autoSnapshot?: boolean;   // Optional: Look for changed files on disk before each command (default: true)
   followHead?: boolean;     // Optional: Go on from commits made with Git (default: false, see git.import())
+  lockTimeout?: number;     // Optional: How long to wait for another process, in ms, before `LOCKED` (default: 60000)
 }
 ```
 
@@ -504,6 +503,8 @@ Show the revision history.
 }
 ```
 
+Abandoned changes are in it too, with `abandoned: true`. To leave them out: `(await jj.log()).filter((change) => !change.abandoned)`, without `limit`.
+
 `show()` gives the children too. For the empty changes, use the revset `empty()`.
 
 **Example**:
@@ -861,6 +862,8 @@ const { original, new: second } = await jj.split({
 
 ### `jj.rebase(options)`
 Move a change to a new parent. The changes above it follow.
+
+The whole change moves. `paths` is ignored, without an error: to move some of the files only, call `split({ changeId, description1, description2, paths })` first, and rebase one of the two changes.
 
 **CLI equivalent**: `jj rebase`
 
@@ -1404,7 +1407,9 @@ await jj.remove({ path: 'deprecated.js' });
 ---
 
 ### `jj.file.annotate(options)`
-Show which revision modified each line (git blame equivalent).
+Show which change a file comes from, for each line.
+
+Unlike with `jj file annotate` and `git blame`, all lines get the same change: the nearest one that has the file, which is `changeId` itself when the file is in it. To find the change that modified a line, compare the versions with `file.show()` or `diff()`.
 
 **CLI equivalent**: `jj file annotate`
 
@@ -1504,7 +1509,7 @@ const remote = bookmarks.filter((bookmark) => bookmark.remote === 'origin');
 ---
 
 ### `jj.bookmark.set(options)`
-Create or update a bookmark.
+Create a bookmark. Unlike with `jj bookmark set`, a name that exists already throws `BOOKMARK_EXISTS`, also with the same target: use `bookmark.move()`.
 
 **CLI equivalent**: `jj bookmark set`
 
@@ -1822,7 +1827,7 @@ await jj.workspace.forget({ id: workspace.id });
 
 ### `jj.sparse.set({ patterns })`, `add()`, `remove()`, `reset()`, `clear()`, `list()`
 
-Limit the working copy to the files that match, for example `jj.sparse.set({ patterns: ['src/**'] })`. A pattern is a path, a directory with a trailing slash, or has `*` and `**`.
+Limit the working copy to the files that match, for example `jj.sparse.set({ patterns: ['src/**'] })`. A pattern is a path, a directory with a trailing slash, or has `*` and `**`. `'src'` without the slash matches only a file with that name.
 
 **This deletes files from disk**, as `jj` does: those that get outside the patterns. Before that, the working copy is recorded, with your edits and with new files that are not ignored. A file is deleted only when the change has exactly its content. `sparse.reset()`, wider patterns and `undo()` write the files again. These stay on disk:
 
@@ -1832,9 +1837,9 @@ Limit the working copy to the files that match, for example `jj.sparse.set({ pat
 
 Do not call `git add -A` or `git commit -a` with patterns set: Git knows nothing about them, and records the files outside as deleted.
 
-A change keeps its files outside the patterns. Nothing looks at what you put on disk there: `edit()`, `new()` and `undo()` neither write nor delete it. `write()`, `remove()`, `moveFile()`, `restore()`, `merge()` and conflict resolution throw `FILE_NOT_IN_SPARSE` if they would change one.
+A change keeps its files outside the patterns. Nothing looks at what you put on disk there: `edit()`, `new()` and `undo()` neither write nor delete it. `write()`, `remove()`, `moveFile()`, `restore()`, `merge()` and conflict resolution throw `FILE_NOT_IN_SPARSE` if they would change one. To read one, name the change by its ID or a bookmark, as in `read({ path, changeId })`: without it, or with `'@'`, `read()` throws that too.
 
-The methods that change the patterns record the working copy first, and then write the files that are inside again as the change has them. They return `{ patterns, notRestored? }`: `notRestored` has the files that another program changed meanwhile, which stay as they are. `status()` has them in `notRecorded`, and the change keeps its version until `write({ path, data, track: true })` or `restore()` of the file.
+The methods that change the patterns record the working copy first, and then write the files that are inside again as the change has them. They return `{ patterns, notRestored? }`: `notRestored` has the files that another program changed meanwhile, which stay as they are. When such a file is inside the patterns, for example after `reset()`, `status()` has it in `notRecorded`. One outside them is only in `notRestored`. The change keeps its version until `write({ path, data, track: true })` or `restore()` of the file.
 
 ---
 
@@ -2591,7 +2596,7 @@ Revsets are powerful query expressions for selecting changes. All methods that a
 |--------|-------------|---------|
 | `@` | Working copy | `jj.log({ revset: '@' })` |
 | `changeId` | Specific change | `jj.log({ revset: 'abc123' })` |
-| `all()` | All changes | `jj.log({ revset: 'all()' })` |
+| `all()` | All changes, also the abandoned ones | `jj.log({ revset: 'all()' })` |
 
 ### Filtering Functions
 
@@ -2602,7 +2607,7 @@ Revsets are powerful query expressions for selecting changes. All methods that a
 | `empty()` | Changes with the files of their parent, or of the merge of their parents | `empty()` |
 | `mine()` | Changes by current user | `mine()` |
 | `merge()` | Merge changes | `merge()` |
-| `file(pattern)` | Changes modifying files | `file("src/**/*.js")` |
+| `file(pattern)` | Changes that have such a file, also when they did not modify it (unlike in `jj`) | `file("src/**/*.js")` |
 | `conflicted()` | Changes with conflicts | `conflicted()` |
 | `tracked()` | Changes with tracked files | `tracked()` |
 | `untracked()` | Changes with no tracked files | `untracked()` |
@@ -2621,7 +2626,7 @@ Revsets are powerful query expressions for selecting changes. All methods that a
 | Revset | Description | Example |
 |--------|-------------|---------|
 | `ancestors(set)` | All ancestors | `ancestors(@)` |
-| `descendants(set)` | All descendants | `descendants(main)` |
+| `descendants(set)` | All descendants, without the set itself (unlike in `jj`) | `descendants(main)` |
 | `roots(set)` | Changes with no parents in set | `roots(all())` |
 | `heads(set)` | Changes with no children in set | `heads(all())` |
 | `latest(set, n)` | N most recent changes | `latest(all(), 5)` |
@@ -2653,7 +2658,7 @@ A side can be any revset without `&`, `|` and `~`, or one in parentheses.
 |--------|-------------|---------|
 | `x..y` | `y` and all below it, without `x` and all below `x` | `main..@` |
 | `..y` | `y` and all below it | `..main-` |
-| `x..` | All visible changes, without `x` and all below `x` | `main..` |
+| `x..` | All changes, also the abandoned ones, without `x` and all below `x` | `main..` |
 | `x::y` | `x`, `y` and all changes on a way from `x` up to `y` | `main::@` |
 | `::y` | The same as `..y` | `::@` |
 | `x::` | `x` and all above it | `main::` |
@@ -2704,7 +2709,7 @@ await jj.log({
   revset: '(author("alice") | author("bob")) & last(30d)'
 });
 
-// Changes modifying JavaScript files in src/
+// Changes that have a JavaScript file in src/
 await jj.log({
   revset: 'file("src/**/*.js")'
 });
@@ -2892,7 +2897,7 @@ try {
   await jj.bookmark.create({ name: 'main' });
 } catch (error) {
   if (error.code === 'BOOKMARK_EXISTS') {
-    console.log(error.suggestion);  // "Use jj.bookmark.set() to update existing bookmark"
+    console.log(error.suggestion);  // "Use bookmark.move() to move it"
   } else {
     throw error;
   }
@@ -2935,7 +2940,3 @@ isomorphic-jj provides:
 - [Migration Guide](./MIGRATION_FROM_ISOMORPHIC_GIT.md)
 - [Roadmap](./ROADMAP.md)
 
----
-
-**Last Updated**: 2025-11-02
-**API Version**: 1.0+

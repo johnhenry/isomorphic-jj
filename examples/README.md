@@ -37,7 +37,7 @@ import { createJJ } from '@johnhenry/isomorphic-jj';
 | 08 | [`08-git-interop.mjs`](./08-git-interop.mjs) | Real `git.clone()`/`git.push()`/`git.fetch()` against a local fixture served by `git http-backend` — zero network. Needs the `git` CLI (skips cleanly without it) |
 | 09 | [`09-config.mjs`](./09-config.mjs) | Config layers: persisted `config.set()`, programmatic `load({ override, workspace })`, deep-merge, reset |
 | 10 | [`10-undo-and-oplog.mjs`](./10-undo-and-oplog.mjs) | The operation log: `undo()`/`redo()`, `operations.revert()` for non-commit ops, `operations.at()` time travel, `obslog()` |
-| 11 | [`11-file-operations.mjs`](./11-file-operations.mjs) | The `file.*` namespace: historical `show()`, `annotate()` (blame), `search()` incl. v0.44 `nameOnly`, `move`/`remove` |
+| 11 | [`11-file-operations.mjs`](./11-file-operations.mjs) | The `file.*` namespace: historical `show()`, `annotate()` (the change a file comes from), `search()` incl. v0.44 `nameOnly`, `move`/`remove` |
 | 12 | [`12-browser.mjs`](./12-browser.mjs) | Browser usage (IndexedDB fs, persistence, CORS proxy) as a commented reference; verifies the `/browser` entry under Node |
 
 ## Conventions

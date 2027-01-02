@@ -29,7 +29,6 @@ isomorphic-jj v1.0 brings **complete JJ CLI semantic compatibility** with enhanc
 - **Enhanced revsets** - `@-` (parent), `@+` (children), `bookmark(name)` for exact lookup
 - **Complete workspace operations** - `rename()`, `root()`, `updateStale()`
 - **Smart defaults** - `abandon()` defaults to `@`, `squash()` has intelligent defaults
-- **438 tests passing** - Production-ready with comprehensive coverage
 
 ### isomorphic-git Challenges
 ```javascript
@@ -61,7 +60,7 @@ await jj.merge({ source: 'feature' });
 await jj.new({ message: 'Different work' });
 
 // Fearless history editing
-await jj.undo(); // Undo anything!
+await jj.undo(); // Take back the last operation
 await jj.edit({ changeId: 'abc123' }); // Edit any change
 // Descendants auto-rebase!
 ```
@@ -86,8 +85,9 @@ await git.setConfig({ fs, dir, path: 'user.email', value: 'you@example.com' });
 ```javascript
 import { createJJ } from '@johnhenry/isomorphic-jj';
 import fs from 'fs';
+import git from 'isomorphic-git';
 
-const jj = await createJJ({ fs, dir: '/repo' });
+const jj = await createJJ({ fs, dir: '/repo', git });
 await jj.git.init({
   userName: 'Your Name',
   userEmail: 'you@example.com'
@@ -181,10 +181,11 @@ await git.merge({ fs, dir, ours: 'main', theirs: 'feature' });
 // Just start working
 await jj.new({ message: 'Feature work' });
 
-// Create bookmark only when pushing
+// A bookmark is a name for it. You need one to push
 await jj.bookmark.set({ name: 'feature', target: '@' });
 
-// Merge (non-blocking even with conflicts!)
+// Later: go on from main, and merge (non-blocking even with conflicts!)
+await jj.new({ message: 'Merge feature', parents: ['main'] });
 await jj.merge({ source: 'feature' });
 ```
 
@@ -218,27 +219,40 @@ await git.merge({ fs, dir, ours: 'main', theirs: 'origin/main' });
 
 **isomorphic-jj:**
 ```javascript
-// Initialize and fetch
-await jj.git.init({ userName, userEmail });
-await jj.git.fetch({
-  remote: 'origin',
+// Clone into /projects/repo, and open it. `http` goes into createJJ()
+const here = await createJJ({ fs, dir: '/projects', git, http });
+const { directory } = await here.git.clone({
   url: 'https://github.com/user/repo',
-  http,
+  dir: 'repo',
   onAuth: () => ({ username, password })
 });
+const jj = await createJJ({ fs, dir: directory, git, http });
 
-// Push
+// Push: put a bookmark on your change, and make it a Git branch
+await jj.bookmark.set({ name: 'main', changeId: '@' }); // later: bookmark.move({ name: 'main', to: '@' })
+await jj.git.export();
 await jj.git.push({
   remote: 'origin',
   refs: ['main'],
-  http,
   onAuth: () => ({ username, password })
 });
 
-// Pull = fetch + merge (conflicts don't block!)
-await jj.git.fetch({ remote: 'origin' });
-await jj.merge({ source: 'origin/main' });
+// Pull = fetch, import, and put your change on top (conflicts don't block!)
+await jj.git.fetch({ remote: 'origin', refs: ['main'] });
+await git.branch({
+  fs, dir: directory, ref: 'upstream', object: 'refs/remotes/origin/main', force: true
+});
+await jj.git.import(); // the branch `upstream` is a bookmark now
+await jj.rebase({ source: '@', destination: 'upstream' });
 ```
+
+`git.fetch()` makes no bookmark for `origin/main`, and `git.import()` reads only local branches. That is why
+the example makes a local branch, `upstream`. `rebase()` moves one change and those above it: with several
+changes of your own, name the lowest one. For a merge commit, call
+`jj.new({ message, parents: ['@', 'upstream'] })` in place of `rebase()`. `merge()` does not work here: an
+imported commit has no parents in `log()`, so it finds no common ancestor.
+
+In a repository that you did not clone, call `jj.git.remote.add({ name: 'origin', url })` once.
 
 ### Undo Mistakes
 
@@ -256,19 +270,21 @@ const reflog = await git.reflog({ fs, dir, ref: 'HEAD' });
 
 **isomorphic-jj:**
 ```javascript
-// Undo ANYTHING
+// Undo the last operation
 await jj.undo();
 
-// Undo multiple operations
-await jj.undo({ count: 3 });
+// Each call goes one operation further
+await jj.undo();
 
 // See what you'd undo
-const ops = await jj.obslog({ limit: 10 });
-console.log(ops); // Complete operation history
+const ops = await jj.operations.list({ limit: 10 });
+console.log(ops); // The last 10 operations
 
 // Changed your mind? Redo!
 await jj.redo();
 ```
+
+What left the repository cannot be undone: after `git.fetch()` or `git.push()`, `undo()` throws `CANNOT_UNDO`.
 
 ---
 
@@ -361,11 +377,12 @@ await jj.new({ message: 'Different work' });
 const conflicts = await jj.conflicts.list();
 // Conflicts are data structures, not blockers
 
-// Resolve all at once
-await jj.conflicts.resolveAll({ strategy: 'ours' });
+// Get the markers of one for manual resolution
+const { conflictId } = conflicts.find((conflict) => conflict.path === 'file.txt');
+const markers = await jj.conflicts.markers({ conflictId });
 
-// Or get markers for manual resolution
-const markers = await jj.conflicts.markers({ path: 'file.txt' });
+// Or resolve all at once
+await jj.conflicts.resolveAll({ strategy: 'ours' });
 ```
 
 ### Example 3: Working in Browser
@@ -389,15 +406,17 @@ await git.add({ fs, dir: '/repo', filepath: 'file.txt' });
 ```javascript
 import { createJJ } from '@johnhenry/isomorphic-jj';
 import { createBrowserFS } from '@johnhenry/isomorphic-jj/browser';
+import git from 'isomorphic-git';
 import http from 'isomorphic-git/http/web';
 
-// Create once
+// Clone once. Most Git servers need a CORS proxy: createJJ({ ..., corsProxy })
 const fs = await createBrowserFS({ name: 'repo' });
-const dir = '/repo';
-const jj = await createJJ({ fs, dir });
+const here = await createJJ({ fs, dir: '/', git, http });
+const { directory } = await here.git.clone({ url, dir: 'repo' });
 
-// Clean API, fs/dir remembered
-await jj.git.fetch({ remote: 'origin', url, http });
+// Clean API, fs/dir/http remembered
+const jj = await createJJ({ fs, dir: directory, git, http });
+await jj.git.fetch({ remote: 'origin' });
 await jj.write({ path: 'file.txt', data: 'content' });
 await jj.describe({ message: 'Change' });
 // Much cleaner!
@@ -566,8 +585,9 @@ Use both in the same project:
 import git from 'isomorphic-git';
 import { createJJ } from '@johnhenry/isomorphic-jj';
 
-// Same directory, both work!
-const jj = await createJJ({ fs, dir: '/repo' });
+// Same directory, both work! With followHead, jj goes on from commits made with Git
+const jj = await createJJ({ fs, dir: '/repo', git, followHead: true });
+await jj.git.init({ userName: 'Your Name', userEmail: 'you@example.com' }); // once
 
 // Make commits with isomorphic-git (if needed)
 await git.commit({ fs, dir, message, author });
@@ -592,17 +612,18 @@ await jj.describe({ message });
 
 ### Phase 3: Full Migration (Ongoing)
 
-Remove isomorphic-git dependency:
+Replace the last direct calls. Keep isomorphic-git installed: `createJJ()` needs it for everything with Git.
 
 ```javascript
 // Old code:
-// import git from 'isomorphic-git';
 // await git.push({ fs, http, dir, remote, ref, onAuth });
 
 // New code:
 import { createJJ } from '@johnhenry/isomorphic-jj';
-const jj = await createJJ({ fs, dir });
-await jj.git.push({ remote, refs: [ref], http, onAuth });
+import git from 'isomorphic-git';
+const jj = await createJJ({ fs, dir, git, http });
+await jj.git.export(); // bookmarks become branches
+await jj.git.push({ remote, refs: [ref], onAuth });
 ```
 
 ---
@@ -635,7 +656,7 @@ A: A bit. The change-centric model is different, but simpler. This guide covers 
 2. 🔄 Try isomorphic-jj in a test project
 3. 🔄 Use it alongside isomorphic-git for one feature
 4. 🔄 Gradually replace isomorphic-git calls
-5. 🎯 Remove isomorphic-git dependency
+5. 🎯 Call isomorphic-git only through isomorphic-jj
 
 **Welcome to simpler version control in JavaScript!** 🎉
 
@@ -643,6 +664,7 @@ A: A bit. The change-centric model is different, but simpler. This guide covers 
 
 ## Additional Resources
 
-- [README.md](./README.md) - Full API documentation
+- [README.md](./README.md) - Overview
+- [API.md](./API.md) - Full API documentation
 - [CHANGELOG.md](./CHANGELOG.md) - Version history and upgrade guides
 - [Examples](./examples/) - Code samples and tutorials
