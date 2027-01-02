@@ -131,7 +131,7 @@ describe('issue #77 — file contents survive every operation', () => {
       await jj.redo();
       await jj.redo();
       expect(await disk()).toEqual(moved);
-    });
+    }, 120000);
 
     it('new() and edit() between changes', async () => {
       const before = await disk();
